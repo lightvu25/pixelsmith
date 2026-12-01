@@ -112,7 +112,7 @@ Aseprite MCP), so other workflows can be measured with the same yardstick.
 
 ```bash
 git clone https://github.com/lightvu25/pixelsmith && cd pixelsmith
-pip install .            # Python 3.9+, depends only on Pillow and numpy
+pip install .
 pixelsmith --version
 ```
 
@@ -162,7 +162,7 @@ Please read these before relying on it.
 - **Aseprite integration is file-based.** It exports GIF, PNG and JSON that Aseprite opens. There is no native `.aseprite`
   writer yet, and the import steps in the docs are not verified against every Aseprite version.
 - **The Unity importer is untested in a real Unity project.**
-- Developed and tested on Linux with Python 3.12; the CI workflow also covers Windows, macOS and Python 3.9.
+- Developed and tested on Linux with Python 3.12; the CI workflow also covers Windows, macOS.
 
 ## Roadmap
 
