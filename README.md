@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![python](https://img.shields.io/badge/python-3.12%2B-blue)
 
 <p align="center">
   <img src="assets/slime_idle.gif" width="192" alt="Idle animation of a green slime built from patches">
