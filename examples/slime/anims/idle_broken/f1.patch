@@ -1,0 +1,3 @@
+# Deliberately broken: the whole sprite lifts off the ground and the body is recolored.
+shift 0,-1
+replace 2 3

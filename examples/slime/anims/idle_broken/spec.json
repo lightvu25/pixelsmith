@@ -1,0 +1,12 @@
+{
+  "name": "slime_idle_broken",
+  "master": "../../master.pgrid",
+  "loop": true,
+  "anchor": "bottom",
+  "frames": [
+    { "id": "f0", "base": "master", "duration_ms": 200 },
+    { "id": "f1", "base": "master", "patch": "f1.patch", "duration_ms": 120, "note": "BROKEN: floats up and changes color" },
+    { "id": "f2", "base": "master", "patch": "f2.patch", "duration_ms": 120, "note": "BROKEN: one stray pixel that appears for a single frame" },
+    { "id": "f3", "base": "master", "duration_ms": 120, "note": "BROKEN: identical to f0, so the loop pauses" }
+  ]
+}

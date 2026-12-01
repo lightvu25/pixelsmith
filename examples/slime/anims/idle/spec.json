@@ -1,0 +1,14 @@
+{
+  "name": "slime_idle",
+  "master": "../../master.pgrid",
+  "loop": true,
+  "anchor": "bottom",
+  "ppu": 16,
+  "pivot": "bottom",
+  "frames": [
+    { "id": "f0", "base": "master", "duration_ms": 220, "note": "neutral" },
+    { "id": "f1", "base": "master", "patch": "f1.patch", "duration_ms": 140, "note": "inhale: stretch up 1px" },
+    { "id": "f2", "base": "master", "duration_ms": 140, "note": "neutral again" },
+    { "id": "f3", "base": "master", "patch": "f3.patch", "duration_ms": 140, "note": "exhale: squash 1px, widen base" }
+  ]
+}

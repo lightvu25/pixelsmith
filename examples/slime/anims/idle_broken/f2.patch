@@ -1,0 +1,2 @@
+# Deliberately broken: a single pixel that exists for exactly one frame.
+set 2,2 4
