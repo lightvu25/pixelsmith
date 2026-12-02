@@ -79,3 +79,41 @@ def test_retime_errors(tmp_path, block_master, kwargs, match):
     p = smooth_bob(tmp_path, block_master)
     with pytest.raises(SpecError, match=match):
         retime(str(p), **kwargs)
+
+
+def test_hold_extremes_retimes_walk_symmetric_internal_and_pingpong(tmp_path, block_master):
+    import shutil
+    from conftest import ROOT
+
+    cal = ROOT / "evals" / "corpus" / "calibration"
+    shutil.copytree(ROOT / "evals" / "corpus" / "masters", tmp_path / "corpus" / "masters")
+    sub_cal = tmp_path / "corpus" / "cal"
+    for cid in ("cal_04_knight_walk_pop", "cal_06_sym_pulse_uneased", "cal_08_internal_eyes_uneased"):
+        dst = sub_cal / cid
+        shutil.copytree(cal / cid, dst)
+        spec_p = dst / "spec.json"
+        assert "no-ease" in codes(spec_p)
+        res = retime(str(spec_p), hold_extremes=1.6)
+        assert res["after"] != res["before"]
+        assert "no-ease" not in codes(spec_p)
+
+    pp = make_spec(
+        tmp_path / "pp" if (tmp_path / "pp").mkdir() is None else tmp_path,
+        block_master,
+        [
+            ("f0", "master", None, 100),
+            ("f1", "master", "shift 0,-1\n", 120),
+            ("f2", "master", "shift 0,-2\n", 100),
+            ("f3", "master", "shift 0,-3\n", 100),
+            ("f4", "master", "shift 0,-4\n", 120),
+            ("f5", "master", "shift 0,-5\n", 100),
+        ],
+        style="smooth",
+        direction="pingpong",
+        anchor="none",
+    )
+    assert "no-ease" in codes(pp)
+    res_pp = retime(str(pp), hold_extremes=1.6)
+    assert res_pp["after"][0] > 100 and res_pp["after"][5] > 100
+    assert "no-ease" not in codes(pp)
+

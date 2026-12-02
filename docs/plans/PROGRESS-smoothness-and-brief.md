@@ -33,3 +33,15 @@
   - `191 passed in 13.40s`
   - `wrote 13 anonymized clips -> out\test_pack\index.html (key: out\test_pack\key.json)`
 - **Deviations / fixture note**: During initial `calibration/` generation, `cal_07_internal_eyes_clean` / `cal_08` used a single-pixel `set 2,13 1` in `f3` which legitimately triggered `flicker` (fixture bug, not code bug); replaced with `fill 2,12,2,2 1` before freezing. `held_out/` was untouched.
+
+## Task 3: Calibration spike gate, 1D multi-channel reversals (`animlint` + `retime`), and shift-aligned `redraw-suspected`
+- **Acceptance check**: `pytest tests/test_animlint.py tests/test_retime.py -q && pixelsmith anim lint examples/slime/anims/idle/spec.json --strict` -> exits `0`.
+- **Mandatory B1 calibration spike gate**: Executed across all 10 `evals/corpus/calibration/` specs + `C4` pingpong prior to editing `src/`:
+  - `cal_01_slime_idle_clean`: `reversals=[2, 4]`, `no_ease_at=[]` (zero phantom reversal at `f0_1`).
+  - `cal_02_slime_idle_choppy`: `reversals=[1, 3]`, `no_ease_at=[1, 3]`.
+  - `cal_04_knight_walk_pop` (`C1`), `cal_06_sym_pulse_uneased` (`C2`), `cal_08_internal_eyes_uneased` (`C3`), and `C4` (`pingpong`) all detected (`[1, 4]`, `[1, 4]`, `[2, 4]`, `[0, 5]`), while clean twins `cal_03`, `cal_05`, `cal_07`, `cal_09` had `0` false `no-ease` warnings.
+- **Pre-fix test run**: `6 failed` across `test_animlint.py` and `test_retime.py` (`cal_04`, `cal_06`, `cal_08`, `cal_09`, `pingpong`, `retime`).
+- **Post-fix suite & acceptance output**:
+  - `202 passed in 13.83s`
+  - `slime_idle: 6 frames, 970ms total | changed per step: 8%, 22%, 35%, 29%, 29% | loop seam 7% | OK: no consistency warnings` (`STRICT_EXIT:0`)
+- **Small refinement logged**: During the calibration spike, transient 1-frame shading fills caused non-conserved color counts to shift a color's centroid without any part translating; requiring detail-color channels to conserve area within `max(1, int(0.10 * mean_count))` cleanly separates translating features (eyes, gems) from appearing/disappearing highlights.

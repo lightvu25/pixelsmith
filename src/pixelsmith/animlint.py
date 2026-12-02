@@ -29,6 +29,35 @@ def _changed_ratio(a: np.ndarray, b: np.ndarray) -> float:
     return float((a != b).sum()) / union
 
 
+def _shift_array(a: np.ndarray, dx: int, dy: int) -> np.ndarray:
+    if dx == 0 and dy == 0:
+        return a
+    h, w = a.shape
+    out = np.full_like(a, -1)
+    y0_src, y1_src = max(0, -dy), min(h, h - dy)
+    x0_src, x1_src = max(0, -dx), min(w, w - dx)
+    if y0_src < y1_src and x0_src < x1_src:
+        out[y0_src + dy : y1_src + dy, x0_src + dx : x1_src + dx] = a[y0_src:y1_src, x0_src:x1_src]
+    return out
+
+
+def _aligned_changed_ratio(a: np.ndarray, b: np.ndarray) -> float:
+    """Changed ratio after aligning rigid integer translation around the centroid delta."""
+    ya, xa = np.nonzero(a >= 0)
+    yb, xb = np.nonzero(b >= 0)
+    if not len(xa) or not len(xb):
+        return _changed_ratio(a, b)
+    dx0 = int(round(float(xb.mean() - xa.mean())))
+    dy0 = int(round(float(yb.mean() - ya.mean())))
+    best = _changed_ratio(a, b)
+    for dy in (dy0 - 1, dy0, dy0 + 1):
+        for dx in (dx0 - 1, dx0, dx0 + 1):
+            r = _changed_ratio(_shift_array(a, dx, dy), b)
+            if r < best:
+                best = r
+    return best
+
+
 def _baseline(g) -> int:
     ys = np.nonzero((g.data >= 0).any(axis=1))[0]
     return int(ys.max()) if len(ys) else -1
@@ -55,18 +84,122 @@ def motion_steps(grids, cyclic: bool) -> List[np.ndarray]:
     return [pts[i + 1] - pts[i] for i in range(n - 1)]
 
 
-def reversal_frames(grids, cyclic: bool, min_px: float = 0.15) -> List[int]:
-    """Frames where the sprite's motion turns around (the extremes of the movement)."""
+def _motion_channels(grids) -> Dict[str, np.ndarray]:
+    """Independent 1D scalar motion channels in pixel units (centroid, spread, L/R split, detail colors)."""
     n = len(grids)
+    ys0, xs0 = np.nonzero(grids[0].data >= 0)
+    rcx = float(xs0.mean()) if len(xs0) else grids[0].width / 2.0
+
+    cx = np.zeros(n, dtype=np.float64)
+    cy = np.zeros(n, dtype=np.float64)
+    span_x = np.zeros(n, dtype=np.float64)
+    span_y = np.zeros(n, dtype=np.float64)
+    lr_dy = np.zeros(n, dtype=np.float64)
+
+    for i, g in enumerate(grids):
+        ys, xs = np.nonzero(g.data >= 0)
+        if not len(xs):
+            continue
+        cx[i], cy[i] = float(xs.mean()), float(ys.mean())
+        span_x[i], span_y[i] = 2.0 * float(xs.std()), 2.0 * float(ys.std())
+        left = xs < rcx
+        right = ~left
+        if left.any() and right.any():
+            lr_dy[i] = 0.5 * (float(ys[left].mean()) - float(ys[right].mean()))
+
+    chans: Dict[str, np.ndarray] = {"cx": cx, "cy": cy, "span_x": span_x, "span_y": span_y, "lr_dy": lr_dy}
+
+    common = None
+    counts_by_c: Dict[int, List[int]] = {}
+    for g in grids:
+        cset = {int(c) for c in np.unique(g.data) if c >= 0 and int((g.data == c).sum()) >= 2}
+        common = cset if common is None else (common & cset)
+        for c in cset:
+            counts_by_c.setdefault(c, []).append(int((g.data == c).sum()))
+    if common:
+        avg_opaque = float(np.mean([int((g.data >= 0).sum()) for g in grids]))
+        ordered = sorted(common, key=lambda c: sum(counts_by_c[c]))
+        for c in ordered:
+            cnts = counts_by_c[c]
+            mean_c = sum(cnts) / n
+            if len(ordered) > 1 and mean_c > 0.30 * avg_opaque:
+                continue
+            if max(cnts) - min(cnts) > max(1, int(0.10 * mean_c)):
+                continue
+            dx = np.zeros(n, dtype=np.float64)
+            dy = np.zeros(n, dtype=np.float64)
+            for i, g in enumerate(grids):
+                ys, xs = np.nonzero(g.data == c)
+                dx[i], dy[i] = float(xs.mean()), float(ys.mean())
+            chans[f"c{c}_x"] = dx
+            chans[f"c{c}_y"] = dy
+    return chans
+
+
+def _axis_reversals(steps: List[float], n: int, cyclic: bool, min_px: float, pingpong: bool) -> List[int]:
+    if pingpong and n >= 2:
+        found = []
+        if abs(steps[0]) >= min_px:
+            found.append(0)
+        for e in range(1, n - 1):
+            a, b = steps[e - 1], steps[e]
+            if abs(a) >= min_px and abs(b) >= min_px and a * b < 0:
+                found.append(e)
+        if abs(steps[-1]) >= min_px:
+            found.append(n - 1)
+        return found
     if n < 3:
         return []
-    steps = motion_steps(grids, cyclic)
     found = []
     for e in (range(n) if cyclic else range(1, n - 1)):
-        a, b = steps[(e - 1) % n], steps[e % n]
-        if np.hypot(*a) >= min_px and np.hypot(*b) >= min_px and float(np.dot(a, b)) < 0:
+        a, b = steps[(e - 1) % len(steps)], steps[e % len(steps)]
+        if abs(a) >= min_px and abs(b) >= min_px and a * b < 0:
             found.append(e)
     return found
+
+
+def _channel_reversals_detail(
+    grids,
+    cyclic: bool,
+    min_px: float = 0.15,
+    pingpong: bool = False,
+    min_range: float = 0.75,
+):
+    """Return (revs_by_frame, active_channel_names) across amplitude-filtered 1D channels."""
+    n = len(grids)
+    if (pingpong and n < 2) or (not pingpong and n < 3):
+        return {}, []
+    chans = _motion_channels(grids)
+    revs_by_e: Dict[int, List[tuple]] = {}
+    active: List[str] = []
+    for name, vals in chans.items():
+        if float(np.ptp(vals)) < min_range:
+            continue
+        active.append(name)
+        steps = [float(vals[(i + 1) % n] - vals[i]) for i in range(n)] if cyclic else [float(vals[i + 1] - vals[i]) for i in range(n - 1)]
+        revs = _axis_reversals(steps, n, cyclic, min_px, pingpong)
+        speeds = [abs(v) for v in steps]
+        moving = [v for v in speeds if v >= min_px]
+        med_sp = float(np.median(moving)) if moving else 0.0
+        for e in revs:
+            if pingpong and e in (0, n - 1):
+                s_adj = speeds[0] if e == 0 else speeds[-1]
+                revs_by_e.setdefault(e, []).append((s_adj, s_adj, med_sp))
+            else:
+                revs_by_e.setdefault(e, []).append((speeds[(e - 1) % len(speeds)], speeds[e % len(speeds)], med_sp))
+    return revs_by_e, active
+
+
+def reversal_frames(
+    grids,
+    cyclic: bool,
+    min_px: float = 0.15,
+    pingpong: bool = False,
+    min_range: float = 0.75,
+) -> List[int]:
+    """Frames where any active 1D motion channel turns around (including pingpong endpoints)."""
+    revs_by_e, _ = _channel_reversals_detail(grids, cyclic, min_px, pingpong=pingpong, min_range=min_range)
+    return sorted(revs_by_e)
 
 
 def _flicker_pixels(prev: np.ndarray, cur: np.ndarray, nxt: np.ndarray) -> List[tuple]:
@@ -104,20 +237,22 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
 
     # Metrics per step.
     ratios: List[float] = []
+    allow_shift = spec.anchor == "none" or spec.root_motion
     for i in range(1, n):
         r = _changed_ratio(grids[i - 1].data, grids[i].data)
         ratios.append(r)
+        redraw_r = _aligned_changed_ratio(grids[i - 1].data, grids[i].data) if allow_shift else r
         if r == 0.0:
             add(
                 "warn",
                 "duplicate-frame",
                 f"frame {i} ({frames[i].spec.id}) is identical to frame {i - 1}; lengthen duration_ms instead of repeating.",
             )
-        elif r > spec.check("max_changed_ratio"):
+        elif redraw_r > spec.check("max_changed_ratio"):
             add(
                 "warn",
                 "redraw-suspected",
-                f"frame {i - 1}->{i} changes {r:.0%} of the sprite (budget {spec.check('max_changed_ratio'):.0%}). "
+                f"frame {i - 1}->{i} changes {redraw_r:.0%} of the sprite (budget {spec.check('max_changed_ratio'):.0%}). "
                 "Patch only what moves; avoid redrawing the character.",
             )
 
@@ -178,7 +313,15 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
 
     # Smoothness: frame count, uniform timing, and slow-in/slow-out at the extremes.
     durs = [f.spec.duration_ms for f in frames]
-    extremes = set(reversal_frames(grids, spec.cyclic, spec.check("reversal_min_px"))) if n >= 3 else set()
+    is_pp = spec.direction == "pingpong"
+    revs_by_e, active_channels = _channel_reversals_detail(
+        grids,
+        spec.cyclic,
+        spec.check("reversal_min_px"),
+        pingpong=is_pp,
+        min_range=spec.check("reversal_min_range"),
+    )
+    extremes = set(revs_by_e)
     # The reference time is a typical *moving* frame; extremes are compared against it, not against each other.
     typical = [d for i, d in enumerate(durs) if i not in extremes] or durs
     median_dur = float(np.median(typical))
@@ -197,26 +340,19 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
             f"every frame lasts {durs[0]}ms. Vary the timing: hold the extremes longer and move quickly "
             "through the middle (`pixelsmith anim retime --hold-extremes`).",
         )
-    if spec.check("ease_check") and n >= 3:
-        min_px = spec.check("reversal_min_px")
-        steps = motion_steps(grids, spec.cyclic)
-        speeds = [float(np.hypot(*v)) for v in steps]
-        moving = [v for v in speeds if v >= min_px]
-        if moving:
-            median_speed = float(np.median(moving))
-            hold = spec.check("ease_hold_factor")
-            for e in sorted(extremes):
-                a, b = speeds[(e - 1) % len(speeds)], speeds[e % len(speeds)]
-                held = durs[e] >= hold * median_dur
-                slowed = min(a, b) <= 0.7 * median_speed
-                if not (held or slowed):
-                    add(
-                        "warn",
-                        "no-ease",
-                        f"frame {e} ({frames[e].spec.id}) is an extreme where motion reverses with no slow-in/slow-out "
-                        f"({durs[e]}ms vs {median_dur:.0f}ms for a typical frame). Hold it about {int(round(hold * median_dur, -1))}ms "
-                        "or add an in-between that moves less (`pixelsmith anim retime --hold-extremes`).",
-                    )
+    if spec.check("ease_check") and revs_by_e:
+        hold = spec.check("ease_hold_factor")
+        for e in sorted(extremes):
+            held = durs[e] >= hold * median_dur
+            slowed = all(min(a, b) <= 0.7 * msp for a, b, msp in revs_by_e[e])
+            if not (held or slowed):
+                add(
+                    "warn",
+                    "no-ease",
+                    f"frame {e} ({frames[e].spec.id}) is an extreme where motion reverses with no slow-in/slow-out "
+                    f"({durs[e]}ms vs {median_dur:.0f}ms for a typical frame). Hold it about {int(round(hold * median_dur, -1))}ms "
+                    "or add an in-between that moves less (`pixelsmith anim retime --hold-extremes`).",
+                )
 
     # Loop seam.
     seam = None
@@ -241,7 +377,8 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
         "centroid_x": [round(c, 2) for c in cx],
         "loop_seam": None if seam is None else round(seam, 3),
         "durations": durs,
-        "reversals": reversal_frames(grids, spec.cyclic, spec.check("reversal_min_px")) if n >= 3 else [],
+        "reversals": sorted(extremes),
+        "active_channels": active_channels,
     }
     return {"name": spec.name, "metrics": metrics, "findings": findings}
 

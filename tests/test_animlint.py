@@ -247,3 +247,67 @@ def test_slime_choppy_example_is_flagged_under_smooth_style():
     spec.style = "smooth"
     c = codes(lint_animation(spec, resolve_frames(spec)))
     assert {"no-ease", "too-few-frames"} <= c
+
+
+# ---- Task 3: multi-channel reversals, pingpong endpoints, shift-aligned redraw --------
+CORPUS_CAL = SLIME.parents[1] / "evals" / "corpus" / "calibration"
+
+
+@pytest.mark.parametrize(
+    "cal_id,expected_revs",
+    [
+        ("cal_04_knight_walk_pop", [1, 4]),
+        ("cal_06_sym_pulse_uneased", [1, 4]),
+        ("cal_08_internal_eyes_uneased", [2, 4]),
+    ],
+)
+def test_multichannel_reversals_catch_walk_symmetric_and_internal_no_ease(cal_id, expected_revs):
+    r = run(CORPUS_CAL / cal_id / "spec.json")
+    assert r["metrics"]["reversals"] == expected_revs
+    assert "no-ease" in codes(r)
+
+
+@pytest.mark.parametrize(
+    "cal_id",
+    [
+        "cal_01_slime_idle_clean",
+        "cal_03_knight_walk_clean",
+        "cal_05_sym_pulse_clean",
+        "cal_07_internal_eyes_clean",
+        "cal_09_slime_jump_clean",
+    ],
+)
+def test_multichannel_and_shift_aligned_clean_calibration_specs_pass(cal_id):
+    r = run(CORPUS_CAL / cal_id / "spec.json")
+    assert codes(r) == set(), format_anim_report(r)
+    if cal_id == "cal_01_slime_idle_clean":
+        assert r["metrics"]["reversals"] == [2, 4]
+
+
+def test_pingpong_endpoints_flag_no_ease_until_held(tmp_path, block_master):
+    frames = [
+        ("f0", "master", None, 100),
+        ("f1", "master", "shift 0,-1\n", 120),
+        ("f2", "master", "shift 0,-2\n", 100),
+        ("f3", "master", "shift 0,-3\n", 100),
+        ("f4", "master", "shift 0,-4\n", 120),
+        ("f5", "master", "shift 0,-5\n", 100),
+    ]
+    p = make_spec(tmp_path, block_master, frames, style="smooth", direction="pingpong", anchor="none")
+    r = run(p)
+    assert r["metrics"]["reversals"] == [0, 5]
+    assert "no-ease" in codes(r)
+
+
+def test_jump_that_translates_and_reshapes_still_flags_redraw_suspected(tmp_path, block_master):
+    # Shift up 3px AND reshape/expand >45% of the sprite into a wide horizontal bar
+    frames = [
+        ("f0", "master", None, 200),
+        ("f1", "master", "shift 0,-3\nfill 1,6,14,4 1\nfill 5,10,6,2 .\n", 200),
+    ]
+    p = make_spec(tmp_path, block_master, frames, anchor="none")
+    assert "redraw-suspected" in codes(run(p))
+    # And stationary un-anchored shift on idle_broken still keeps all 5 warnings
+    rb = run(SLIME / "anims" / "idle_broken" / "spec.json")
+    assert len([f for f in rb["findings"] if f["level"] == "warn"]) == 5
+

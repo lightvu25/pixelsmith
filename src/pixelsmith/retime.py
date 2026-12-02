@@ -89,7 +89,13 @@ def retime(
     if hold_extremes is not None:
         if hold_extremes < 1.0:
             raise SpecError("--hold-extremes must be at least 1.0")
-        extremes = reversal_frames([f.grid for f in frames], spec.cyclic, spec.check("reversal_min_px"))
+        extremes = reversal_frames(
+            [f.grid for f in frames],
+            spec.cyclic,
+            spec.check("reversal_min_px"),
+            pingpong=(spec.direction == "pingpong"),
+            min_range=spec.check("reversal_min_range"),
+        )
         typical = [d for i, d in enumerate(durs) if i not in extremes] or durs
         base = float(np.median(typical))
         for e in extremes:

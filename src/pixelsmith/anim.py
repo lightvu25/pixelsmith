@@ -30,6 +30,7 @@ DEFAULT_CHECKS = {
     "ease_hold_factor": 1.4,  # a held extreme lasts this many times the median frame time
     "uniform_check": 0,  # 1 = warn when every frame has the same duration
     "reversal_min_px": 0.15,  # centroid movement below this is not treated as motion
+    "reversal_min_range": 0.75,  # minimum peak-to-peak channel amplitude (px) to count as active motion
 }
 
 STYLES = ("sketch", "limited", "smooth", "snappy")
