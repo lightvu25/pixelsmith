@@ -159,3 +159,80 @@ def test_clean_uses_palette_size_and_background_from_the_brief(tmp_path, slime_m
     g = load_grid(str(out))
     assert (g.width, g.height) == (16, 16) and len(g.palette) == 5
     assert (g.data < 0).sum() == (slime_master.data < 0).sum()  # background was removed
+
+
+def test_brief_fps_sets_constant_timing_disables_ease_and_uniform_and_prints_note(tmp_path, capsys):
+    f = str(tmp_path / "brief.json")
+    main(["brief", "init", "--file", f])
+    main(["brief", "set", "--file", f, "description=slime", "size=16x16", "palette=sweetie16",
+          "type=idle", "style=smooth", "fps=10"])
+    capsys.readouterr()
+    out = tmp_path / "anim_fps"
+    assert main(["anim", "new", "idle_fps", "--brief", f, "--master", str(SLIME / "master.pgrid"), "--out", str(out)]) == 0
+    note = capsys.readouterr().out
+    assert "10 fps" in note and "no-ease" in note and "uniform-timing" in note
+    spec = json.loads((out / "spec.json").read_text(encoding="utf-8"))
+    assert all(fr["duration_ms"] == 100 for fr in spec["frames"])
+    assert spec["checks"].get("uniform_check") == 0 and spec["checks"].get("ease_check") == 0
+
+    # Fill a genuinely REVERSING 8-frame cycle (4 keys + 4 in-betweens) at constant 100ms -> must pass smooth --strict!
+    shifts = [0, -1, -2, -3, -2, -1, 0, 1]
+    spec["anchor"] = "none"
+    (out / "spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    for fr, dy in zip(spec["frames"][1:], shifts[1:]):
+        (out / fr["patch"]).write_text(
+            f"shift 0,{dy}\n" if dy != 0 else "at 5,8\n44~~44\n40~~40\n\nat 5,10\n22~~22\n",
+            encoding="utf-8",
+        )
+    assert main(["anim", "lint", str(out / "spec.json"), "--strict"]) == 0
+
+
+def test_brief_top_down_camera_and_style_file_ppu(tmp_path):
+    proj = tmp_path / "proj"
+    assert main(["init", str(proj), "--palette", "sweetie16", "--size", "32x32", "--ppu", "24"]) == 0
+    f = str(tmp_path / "brief.json")
+    main(["brief", "init", "--file", f])
+    main(["brief", "set", "--file", f, "description=mage", "camera=top-down", "type=walk", "style=limited"])
+    out = tmp_path / "walk_td"
+    assert main(["anim", "new", "walk_td", "--brief", f, "--style-file", str(proj),
+                 "--master", str(SLIME / "master.pgrid"), "--out", str(out)]) == 0
+    spec = json.loads((out / "spec.json").read_text(encoding="utf-8"))
+    assert spec["anchor"] == "none"
+    assert spec["ppu"] == 24
+
+
+def test_clean_uses_init_image_advanced_colors_and_no_remove_bg_override(tmp_path, slime_master, capsys):
+    from conftest import dirty_image
+    from PIL import Image
+    from pixelsmith.grid import load_grid
+
+    # Negative: clean without IMAGE or brief init_image fails with exit 2
+    assert main(["clean", "-o", str(tmp_path / "x.pgrid")]) == 2
+    capsys.readouterr()
+
+    img = dirty_image(slime_master)
+    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+    bg.alpha_composite(img)
+    ai_path = tmp_path / "ai.png"
+    bg.save(ai_path)
+
+    f = str(tmp_path / "brief.json")
+    main(["brief", "init", "--file", f])
+    main(["brief", "set", "--file", f, "description=slime", "size=16x16", "colors=5", "remove_bg=yes", f"init={ai_path}"])
+    capsys.readouterr()
+    assert main(["brief", "show", "--file", f]) == 0
+    assert "advanced: colors=5" in capsys.readouterr().out
+
+    # Clean omitting positional IMAGE (taken from init_image.path), overriding remove_bg=yes with --no-remove-bg
+    out = tmp_path / "kept_bg.pgrid"
+    assert main(["clean", "-o", str(out), "--brief", f, "--no-remove-bg"]) == 0
+    g = load_grid(str(out))
+    assert (g.width, g.height) == (16, 16) and len(g.palette) == 5
+    assert (g.data >= 0).all()  # --no-remove-bg beat brief's remove_background=True!
+
+    # Negative: nonexistent init_image.path exits 2 naming the missing file
+    main(["brief", "set", "--file", f, "init=missing_ref.png"])
+    capsys.readouterr()
+    assert main(["clean", "-o", str(tmp_path / "y.pgrid"), "--brief", f]) == 2
+    assert "missing_ref.png" in capsys.readouterr().err
+

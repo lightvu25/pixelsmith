@@ -121,26 +121,46 @@ def cmd_clean(a: argparse.Namespace) -> int:
     brief = briefmod.apply_style(briefmod.load_brief(a.brief), style) if a.brief else None
     palette = load_palette(a.palette) if a.palette else _palette_from_style(style)
     size = a.size
+    colors = a.colors if a.colors is not None else 16
+    remove_bg = bool(a.remove_bg) if a.remove_bg is not None else False
+    image_path = a.image
     if brief:
-        gen = briefmod.effective(brief)["general"]
+        eff = briefmod.effective(brief)
+        gen = eff["general"]
+        if image_path is None and eff["init_image"].get("use") and eff["init_image"].get("path"):
+            cand = Path(str(eff["init_image"]["path"]))
+            if not cand.is_absolute():
+                rel = Path(a.brief).resolve().parent / cand
+                if rel.exists():
+                    cand = rel
+            image_path = str(cand)
+        if a.colors is None and gen.get("advanced", {}).get("colors"):
+            colors = int(gen["advanced"]["colors"])
         if palette is None and gen.get("palette") and not str(gen["palette"]).lower().startswith("extract:"):
             palette = load_palette(str(gen["palette"]))
         if palette is None and str(gen.get("palette") or "").lower().startswith("extract:"):
-            a.colors = int(str(gen["palette"]).split(":", 1)[1])
+            if a.colors is None:
+                colors = int(str(gen["palette"]).split(":", 1)[1])
         if size is None and a.scale is None and gen.get("size"):
             size = tuple(gen["size"])  # type: ignore[assignment]
-        a.remove_bg = a.remove_bg or bool(gen.get("remove_background"))
+        if a.remove_bg is None:
+            remove_bg = bool(gen.get("remove_background"))
+    if not image_path:
+        raise GridError("missing input image: pass IMAGE or set init=PATH in brief.json")
+    if not Path(image_path).exists():
+        raise FileNotFoundError(f"image not found: {image_path}")
     if size is None and a.scale is None and style.get("size") and a.use_style_size:
         size = tuple(style["size"])  # type: ignore[assignment]
-    img = Image.open(a.image)
+    with Image.open(image_path) as raw_img:
+        img = raw_img.copy()
     grid, report = clean_image(
         img,
         palette=palette,
-        colors=a.colors,
+        colors=colors,
         size=size,
         scale=a.scale,
         despeckle=a.despeckle,
-        remove_bg=a.remove_bg,
+        remove_bg=remove_bg,
         bg_tolerance=a.bg_tol,
         core=a.core,
     )
@@ -235,23 +255,39 @@ def cmd_patch(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_new(a: argparse.Namespace) -> int:
-    b = briefmod.effective(briefmod.load_brief(a.brief)) if a.brief else None
+    st = _load_style(a.style_file) if a.style_file else None
+    b = briefmod.effective(briefmod.apply_style(briefmod.load_brief(a.brief), st)) if a.brief else None
     anim = b["animation"] if b else {}
     template = a.template or anim.get("type") or "idle"
     style = a.style or anim.get("style") or "smooth"
     playback = a.playback or (anim.get("playback") if b else None)
     frames = a.frames if a.frames is not None else anim.get("frames")
     inbetweens = a.inbetweens if a.inbetweens is not None else (anim.get("inbetweens") if style == "smooth" else None)
-    ppu = a.ppu or (b["general"].get("ppu") if b else None) or 16
+    ppu = a.ppu or (b["general"].get("ppu") if b else None) or (int(st["ppu"]) if st and st.get("ppu") else None) or 16
+    fps = anim.get("fps") if b else None
+    anchor = "none" if (b and b["guidance"].get("camera_view") == "top-down") else None
     if template != "custom":
         frames = None  # fixed by the template
-    spec = scaffold(a.name, template, a.master, a.out, frames, ppu, style=style, inbetweens=inbetweens, playback=playback)
+    spec = scaffold(
+        a.name,
+        template,
+        a.master,
+        a.out,
+        frames,
+        ppu,
+        style=style,
+        inbetweens=inbetweens,
+        playback=playback,
+        fps=fps,
+        anchor=anchor,
+    )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
+    fps_note = f" (constant {fps} fps: disabled uniform-timing and no-ease checks)" if fps else ""
     _print(
         f"wrote {Path(a.out) / 'spec.json'}: {template}, {style} style, {keys} key frames"
         + (f" + {between} in-betweens" if between else "")
-        + f". Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
+        + f"{fps_note}. Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
     )
     return 0
 
@@ -465,21 +501,25 @@ def build_parser() -> argparse.ArgumentParser:
     x.set_defaults(func=cmd_palette_extract)
 
     s = sub.add_parser("clean", help="turn a noisy image into a clean indexed sprite")
-    s.add_argument("image")
+    s.add_argument("image", nargs="?", help="source image (optional when --brief sets init=...)")
     s.add_argument("-o", "--output", required=True, help=".pgrid or .png")
     s.add_argument("--palette", help="preset, .hex/.gpl file, or comma-separated hex (recommended)")
-    s.add_argument("--colors", type=int, default=16, help="if no palette: extract this many")
+    s.add_argument("--colors", type=int, default=None, help="if no palette: extract this many (default 16)")
     s.add_argument("--size", type=_parse_size, help="target sprite size, e.g. 32x32")
     s.add_argument("--scale", type=int, help="source pixels per sprite pixel")
     s.add_argument("--style", help="style.json (or its folder) supplying palette")
-    s.add_argument("--brief", help="brief.json: take palette, size and remove-background from it")
+    s.add_argument("--brief", help="brief.json: take init image, palette, colors, size and remove-background from it")
     s.add_argument("--use-style-size", action="store_true", help="also take the target size from the style file")
     s.add_argument("--despeckle", action="store_true",
                    help="recolor isolated pixels. Careful: one-pixel details (pupils, glints) are isolated "
                         "pixels too; prefer reviewing `lint` output and fixing real noise with a patch")
     s.add_argument("--core", type=float, default=0.5,
                    help="fraction of each block used for the color vote (default 0.5; 1.0 = whole block)")
-    s.add_argument("--remove-bg", action="store_true", help="make the solid background (found from the corners) transparent")
+    bg_grp = s.add_mutually_exclusive_group()
+    bg_grp.add_argument("--remove-bg", dest="remove_bg", action="store_true", default=None,
+                        help="make the solid background (found from the corners) transparent")
+    bg_grp.add_argument("--no-remove-bg", dest="remove_bg", action="store_false",
+                        help="keep the background even if brief.json enables remove_background")
     s.add_argument("--bg-tol", type=int, default=40, help="background color tolerance (0-255, default 40)")
     s.add_argument("--preview", help="also write a scaled PNG preview here")
     s.add_argument("--preview-scale", type=int, default=8, help="scale for the --preview image")
@@ -532,7 +572,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--style", choices=list(STYLE_HELP), help="sketch | limited | smooth | snappy (default: smooth)")
     x.add_argument("--playback", choices=["loop", "once", "pingpong"], help="default: the template's own")
     x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth style only (default 1)")
-    x.add_argument("--brief", help="brief.json to take type, style, playback and ppu from")
+    x.add_argument("--brief", help="brief.json to take type, style, playback, fps, camera and ppu from")
+    x.add_argument("--style-file", help="style.json (or folder) supplying fallback ppu")
     x.add_argument("--master", required=True, help="the approved master sprite (.pgrid)")
     x.add_argument("--out", required=True, help="output folder for spec.json and patches")
     x.add_argument("--frames", type=int, help="frame count (custom template only)")

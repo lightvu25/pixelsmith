@@ -80,3 +80,9 @@
   - `bx_03_knight_stiff_block_bob`: `[]` (blind to rigid zero-overlap motion when timing is eased).
   - `bx_04_lantern_diagonal_jaggies`: `[]` (blind to diagonal outline staircase shimmer).
 - **Deviations**: None.
+
+## Task 6: Trimmed `brief.json` wiring
+- **Acceptance check**: `pytest tests/test_brief.py tests/test_cli.py -q` -> exits `0` (`39 passed in 2.21s`).
+- **Pre-fix test run**: `3 failed, 26 passed` in `tests/test_brief.py` (`fps` note and check overrides absent, `--style-file` unrecognized, `clean` required positional `image` even when `--brief` supplied `init_image.path`).
+- **Post-fix suite & acceptance output**: `216 passed in 14.74s`.
+- **Deviations**: None (`general.output` plumbing and `guidance` stub comments remained cut per revised plan).

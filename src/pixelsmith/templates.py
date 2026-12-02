@@ -150,6 +150,8 @@ def scaffold(
     style: str = "smooth",
     inbetweens: Optional[int] = None,
     playback: Optional[str] = None,
+    fps: Optional[int] = None,
+    anchor: Optional[str] = None,
 ) -> dict:
     """Write spec.json and patch stubs into out_dir. Returns the spec dict.
 
@@ -254,12 +256,20 @@ def scaffold(
     checks = dict(tpl["checks"])
     if style == "smooth" and not loop and len(spec_frames) < 6:
         checks.setdefault("min_frames", len(spec_frames))
+    if fps is not None:
+        if fps <= 0:
+            raise ValueError("fps must be positive")
+        const_ms = _r10(1000.0 / fps)
+        for entry in spec_frames:
+            entry["duration_ms"] = const_ms
+        checks["uniform_check"] = 0
+        checks["ease_check"] = 0
     spec = {
         "name": name,
         "master": rel_master,
         "style": style,
         "loop": loop,
-        "anchor": tpl["anchor"],
+        "anchor": anchor if anchor is not None else tpl["anchor"],
         "root_motion": tpl["root_motion"],
         "ppu": ppu,
         "pivot": "bottom",

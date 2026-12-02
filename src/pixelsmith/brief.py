@@ -344,6 +344,10 @@ def format_effective(brief: dict) -> str:
         f"animation: type={a['type']} style={a['style']} playback={a['playback']} "
         f"frames={a['frames'] or 'template'} fps={a['fps'] or 'eased'} inbetweens={a['inbetweens']}",
     ]
+    adv = gen.get("advanced") or {}
+    adv_items = [f"{k}={v}" for k, v in sorted(adv.items()) if v is not None]
+    if adv_items:
+        lines.append("advanced: " + " ".join(adv_items))
     todo = [k for k, req in missing(brief) if req]
     if todo:
         lines.append("still required: " + ", ".join(_field_name(k) for k in todo))
