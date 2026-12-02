@@ -29,7 +29,7 @@ For a whole project, `pixelsmith init <dir> --palette ... --size ... --ppu ...` 
 
 ## 1. Master sprite
 
-- **User gave an image:** `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json` (add `--size WxH` if grid detection fails). Avoid `--despeckle`: it also erases intentional 1px details such as pupils and glints.
+- **User gave an image:** `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json` (if `init=PATH` is already set in `brief.json`, `IMG` may be omitted; add `--size WxH` if grid detection fails; pass `--no-remove-bg` to keep a background). Avoid `--despeckle`: it also erases intentional 1px details such as pupils and glints.
 - **Only a description, and you can generate images:** `pixelsmith brief prompt` composes the image prompt (more in `references/reference-prompts.md`); generate, then `clean`.
 - **Small sprite (up to about 32px), no image tool:** write the `.pgrid` directly, then check it.
 
@@ -41,7 +41,7 @@ Get the user's approval of the master before animating. Every frame inherits its
 
 The brief's `animation.style` decides how it is built: **sketch** (rough key poses, relaxed checks), **limited** (few frames, retro), **smooth** (in-betweens, eased timing; the default), **snappy** (fast, long hit-stop, anticipation).
 
-1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME`. This writes `spec.json` and one patch stub per frame, each with its intent in a comment. Keys are `f0, f1...`; in-betweens are `f1_1...`.
+1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME` (add `--style-file style.json` to inherit project `ppu`). This writes `spec.json` and one patch stub per frame, each with its intent in a comment. Keys are `f0, f1...`; in-betweens are `f1_1...`.
 2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only` and show the user `keys/*_contact.png` or the GIF. Fix the poses before spending effort on in-betweens.
 3. Fill the in-between patches (`references/animation-principles.md` has the techniques: overlap, easing, holds).
 4. `pixelsmith anim build anims/NAME/spec.json`. Look at `*_contact.png` and `*_diff.png` (magenta = new pixels, cyan = removed), and read the lint lines.

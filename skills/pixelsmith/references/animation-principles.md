@@ -76,10 +76,12 @@ Pixel animation is mostly *small, deliberate* moves. At 16-64px, one pixel is a 
 | `duplicate-frame` | Two identical frames in a row | Merge them and lengthen the duration |
 | `loop-seam` / `loop-duplicate` | Visible snap or pause at the loop point | Add a transition frame / drop the duplicate |
 | `unfilled-patch` | Stub patch has no commands yet | Fill it in |
-| `no-ease` | Motion reverses at constant timing (smooth style) | `anim retime --hold-extremes`, or add a smaller in-between |
+| `detached-part` | Frame splits into more `>=3px` parts than frame 0 (`smooth`/`limited`) | Refill the row vacated by `move`, or raise `detached_tolerance` |
+| `part-pop` | Explicit opt-in (`checks.pop_check: 1`): part jumps past `max_step_px` | Add an in-between or reduce step distance |
+| `no-ease` | Motion reverses at constant timing (`smooth`, including `pingpong` endpoints) | `anim retime --hold-extremes`, or add a smaller in-between |
 | `too-few-frames` | Fewer frames than the style needs | Add in-betweens, or pick `limited` on purpose |
 | `uniform-timing` | Every frame lasts the same time (smooth/snappy) | Hold extremes, speed through the middle |
 | `palette-drift` | Later frames use colors frame 0 doesn't (loose PNGs) | Recolor to the palette |
 
 Thresholds are heuristics. Raise them in the spec's `checks` block when the motion is intentional
-(for example a death animation). A clean report means *consistent*, not *good*; look at the preview.
+(for example a death animation). Note that `anim build` expands `direction: "pingpong"` specs into a full back-and-forth cycle inside `NAME.gif` while keeping `N` unique frames in `NAME.png` + `NAME.json`. Checks remain blind to limb arcs, self-occlusion across the torso, rotation, and palette cycling — look at the preview.

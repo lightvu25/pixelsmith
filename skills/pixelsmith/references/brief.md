@@ -20,10 +20,10 @@ Never guess an unset field: run `pixelsmith brief ask`, put the questions to the
 | `animation.style` (`style`) | sketch, limited, smooth, snappy | smooth |
 | `animation.playback` (`playback`) | loop, once, pingpong | loop |
 | `animation.frames` (`frames`) | count (custom type only) | template |
-| `animation.fps` (`fps`) | constant rate; leave unset for eased timing | unset |
+| `animation.fps` (`fps`) | constant rate; sets equal durations and disables `uniform-timing` and `no-ease` checks | unset |
 | `animation.inbetweens` | 0-3 in-betweens per gap (smooth only) | 1 |
 
-Camera view and direction are light guides, not strict rules.
+Camera view and direction are light guides, not strict rules (`camera=top-down` also defaults `anim new` `anchor` to `none`).
 
 ## Commands
 
@@ -32,9 +32,9 @@ pixelsmith brief init                      # all fields unset
 pixelsmith brief ask [--required-only]     # unset fields as questions, with options and defaults
 pixelsmith brief set size=32x32 palette=sweetie16 outline=selective
 pixelsmith brief check                     # exit 1 if a required field is still unset
-pixelsmith brief show                      # effective settings
+pixelsmith brief show                      # effective settings (including advanced.*)
 pixelsmith brief prompt                    # an image-generation prompt composed from the brief
 pixelsmith brief fill                      # interactive, for humans at a terminal
 ```
 
-`clean --brief` and `anim new --brief` read it. Explicit command-line flags beat the brief; the brief beats `style.json` defaults.
+`clean --brief` (takes `init`, `palette`, `colors`, `size`, `remove_bg`; override with `--no-remove-bg`) and `anim new --brief [--style-file style.json]` read it. Explicit command-line flags beat the brief; the brief beats `style.json` defaults.

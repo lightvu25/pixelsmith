@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Motion analysis, brief wiring, and evaluation tooling (verified on Windows + Python 3.12; visual motion quality remains pending blind human rating).
+
+- **Multi-channel reversal detection** (`animlint`, `retime --hold-extremes`): union across amplitude-filtered (`>= 0.75px`) 1D motion axes (`cx`, `cy`, `span_x`, `span_y`, `lr_dy`, and area-conserved minority detail colors) so symmetric squash/stretch, counter-swinging walk legs, and internal eye/detail movements register reversals.
+- **Pingpong endpoints and GIF preview**: **compatibility note** — styled `pingpong` specs (`smooth`) now check turnaround endpoints (`0` and `N-1`) for `no-ease` and hold them under `retime --hold-extremes`; `anim build` expands `pingpong` specs (`N >= 3`) to `2N - 2` frames inside `NAME.gif` while keeping `N` unique frames in `NAME.png` and `NAME.json`.
+- **Shift-aligned `redraw-suspected`**: when `anchor: "none"` or `root_motion: true`, rigid integer translation is aligned before measuring pixel change ratio so `shift`-based jumps and lunges are not flagged as redraws unless also reshaped or recolored.
+- **Opt-in part checks**: `detached-part` (`detached_check=1` in `smooth` and `limited`, `0` on unstyled/`sketch`/`snappy`; `detached_tolerance=2` on `death`) catches unfilled gaps after `move`; explicit opt-in `part-pop` (`checks.pop_check=1`) checks single-step part jumps with size-scaled `max_step_px`.
+- **Styles, sketch pass, and `lint-frames`**: `anim build --keys-only` lints under the `sketch` profile; rhythmic non-uniform template timings for `walk`, `run`, and eventless `snappy` scaffolds; `limited` `min_frames=2`; `hurt --style smooth` sets `min_frames=5`; `anim lint-frames` and `evals/collect.py` support `--style`, `--timings`, sidecar sheet JSON durations, and `.gif` files.
+- **Brief settings wired**: `animation.fps` sets constant durations and disables `uniform-timing` and `no-ease` checks (with a printed note); `guidance.camera_view=top-down` defaults `anchor` to `none`; `clean` reads optional `init_image.path` and `general.advanced.colors` from `--brief` and adds `--no-remove-bg`; `anim new` adds `--style-file`; `brief show` prints `advanced` entries.
+- **Evaluation corpus and blind rating pack**: synthetic/hand-crafted `evals/corpus/` (`calibration`, frozen `held_out`, `blind_extra`, and measured `baseline_v0_2_0.json`: `4/12` -> `12/12` on `held_out`) plus `evals/blind_pack.py` and `evals/score_ratings.py`.
+- **Fixes**: cross-drive `os.path.relpath` fallback on Windows (with stderr note) in `anim new`; 1-frame `anim build` no longer reports a nonexistent diff file.
+
 ## 0.2.0
 
 Smoother animation and a settings file.
