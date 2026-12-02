@@ -431,3 +431,46 @@ def test_part_pop_is_explicit_opt_in_and_scales_with_size(tmp_path):
     assert "part-pop" not in codes(r64)  # 5px step <= 6px scaled budget on 64x64
 
 
+# ---- Task 5a: snappy walk/run, hurt+smooth min_frames, 2-frame limited blink ----------
+def test_snappy_walk_and_run_scaffolds_pass_uniform_timing(tmp_path):
+    from pixelsmith.templates import scaffold
+
+    master = CORPUS_CAL.parents[0] / "masters" / "knight_32.pgrid"
+    for tpl in ("walk", "run"):
+        out = tmp_path / tpl
+        scaffold(tpl, tpl, str(master), str(out), style="snappy")
+        for k in range(1, 6):
+            (out / f"f{k}.patch").write_text(f"move 11,26,4,5 by {(-1)**k},0\n", encoding="utf-8")
+        assert "uniform-timing" not in codes(run(out / "spec.json"))
+
+
+def test_hurt_smooth_scaffold_passes_too_few_frames(tmp_path):
+    from pixelsmith.templates import scaffold
+
+    master = CORPUS_CAL.parents[0] / "masters" / "knight_32.pgrid"
+    out = tmp_path / "hurt"
+    scaffold("hurt", "hurt", str(master), str(out), style="smooth")
+    for idx, pf in enumerate(sorted(out.glob("*.patch")), start=1):
+        pf.write_text(f"shift {min(idx, 3)},0\n", encoding="utf-8")
+    assert "too-few-frames" not in codes(run(out / "spec.json"))
+
+
+def test_two_frame_limited_blink_passes_while_one_frame_warns(tmp_path):
+    master = CORPUS_CAL.parents[0] / "masters" / "slime_16.pgrid"
+    p2 = make_spec(
+        tmp_path / "b2" if (tmp_path / "b2").mkdir() is None else tmp_path,
+        master,
+        [("f0", "master", None, 900), ("f1", "master", "at 5,9\n22~~22\n00~~00\n", 90)],
+        style="limited",
+    )
+    assert codes(run(p2)) == set()
+    p1 = make_spec(
+        tmp_path / "b1" if (tmp_path / "b1").mkdir() is None else tmp_path,
+        master,
+        [("f0", "master", None, 900)],
+        style="limited",
+    )
+    assert "too-few-frames" in codes(run(p1))
+
+
+

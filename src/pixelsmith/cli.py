@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -285,8 +286,10 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
             _print(f"  {k}: {summary['files'][k]}")
     if a.lint:
         spec = load_spec(a.spec)
-        lint_frames = keys_only(resolve_frames(spec)) if a.keys_only else resolve_frames(spec)
-        rep = _drop_ignored(lint_animation(spec, lint_frames), a.ignore)
+        resolved = resolve_frames(spec)
+        lint_frames = keys_only(resolved) if a.keys_only else resolved
+        lint_spec = dataclasses.replace(spec, style="sketch") if a.keys_only else spec
+        rep = _drop_ignored(lint_animation(lint_spec, lint_frames), a.ignore)
         _print(format_anim_report(rep))
         warns = [f for f in rep["findings"] if f["level"] == "warn"]
         return 1 if (a.strict and warns) else 0

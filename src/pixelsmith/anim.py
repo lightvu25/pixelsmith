@@ -43,7 +43,7 @@ STYLES = ("sketch", "limited", "smooth", "snappy")
 # and which checks apply. Explicit values in a spec's `checks` always win.
 STYLE_CHECKS: Dict[str, Dict[str, float]] = {
     "sketch": {"max_changed_ratio": 0.9, "silhouette_tolerance": 0.6, "centroid_tolerance": 4.0, "min_frames": 2},
-    "limited": {"min_frames": 3, "detached_check": 1},
+    "limited": {"min_frames": 2, "detached_check": 1},
     "smooth": {"min_frames": 6, "ease_check": 1, "uniform_check": 1, "detached_check": 1},
     "snappy": {"min_frames": 4, "uniform_check": 1},
 }

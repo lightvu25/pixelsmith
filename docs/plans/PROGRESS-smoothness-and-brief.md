@@ -52,3 +52,11 @@
 - **Surprise & code fix (zero test weakening)**: On the first run, `test_part_pop_is_explicit_opt_in_and_scales_with_size` failed `assert elapsed < 0.2` (`0.218s` on a `64x64` 12-frame spec including file load) because `lint.py:components()` evaluated NumPy scalar ufuncs (`data[ny, nx] >= 0`) inside its inner Python neighbor loop. Unboxing `(data >= 0).tolist()` once per call in `src/pixelsmith/lint.py` brought the full `64x64` 12-frame load + lint well under `0.2s` without touching the test assertion.
 - **Post-fix suite & acceptance output**: `205 passed in 15.48s` (`tests/test_animlint.py`: `40 passed`).
 - **Deviations**: Also touched `src/pixelsmith/lint.py` (5 lines) to unbox bool lookups in `components()`.
+
+## Task 5a: Style profiles, `--keys-only` sketch pass, and template duration/frame fixes
+- **Acceptance check**: `pixelsmith anim build examples/slime/anims/idle/spec.json -o out/keys_check --keys-only --strict && pytest -q` -> exits `0`.
+- **Pre-fix test run**: `4 failed, 48 passed` (`--keys-only --strict` exited `1` with 4 false warnings; `snappy` walk failed `uniform-timing`; `hurt --style smooth` failed `too-few-frames`; 2-frame `limited` blink failed `too-few-frames`).
+- **Post-fix suite & acceptance output**:
+  - `slime_idle: 3 frames, 970ms total | changed per step: 29%, 47% | loop seam 37% | OK: no consistency warnings` (`KEYS_EXIT:0`)
+  - `209 passed in 13.91s`
+- **Deviations**: None.

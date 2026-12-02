@@ -35,6 +35,15 @@ def test_example_builds_clean_in_strict_mode(tmp_path):
     assert main(["anim", "build", str(SLIME / "anims" / "idle" / "spec.json"), "-o", str(tmp_path), "--strict"]) == 0
 
 
+def test_keys_only_sketch_pass_succeeds_on_smooth_example_and_catches_broken_keys(tmp_path):
+    # C5 positive: clean smooth idle passes --keys-only --strict
+    assert main(["anim", "build", str(SLIME / "anims" / "idle" / "spec.json"), "-o", str(tmp_path / "k"), "--keys-only", "--strict"]) == 0
+    # Negative: unfilled key stub or baseline-moved key pose still fails --keys-only --strict
+    anim = tmp_path / "unfilled"
+    assert main(["anim", "new", "u", "--template", "idle", "--style", "smooth", "--master", str(SLIME / "master.pgrid"), "--out", str(anim)]) == 0
+    assert main(["anim", "build", str(anim / "spec.json"), "--keys-only", "--strict"]) == 1
+
+
 def test_errors_exit_2_with_message(tmp_path, capsys):
     assert main(["lint", str(tmp_path / "missing.pgrid")]) == 2
     assert "error:" in capsys.readouterr().err

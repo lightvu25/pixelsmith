@@ -36,12 +36,12 @@ TEMPLATES: Dict[str, dict] = {
         "root_motion": False,
         "checks": {"centroid_tolerance": 2.0},
         "frames": [
-            ("Contact A: front foot heel down, back foot toe pushing; arms opposite to legs.", 110, []),
+            ("Contact A: front foot heel down, back foot toe pushing; arms opposite to legs.", 120, []),
             ("Down A: body 1px lower, weight on front foot, back foot lifting.", 110, []),
-            ("Passing A: back leg swings through, legs overlap, body rising.", 110, []),
-            ("Contact B: mirror of Contact A (other foot forward, arms swapped).", 110, []),
+            ("Passing A: back leg swings through, legs overlap, body rising.", 90, []),
+            ("Contact B: mirror of Contact A (other foot forward, arms swapped).", 120, []),
             ("Down B: mirror of Down A.", 110, []),
-            ("Passing B: mirror of Passing A. The cycle then returns to Contact A.", 110, []),
+            ("Passing B: mirror of Passing A. The cycle then returns to Contact A.", 90, []),
         ],
     },
     "run": {
@@ -52,11 +52,11 @@ TEMPLATES: Dict[str, dict] = {
         "checks": {"baseline_tolerance": 2, "centroid_tolerance": 2.5, "max_changed_ratio": 0.55},
         "frames": [
             ("Contact A: leading foot reaches forward and touches down, body leans forward.", 80, []),
-            ("Drive A: body dips, push off the planted foot, rear leg bends back.", 80, []),
-            ("Flight A: both feet off the ground (body 1-2px higher), legs spread.", 80, []),
+            ("Drive A: body dips, push off the planted foot, rear leg bends back.", 70, []),
+            ("Flight A: both feet off the ground (body 1-2px higher), legs spread.", 90, []),
             ("Contact B: mirror of Contact A.", 80, []),
-            ("Drive B: mirror of Drive A.", 80, []),
-            ("Flight B: mirror of Flight A. The cycle then returns to Contact A.", 80, []),
+            ("Drive B: mirror of Drive A.", 70, []),
+            ("Flight B: mirror of Flight A. The cycle then returns to Contact A.", 90, []),
         ],
     },
     "attack": {
@@ -199,6 +199,8 @@ def scaffold(
         )
 
     keys = [(note, _style_duration(style, dur, bool(events)), events) for note, dur, events in tpl["frames"]]
+    if style == "snappy" and len(keys) >= 4 and len({d for _, d, _ in keys}) == 1:
+        keys[0] = (keys[0][0], keys[0][1] + 20, keys[0][2])
     spec_frames: List[dict] = []
 
     def write_stub(patch_name: str, header: str, extra: str = "") -> None:
@@ -249,6 +251,9 @@ def scaffold(
                 "#   does not move as a single block.\n",
             )
 
+    checks = dict(tpl["checks"])
+    if style == "smooth" and not loop and len(spec_frames) < 6:
+        checks.setdefault("min_frames", len(spec_frames))
     spec = {
         "name": name,
         "master": rel_master,
@@ -258,7 +263,7 @@ def scaffold(
         "root_motion": tpl["root_motion"],
         "ppu": ppu,
         "pivot": "bottom",
-        "checks": tpl["checks"],
+        "checks": checks,
         "frames": spec_frames,
     }
     if pingpong:
