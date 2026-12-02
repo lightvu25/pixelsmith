@@ -13,6 +13,7 @@ So scripts do the mechanical work, and you make the art decisions on a small tex
 2. Derive frames by **patching** a base frame. Never redraw a frame from scratch; that causes drift.
 3. After every step, run a lint command and fix only what it flags.
 4. Never invent colors or settings. They come from the user, `brief.json`, or `style.json`.
+5. **Visually inspect, test, and rework before showing the user.** Read every rendered PNG (`from-grid`, `*_contact.png`, `frames/*.png`) and check every pose yourself: verify silhouettes, proportions, and joint/attachment points stay consistent across rotation and motion (e.g., a hammer stays a symmetric hammer at every angle and never morphs into a hatchet). Rework flawed sprites or poses before publishing or asking for review.
 
 ## 0. Settings: ask, don't guess
 
@@ -33,7 +34,7 @@ For a whole project, `pixelsmith init <dir> --palette ... --size ... --ppu ...` 
 - **Only a description, and you can generate images:** `pixelsmith brief prompt` composes the image prompt (more in `references/reference-prompts.md`); generate, then `clean`.
 - **Small sprite (up to about 32px), no image tool:** write the `.pgrid` directly, then check it.
 
-Verify: `pixelsmith from-grid GRID -o /tmp/view.png --scale 8` (look at it), `pixelsmith lint GRID` (it lists isolated pixels with coordinates: keep details like pupils, remove real noise with `set X,Y C`). Read coordinates with `pixelsmith show GRID --region X,Y,W,H`.
+Verify: `pixelsmith from-grid GRID -o /tmp/view.png --scale 8` (view the image and check silhouette, proportions, shading, and outline), `pixelsmith lint GRID` (it lists isolated pixels with coordinates: keep details like pupils, remove real noise with `set X,Y C`). Read coordinates with `pixelsmith show GRID --region X,Y,W,H`. Debug and rework any visual flaws before showing the user.
 
 Get the user's approval of the master before animating. Every frame inherits its flaws.
 
@@ -42,9 +43,9 @@ Get the user's approval of the master before animating. Every frame inherits its
 The brief's `animation.style` decides how it is built: **sketch** (rough key poses, relaxed checks), **limited** (few frames, retro), **smooth** (in-betweens, eased timing; the default), **snappy** (fast, long hit-stop, anticipation).
 
 1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME` (add `--style-file style.json` to inherit project `ppu`). This writes `spec.json` and one patch stub per frame, each with its intent in a comment. Keys are `f0, f1...`; in-betweens are `f1_1...`.
-2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only` and show the user `keys/*_contact.png` or the GIF. Fix the poses before spending effort on in-betweens.
+2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only`. View `keys/*_contact.png` and inspect **every key pose** side-by-side: check that rotating/moving parts keep identical shape, volume, and attachment points across frames. Rework inconsistent poses before showing the user `keys/*_contact.png` or the GIF, and before spending effort on in-betweens.
 3. Fill the in-between patches (`references/animation-principles.md` has the techniques: overlap, easing, holds).
-4. `pixelsmith anim build anims/NAME/spec.json`. Look at `*_contact.png` and `*_diff.png` (magenta = new pixels, cyan = removed), and read the lint lines.
+4. `pixelsmith anim build anims/NAME/spec.json`. View `*_contact.png`, `*_diff.png` (magenta = new pixels, cyan = removed), and individual `frames/*.png`, and read the lint lines. Verify every frame's anatomy and arc before delivering.
 5. Fix warnings by editing patches or timing, then rebuild. Stop after 3 rounds and show the user what remains.
 
 Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` holds the frames where motion reverses; `--curve ease-in-out --from fA --to fB` eases a segment; `--fps 12` sets a constant rate.
@@ -59,7 +60,7 @@ What makes it smooth (the linter checks these): enough frames for the style, mot
 
 ## Be honest about limits
 
-Lint proves *consistency and basic smoothness heuristics*, not that the motion feels good. You usually cannot watch the animation; say what you checked, show the preview, and let the user judge. If the reference is poor, say so rather than polishing a bad base.
+Lint proves *consistency and basic smoothness heuristics*, not that shapes or motion look right—only visual inspection catches broken anatomy or inconsistent rotated poses. Always view the rendered PNGs (`from-grid`, `*_contact.png`, `*_diff.png`, `frames/*.png`) and rework flawed poses before showing the user. Since static sheets still cannot fully replace live playback, say what you checked, show the preview, and let the user judge the `.gif`. If the reference is poor, say so rather than polishing a bad base.
 
 ## References (read only when needed)
 - `references/brief.md`: the settings file and the ask protocol

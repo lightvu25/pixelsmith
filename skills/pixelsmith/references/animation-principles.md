@@ -39,6 +39,7 @@ Pixel animation is mostly *small, deliberate* moves. At 16-64px, one pixel is a 
 - **Holds use `duration_ms`**, not repeated frames. Identical neighbors are flagged.
 - **Loops:** the last frame must lead to frame 0 about as smoothly as every other step.
 - **Silhouette:** read the pose as a solid shape. If the silhouette doesn't say what the action is, the pose is weak.
+- **Part & joint consistency:** when a weapon, tool, or limb rotates, inspect every pose visually to confirm its proportions and attachment point stay identical (e.g., a T-shaped hammer keeps symmetric head overhang on both sides of the shaft at every angle rather than morphing into a hatchet, and handle/limb length stays constant).
 - **Spacing:** key poses first (contact, peak, passing), then in-betweens. In-betweens move 1px.
 
 ## Timing (starting points)
