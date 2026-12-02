@@ -15,7 +15,7 @@ from PIL import Image
 from . import __version__
 from . import brief as briefmod
 from .anim import SpecError, build, keys_only, load_spec, resolve_frames
-from .animlint import format_anim_report, lint_animation, lint_png_frames
+from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
 from .grid import Grid, GridError, load_grid
 from .lint import format_report, lint_grid
@@ -283,7 +283,12 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
     for k in ("gif", "contact", "diff", "sheet", "json"):
         if summary["files"][k]:
-            _print(f"  {k}: {summary['files'][k]}")
+            extra = (
+                f" (pingpong preview, {summary['gif_frames']} frames)"
+                if k == "gif" and summary.get("gif_frames") and summary["gif_frames"] != summary["frames"]
+                else ""
+            )
+            _print(f"  {k}: {summary['files'][k]}{extra}")
     if a.lint:
         spec = load_spec(a.spec)
         resolved = resolve_frames(spec)
@@ -312,8 +317,21 @@ def cmd_anim_lint_frames(a: argparse.Namespace) -> int:
             paths.extend(str(x) for x in sorted(p.glob("*.png")))
         else:
             paths.append(str(p))
+    durs = None
+    if a.timings:
+        durs = read_json_durations(a.timings)
+        if durs is None:
+            raise SpecError(f"could not read frame durations from {a.timings}")
     rep = _drop_ignored(
-        lint_png_frames(paths, loop=a.loop, anchor=a.anchor, root_motion=a.root_motion, duration_ms=a.duration_ms),
+        lint_png_frames(
+            paths,
+            loop=a.loop,
+            anchor=a.anchor,
+            root_motion=a.root_motion,
+            duration_ms=a.duration_ms,
+            style=a.style,
+            durations=durs,
+        ),
         a.ignore,
     )
     if a.json:
@@ -548,8 +566,10 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_lint)
-    x = asub.add_parser("lint-frames", help="check loose PNG frames (any tool or agent) for consistency")
-    x.add_argument("frames", nargs="+", help="a folder of PNGs, or PNG files in order")
+    x = asub.add_parser("lint-frames", help="check loose PNG frames or a GIF (any tool or agent) for consistency")
+    x.add_argument("frames", nargs="+", help="a folder of PNGs, PNG files in order, or a .gif")
+    x.add_argument("--style", choices=list(STYLE_HELP), help="also check style rules (sketch | limited | smooth | snappy)")
+    x.add_argument("--timings", metavar="JSON", help="JSON file (spec.json or sheet NAME.json) supplying frame durations")
     x.add_argument("--no-loop", dest="loop", action="store_false", help="do not check the loop seam")
     x.add_argument("--anchor", choices=["bottom", "none"], default="bottom")
     x.add_argument("--root-motion", action="store_true", help="movement across the canvas is intended")

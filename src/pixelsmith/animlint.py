@@ -6,13 +6,14 @@ spec's ``checks`` block, and keep a human in the loop.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 from PIL import Image
 
-from .anim import AnimSpec, FrameSpec, ResolvedFrame, SpecError
+from .anim import STYLES, AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
 from .lint import components, orphan_pixels
 
@@ -448,23 +449,56 @@ def format_anim_report(report: dict) -> str:
     return "\n".join(lines)
 
 
-def load_png_frames(paths: Sequence[str], duration_ms: int = 100) -> List[ResolvedFrame]:
-    """Load PNG frames (e.g. exported by an agent through Aseprite) for linting.
+def read_json_durations(path: str) -> Optional[List[int]]:
+    """Extract per-frame duration_ms from a pixelsmith/Aseprite sheet JSON or spec.json."""
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    frames = raw.get("frames")
+    if isinstance(frames, list) and frames and all(isinstance(f, dict) for f in frames):
+        return [int(f.get("duration", f.get("duration_ms", 100))) for f in frames]
+    return None
+
+
+def load_png_frames(
+    paths: Sequence[str],
+    duration_ms: int = 100,
+    durations: Optional[Sequence[int]] = None,
+) -> List[ResolvedFrame]:
+    """Load PNG frames or a multi-frame GIF (e.g. exported through Aseprite) for linting.
 
     Colors are mapped to arbitrary integer ids shared across frames, so any number of
     colors is allowed. This lets you measure frames that were *not* made with pixelsmith.
     """
-    if len(paths) < 2:
+    raw_items: List[tuple] = []
+    if len(paths) == 1 and Path(paths[0]).suffix.lower() == ".gif":
+        with Image.open(paths[0]) as gif:
+            n_gif = getattr(gif, "n_frames", 1)
+            for k in range(n_gif):
+                gif.seek(k)
+                d = int(gif.info.get("duration", duration_ms)) or duration_ms
+                raw_items.append((f"f{k}", np.asarray(gif.convert("RGBA")), d))
+    else:
+        for path in paths:
+            with Image.open(path) as im:
+                raw_items.append((Path(path).stem, np.asarray(im.convert("RGBA")), duration_ms))
+
+    if len(raw_items) < 2:
         raise SpecError("need at least two frames to check an animation")
+    if durations is not None:
+        if len(durations) != len(raw_items):
+            raise SpecError(f"timings has {len(durations)} durations for {len(raw_items)} frames")
+        raw_items = [(fid, arr, int(d)) for (fid, arr, _), d in zip(raw_items, durations)]
+
     table: Dict[int, int] = {}
     frames: List[ResolvedFrame] = []
     size = None
-    for i, path in enumerate(paths):
-        arr = np.asarray(Image.open(path).convert("RGBA"))
+    for fid, arr, dur in raw_items:
         if size is None:
             size = arr.shape[:2]
         elif arr.shape[:2] != size:
-            raise SpecError(f"{path}: frame size {arr.shape[1]}x{arr.shape[0]} differs from the first frame")
+            raise SpecError(f"{fid}: frame size {arr.shape[1]}x{arr.shape[0]} differs from the first frame")
         data = np.full(arr.shape[:2], -1, dtype=np.int32)
         opaque = arr[..., 3] >= 128
         rgb = arr[..., :3][opaque].astype(np.int64)
@@ -474,7 +508,7 @@ def load_png_frames(paths: Sequence[str], duration_ms: int = 100) -> List[Resolv
         if len(uniq):
             data[opaque] = ids[inverse]
         grid = Grid(data, [])
-        frames.append(ResolvedFrame(FrameSpec(id=Path(path).stem, base=None, duration_ms=duration_ms), grid, 0, False))
+        frames.append(ResolvedFrame(FrameSpec(id=fid, base=None, duration_ms=dur), grid, 0, False))
     return frames
 
 
@@ -484,17 +518,30 @@ def lint_png_frames(
     anchor: str = "bottom",
     root_motion: bool = False,
     duration_ms: int = 100,
+    style: Optional[str] = None,
+    durations: Optional[Sequence[int]] = None,
 ) -> dict:
-    """Run the animation checks on loose PNG frames, plus palette-drift detection."""
-    frames = load_png_frames(paths, duration_ms)
+    """Run the animation checks on loose PNG frames or a GIF, plus palette-drift detection."""
+    if style is not None and style not in STYLES:
+        raise SpecError(f"style must be one of {', '.join(STYLES)} (got {style!r})")
+    if durations is None and len(paths) >= 2:
+        p0 = Path(paths[0])
+        # Auto-read sidecar sheet JSON when frames sit in <out>/frames/*.png
+        jsons = sorted(p0.parent.parent.glob("*.json")) if p0.parent.name == "frames" else []
+        if len(jsons) == 1:
+            cand = read_json_durations(str(jsons[0]))
+            if cand and len(cand) == len(paths):
+                durations = cand
+    frames = load_png_frames(paths, duration_ms, durations=durations)
     spec = AnimSpec(
-        name=Path(paths[0]).parent.name or "frames",
+        name=Path(paths[0]).stem if len(paths) == 1 else (Path(paths[0]).parent.name or "frames"),
         master="",
         frames=[f.spec for f in frames],
         path=Path("."),
         loop=loop,
         anchor=anchor,
         root_motion=root_motion,
+        style=style,
     )
     report = lint_animation(spec, frames)
     per_frame = [len(set(np.unique(f.grid.data).tolist()) - {-1}) for f in frames]

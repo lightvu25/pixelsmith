@@ -60,3 +60,9 @@
   - `slime_idle: 3 frames, 970ms total | changed per step: 29%, 47% | loop seam 37% | OK: no consistency warnings` (`KEYS_EXIT:0`)
   - `209 passed in 13.91s`
 - **Deviations**: None.
+
+## Task 5b: Pingpong GIF expansion and `lint-frames` / `evals/collect.py` parity
+- **Acceptance check**: `pytest tests/test_anim.py tests/test_cli.py tests/test_evals.py -q` -> exits `0`.
+- **Pre-fix test run**: `3 failed, 58 passed` (`gif.n_frames == 6` instead of `10` on 6-frame pingpong; `unrecognized arguments: --style` on `lint-frames`; `collect.py` scored `idle_choppy` at `0` warnings).
+- **Post-fix suite & acceptance output**: `212 passed in 14.23s`.
+- **Deviations**: None.

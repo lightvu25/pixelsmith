@@ -189,3 +189,23 @@ def test_single_frame_build_omits_nonexistent_diff_file(tmp_path, block_master, 
     assert "diff:" not in printed
     assert "gif:" in printed
 
+
+def test_pingpong_build_expands_gif_while_keeping_sheet_unique(tmp_path, block_master):
+    frames = [
+        ("f0", "master", None, 180),
+        ("f1", "master", "shift 0,-1\n", 90),
+        ("f2", "master", "shift 0,-2\n", 80),
+        ("f3", "master", "shift 0,-3\n", 80),
+        ("f4", "master", "shift 0,-4\n", 90),
+        ("f5", "master", "shift 0,-5\n", 180),
+    ]
+    p = make_spec(tmp_path, block_master, frames, style="smooth", direction="pingpong", anchor="none")
+    out = tmp_path / "out"
+    r = build(str(p), str(out))
+    with Image.open(r["files"]["gif"]) as gif:
+        assert gif.n_frames == 10  # 0,1,2,3,4,5,4,3,2,1 (2*6 - 2)
+    meta = json.loads((out / "t.json").read_text(encoding="utf-8"))
+    assert len(meta["frames"]) == 6
+    assert meta["meta"]["frameTags"][0]["direction"] == "pingpong"
+
+

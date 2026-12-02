@@ -253,18 +253,26 @@ def _auto_scale(w: int, h: int, target: int = 256) -> int:
     return max(1, target // max(w, h))
 
 
-def write_gif(frames: List[ResolvedFrame], path: Path, scale: int, loop: bool) -> None:
-    ims = [_gif_frame(f.grid, scale) for f in frames]
+def write_gif(
+    frames: List[ResolvedFrame], path: Path, scale: int, loop: bool, direction: str = "forward"
+) -> int:
+    play = (
+        list(frames) + list(reversed(frames[1:-1]))
+        if (direction == "pingpong" and len(frames) >= 3)
+        else list(frames)
+    )
+    ims = [_gif_frame(f.grid, scale) for f in play]
     kwargs = dict(
         save_all=True,
         append_images=ims[1:],
-        duration=[f.spec.duration_ms for f in frames],
+        duration=[f.spec.duration_ms for f in play],
         disposal=2,
-        transparency=len(frames[0].grid.palette),
+        transparency=len(play[0].grid.palette),
     )
     if loop:
         kwargs["loop"] = 0
     ims[0].save(path, format="GIF", **kwargs)
+    return len(play)
 
 
 def _font() -> ImageFont.ImageFont:
@@ -407,13 +415,14 @@ def build(
     (out / f"{spec.name}.json").write_text(
         json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2), encoding="utf-8"
     )
-    write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop)
+    gif_frames = write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
     diff_path = out / f"{spec.name}_diff.png"
     write_diff_sheet(frames, diff_path, sc)
     return {
         "name": spec.name,
         "frames": len(frames),
+        "gif_frames": gif_frames,
         "out_dir": str(out),
         "files": {
             "sheet": str(sheet_png),

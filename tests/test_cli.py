@@ -99,3 +99,22 @@ def test_lint_frames_command(tmp_path, capsys):
         f.grid.to_image(1).save(tmp_path / f"f{i}.png")
     assert main(["anim", "lint-frames", str(tmp_path), "--strict"]) == 0
     assert "colors: 5 distinct" in capsys.readouterr().out
+
+
+def test_lint_frames_supports_style_and_timings_and_gif(tmp_path, capsys):
+    from pixelsmith.anim import build
+
+    # Build idle_choppy so we have both frames/*.png + sidecar slime_idle_choppy.json AND 1x gif
+    out = tmp_path / "choppy_out"
+    build(str(SLIME / "anims" / "idle_choppy" / "spec.json"), str(out), scale=1)
+    # Without --style (unstyled backward compat): 0 warnings
+    assert main(["anim", "lint-frames", str(out / "frames"), "--strict"]) == 0
+    capsys.readouterr()
+    # Negative (C12 fixed): with --style smooth, auto-reads sidecar JSON timings and flags too-few-frames + no-ease!
+    assert main(["anim", "lint-frames", str(out / "frames"), "--style", "smooth", "--strict"]) == 1
+    out_txt = capsys.readouterr().out
+    assert "too-few-frames" in out_txt and "no-ease" in out_txt
+    # Also works directly on a 1x .gif file!
+    assert main(["anim", "lint-frames", str(out / "slime_idle_choppy.gif"), "--style", "smooth", "--strict"]) == 1
+    assert "no-ease" in capsys.readouterr().out
+

@@ -39,6 +39,7 @@ def main() -> int:
                     loop=cfg.get("loop", True),
                     anchor=cfg.get("anchor", "bottom"),
                     root_motion=cfg.get("root_motion", False),
+                    style=cfg.get("style"),
                 )
                 counts = Counter(f["code"] for f in rep["findings"] if f["level"] == "warn")
                 codes_seen |= set(counts)

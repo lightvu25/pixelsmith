@@ -34,6 +34,27 @@ def test_collect_script_separates_good_and_broken_runs(tmp_path):
     assert int(rows["bad"]["warnings"]) >= 4
 
 
+def test_collect_script_honors_style_and_timings_in_task_json(tmp_path):
+    from pixelsmith.anim import build
+
+    task = tmp_path / "runs" / "T_smooth"
+    task.mkdir(parents=True)
+    (task / "task.json").write_text(json.dumps({"loop": True, "anchor": "bottom", "style": "smooth"}))
+    for cond, name in (("smooth_ok", "idle"), ("choppy_bad", "idle_choppy")):
+        run_dir = task / cond / "run1"
+        build(str(SLIME / "anims" / name / "spec.json"), str(run_dir), scale=1)
+    out = tmp_path / "r_smooth.csv"
+    subprocess.run(
+        [sys.executable, str(ROOT / "evals" / "collect.py"), str(tmp_path / "runs"), "-o", str(out)],
+        check=True,
+        capture_output=True,
+    )
+    rows = {r["condition"]: r for r in csv.DictReader(out.open())}
+    assert int(rows["smooth_ok"]["warnings"]) == 0
+    assert int(rows["choppy_bad"]["warnings"]) >= 2
+
+
+
 def test_frozen_corpora_and_baseline_exist_and_resolve():
     for split, expected_count in (("calibration", 10), ("held_out", 12), ("blind_extra", 4)):
         exp_file = CORPUS / split / "expected.json"
