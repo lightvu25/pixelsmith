@@ -33,24 +33,29 @@ def orphan_pixels(data: np.ndarray) -> List[Tuple[int, int]]:
 def components(data: np.ndarray) -> List[List[Tuple[int, int]]]:
     """8-connected components of opaque pixels (any color), as lists of (x, y)."""
     h, w = data.shape
-    seen = np.zeros((h, w), dtype=bool)
+    opaque = (data >= 0).tolist()
+    seen = [[False] * w for _ in range(h)]
     comps: List[List[Tuple[int, int]]] = []
     for y0 in range(h):
+        row_op = opaque[y0]
+        row_seen = seen[y0]
         for x0 in range(w):
-            if data[y0, x0] < 0 or seen[y0, x0]:
+            if not row_op[x0] or row_seen[x0]:
                 continue
             stack = [(x0, y0)]
-            seen[y0, x0] = True
+            row_seen[x0] = True
             comp = []
             while stack:
                 x, y = stack.pop()
                 comp.append((x, y))
-                for dy in (-1, 0, 1):
-                    for dx in (-1, 0, 1):
-                        nx, ny = x + dx, y + dy
-                        if 0 <= nx < w and 0 <= ny < h and data[ny, nx] >= 0 and not seen[ny, nx]:
-                            seen[ny, nx] = True
-                            stack.append((nx, ny))
+                for ny in (y - 1, y, y + 1):
+                    if 0 <= ny < h:
+                        op_ny = opaque[ny]
+                        seen_ny = seen[ny]
+                        for nx in (x - 1, x, x + 1):
+                            if 0 <= nx < w and op_ny[nx] and not seen_ny[nx]:
+                                seen_ny[nx] = True
+                                stack.append((nx, ny))
             comps.append(comp)
     return comps
 

@@ -31,6 +31,10 @@ DEFAULT_CHECKS = {
     "uniform_check": 0,  # 1 = warn when every frame has the same duration
     "reversal_min_px": 0.15,  # centroid movement below this is not treated as motion
     "reversal_min_range": 0.75,  # minimum peak-to-peak channel amplitude (px) to count as active motion
+    "detached_check": 0,  # 1 = warn when a frame splits into more >=3px parts than frame 0
+    "detached_tolerance": 0,  # allowed extra >=3px parts beyond frame 0
+    "pop_check": 0,  # 1 = warn when >=3 added pixels jump past max_step_px (explicit opt-in)
+    "max_step_px": 3.0,  # single-step part reach budget in px (scales up for >=40px sprites)
 }
 
 STYLES = ("sketch", "limited", "smooth", "snappy")
@@ -39,8 +43,8 @@ STYLES = ("sketch", "limited", "smooth", "snappy")
 # and which checks apply. Explicit values in a spec's `checks` always win.
 STYLE_CHECKS: Dict[str, Dict[str, float]] = {
     "sketch": {"max_changed_ratio": 0.9, "silhouette_tolerance": 0.6, "centroid_tolerance": 4.0, "min_frames": 2},
-    "limited": {"min_frames": 3},
-    "smooth": {"min_frames": 6, "ease_check": 1, "uniform_check": 1},
+    "limited": {"min_frames": 3, "detached_check": 1},
+    "smooth": {"min_frames": 6, "ease_check": 1, "uniform_check": 1, "detached_check": 1},
     "snappy": {"min_frames": 4, "uniform_check": 1},
 }
 

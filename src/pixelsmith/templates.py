@@ -95,6 +95,7 @@ TEMPLATES: Dict[str, dict] = {
             "centroid_tolerance": 6.0,
             "max_changed_ratio": 0.85,
             "baseline_tolerance": 2,
+            "detached_tolerance": 2,
         },
         "frames": [
             ("Hit: sharp recoil, as in the hurt animation.", 90, []),

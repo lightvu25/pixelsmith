@@ -45,3 +45,10 @@
   - `202 passed in 13.83s`
   - `slime_idle: 6 frames, 970ms total | changed per step: 8%, 22%, 35%, 29%, 29% | loop seam 7% | OK: no consistency warnings` (`STRICT_EXIT:0`)
 - **Small refinement logged**: During the calibration spike, transient 1-frame shading fills caused non-conserved color counts to shift a color's centroid without any part translating; requiring detail-color channels to conserve area within `max(1, int(0.10 * mean_count))` cleanly separates translating features (eyes, gems) from appearing/disappearing highlights.
+
+## Task 4a: Implement opt-in `detached-part` and `part-pop` checks
+- **Acceptance check**: `pytest tests/test_animlint.py -q` -> exits `0`.
+- **Pre-fix test run**: `2 failed, 38 passed` (`test_detached_part_caught_in_smooth_and_ignored_when_unstyled`, `test_part_pop_is_explicit_opt_in_and_scales_with_size`).
+- **Surprise & code fix (zero test weakening)**: On the first run, `test_part_pop_is_explicit_opt_in_and_scales_with_size` failed `assert elapsed < 0.2` (`0.218s` on a `64x64` 12-frame spec including file load) because `lint.py:components()` evaluated NumPy scalar ufuncs (`data[ny, nx] >= 0`) inside its inner Python neighbor loop. Unboxing `(data >= 0).tolist()` once per call in `src/pixelsmith/lint.py` brought the full `64x64` 12-frame load + lint well under `0.2s` without touching the test assertion.
+- **Post-fix suite & acceptance output**: `205 passed in 15.48s` (`tests/test_animlint.py`: `40 passed`).
+- **Deviations**: Also touched `src/pixelsmith/lint.py` (5 lines) to unbox bool lookups in `components()`.

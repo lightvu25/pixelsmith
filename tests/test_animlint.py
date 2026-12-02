@@ -311,3 +311,123 @@ def test_jump_that_translates_and_reshapes_still_flags_redraw_suspected(tmp_path
     rb = run(SLIME / "anims" / "idle_broken" / "spec.json")
     assert len([f for f in rb["findings"] if f["level"] == "warn"]) == 5
 
+
+# ---- Task 4a: opt-in detached-part and part-pop checks -------------------------------
+def test_detached_part_caught_in_smooth_and_ignored_when_unstyled(tmp_path):
+    # C9: cal_10_knight_detached_head has style='smooth' -> must flag detached-part
+    r = run(CORPUS_CAL / "cal_10_knight_detached_head" / "spec.json")
+    assert "detached-part" in codes(r)
+    msg = next(f["message"] for f in r["findings"] if f["code"] == "detached-part")
+    assert "f1" in msg
+
+    # Backward compatibility (B2): same part-splitting motion in an UNSTYLED spec emits 0 detached-part warnings,
+    # while enabling style='limited' flags it.
+    master = CORPUS_CAL.parents[0] / "masters" / "knight_32.pgrid"
+    frames = [
+        ("f0", "master", None, 200),
+        ("f1", "master", "move 12,6,8,8 by 0,-2\n", 120),
+        ("f2", "master", "move 11,26,4,5 by -1,0\n", 200),
+    ]
+    p_unstyled = make_spec(tmp_path / "u" if (tmp_path / "u").mkdir() is None else tmp_path, master, frames)
+    assert "detached-part" not in codes(run(p_unstyled))
+    p_styled = make_spec(tmp_path / "s" if (tmp_path / "s").mkdir() is None else tmp_path, master, frames, style="limited")
+    assert "detached-part" in codes(run(p_styled))
+
+
+def test_multipart_master_and_death_tolerance_pass_detached_part(tmp_path):
+    from pixelsmith.grid import Grid
+
+    # Rayman-style 3-part master (torso + 2 floating hands) staying at 3 parts passes smooth
+    g = Grid.blank(24, 24, [(20, 20, 40), (60, 180, 100)])
+    g.data[10:22, 9:15] = 1   # body
+    g.data[12:15, 3:6] = 0    # left floating hand (9px)
+    g.data[12:15, 18:21] = 0  # right floating hand (9px)
+    mp = tmp_path / "rayman.pgrid"
+    g.save(str(mp))
+    frames = [
+        ("f0", "master", None, 200),
+        ("f1", "master", "move 3,12,3,3 by 0,-1\nmove 18,12,3,3 by 0,1\n", 90),
+        ("f2", "master", "move 3,12,3,3 by 0,-2\nmove 18,12,3,3 by 0,2\n", 200),
+        ("f3", "master", "move 3,12,3,3 by 0,-1\nmove 18,12,3,3 by 0,1\nfill 10,12,2,2 0\n", 90),
+        ("f4", "master", "move 3,12,3,3 by 0,1\nmove 18,12,3,3 by 0,-1\n", 200),
+        ("f5", "master", "fill 11,14,2,2 0\n", 90),
+    ]
+    p = make_spec(tmp_path, mp, frames, style="smooth")
+    assert "detached-part" not in codes(run(p))
+    from pixelsmith.templates import TEMPLATES
+    assert TEMPLATES["death"]["checks"].get("detached_tolerance", 0) >= 2
+
+
+def test_part_pop_is_explicit_opt_in_and_scales_with_size(tmp_path):
+    import json
+    import shutil
+    import time
+    from pixelsmith.grid import Grid
+
+    # Default smooth on cal_04 does NOT emit part-pop (explicit opt-in only),
+    # while checks={'pop_check': 1} DOES catch the 5px leg pop with coordinates!
+    r_default = run(CORPUS_CAL / "cal_04_knight_walk_pop" / "spec.json")
+    assert "part-pop" not in codes(r_default)
+
+    shutil.copytree(CORPUS_CAL.parents[0] / "masters", tmp_path / "masters")
+    dst = tmp_path / "cal" / "c4"
+    shutil.copytree(CORPUS_CAL / "cal_04_knight_walk_pop", dst)
+    sp_json = json.loads((dst / "spec.json").read_text(encoding="utf-8"))
+    sp_json["checks"] = {"pop_check": 1}
+    (dst / "spec.json").write_text(json.dumps(sp_json), encoding="utf-8")
+    r_opt = run(dst / "spec.json")
+    assert "part-pop" in codes(r_opt)
+    pop_msg = next(f["message"] for f in r_opt["findings"] if f["code"] == "part-pop")
+    assert "f1" in pop_msg and "(" in pop_msg
+
+    # Legitimate fast motions:
+    # (a) 32x32 walk with 4px swing under default smooth -> 0 warnings; non-event 3px sword swing with pop_check=1 -> 0 part-pop
+    knight = tmp_path / "masters" / "knight_32.pgrid"
+    fast_walk = make_spec(
+        tmp_path / "fw" if (tmp_path / "fw").mkdir() is None else tmp_path,
+        knight,
+        [
+            ("f0", "master", None, 200),
+            ("f1", "master", "move 11,26,4,5 by -4,0\nfill 7,25,4,1 0\nmove 17,26,4,5 by 4,0\nfill 21,25,4,1 0\n", 200),
+            ("f2", "master", "move 11,26,4,5 by -2,0\nfill 10,25,2,1 0\nmove 17,26,4,5 by 2,0\nfill 20,25,2,1 0\n", 90),
+            ("f3", "master", "fill 14,16,4,2 3\n", 90),
+            ("f4", "master", "move 11,26,4,5 by 1,0\nmove 17,26,4,5 by -1,0\n", 200),
+            ("f5", "master", "fill 14,18,4,2 3\n", 90),
+        ],
+        style="smooth",
+    )
+    assert codes(run(fast_walk)) == set()
+
+    sword_ok = make_spec(
+        tmp_path / "sw" if (tmp_path / "sw").mkdir() is None else tmp_path,
+        knight,
+        [
+            ("f0", "master", None, 200),
+            ("f1", "master", "fill 22,16,3,2 3\n", 90),
+            ("f2", "master", "fill 22,16,6,2 3\n", 200),  # extends 3px per step (<= 3.0px budget!)
+            ("f3", "master", "fill 22,16,3,2 3\nfill 14,18,2,2 2\n", 90),
+            ("f4", "master", "move 11,26,4,5 by -1,0\nmove 17,26,4,5 by 1,0\n", 200),
+            ("f5", "master", "fill 14,20,2,2 2\n", 90),
+        ],
+        style="smooth",
+        checks={"pop_check": 1},
+    )
+    assert "part-pop" not in codes(run(sword_ok))
+
+    # (b) 64x64 12-frame sprite scales max_step_px to 6px AND runs in <0.2s (Assumption A1)
+    g64 = Grid.blank(64, 64, [(20, 20, 40), (60, 180, 100)])
+    g64.data[20:56, 20:44] = 1
+    p64 = tmp_path / "big64.pgrid"
+    g64.save(str(p64))
+    frames64 = [("f0", "master", None, 200)] + [
+        (f"f{k}", "master", f"fill {44},30,{min(5, (k % 5) + 1)},4 0\n", 200 if k in (4, 8) else 90)
+        for k in range(1, 12)
+    ]
+    sp64 = make_spec(tmp_path / "b64" if (tmp_path / "b64").mkdir() is None else tmp_path, p64, frames64, style="smooth", checks={"pop_check": 1})
+    t0 = time.perf_counter()
+    r64 = run(sp64)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.2
+    assert "part-pop" not in codes(r64)  # 5px step <= 6px scaled budget on 64x64
+
+

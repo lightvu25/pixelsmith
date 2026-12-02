@@ -14,7 +14,7 @@ from PIL import Image
 
 from .anim import AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
-from .lint import orphan_pixels
+from .lint import components, orphan_pixels
 
 
 def _opaque_area(g) -> int:
@@ -310,6 +310,56 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
         o = len(orphan_pixels(grids[i].data))
         if o > base_orphans + 2:
             add("warn", "new-orphans", f"frame {i} ({frames[i].spec.id}) has {o} isolated pixels (frame 0 has {base_orphans}).")
+
+    # Detached parts (opt-in via style or checks.detached_check): catches unfilled gaps after `move`.
+    if spec.check("detached_check"):
+        base_parts = len([c for c in components(grids[0].data) if len(c) >= 3])
+        dtol = int(spec.check("detached_tolerance"))
+        for i in range(1, n):
+            parts_i = [c for c in components(grids[i].data) if len(c) >= 3]
+            if len(parts_i) > max(base_parts, 1) + dtol:
+                px, py = min(parts_i, key=len)[0]
+                add(
+                    "warn",
+                    "detached-part",
+                    f"frame {i} ({frames[i].spec.id}) splits into {len(parts_i)} parts "
+                    f"(frame 0 has {base_parts}, e.g. at ({px},{py})); refill the gap vacated by 'move' or raise detached_tolerance.",
+                )
+
+    # Sudden local part pop (explicit opt-in via checks.pop_check).
+    if spec.check("pop_check"):
+        step_budget = (
+            float(spec.checks["max_step_px"])
+            if "max_step_px" in spec.checks
+            else max(spec.check("max_step_px"), float(round(0.10 * max(grids[0].width, grids[0].height))))
+        )
+        for i in range(1, n):
+            if frames[i].spec.events:
+                continue
+            prev_d = grids[i - 1].data
+            cur_d = grids[i].data
+            if allow_shift:
+                ya0, xa0 = np.nonzero(prev_d >= 0)
+                yb0, xb0 = np.nonzero(cur_d >= 0)
+                if len(xa0) and len(xb0):
+                    prev_d = _shift_array(
+                        prev_d,
+                        int(round(float(xb0.mean() - xa0.mean()))),
+                        int(round(float(yb0.mean() - ya0.mean()))),
+                    )
+            yp, xp = np.nonzero(prev_d >= 0)
+            ya, xa = np.nonzero((cur_d >= 0) & (prev_d < 0))
+            if len(xp) > 0 and len(xa) >= 3:
+                dists = np.hypot(xa[:, None] - xp[None, :], ya[:, None] - yp[None, :]).min(axis=1)
+                if int((dists > step_budget).sum()) >= 3:
+                    w_idx = int(dists.argmax())
+                    add(
+                        "warn",
+                        "part-pop",
+                        f"frame {i - 1}->{i} ({frames[i].spec.id}): part jumped {float(dists[w_idx]):.1f}px "
+                        f"(at ({int(xa[w_idx])},{int(ya[w_idx])}), budget {step_budget:.1f}px); "
+                        "add an in-between or reduce step size.",
+                    )
 
     # Smoothness: frame count, uniform timing, and slow-in/slow-out at the extremes.
     durs = [f.spec.duration_ms for f in frames]
