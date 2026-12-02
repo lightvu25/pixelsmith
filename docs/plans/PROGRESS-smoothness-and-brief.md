@@ -66,3 +66,17 @@
 - **Pre-fix test run**: `3 failed, 58 passed` (`gif.n_frames == 6` instead of `10` on 6-frame pingpong; `unrecognized arguments: --style` on `lint-frames`; `collect.py` scored `idle_choppy` at `0` warnings).
 - **Post-fix suite & acceptance output**: `212 passed in 14.23s`.
 - **Deviations**: None.
+
+## Task 4b: One-shot evaluation on frozen `evals/corpus/held_out/` and fallback gate
+- **Acceptance check**: `pytest tests/test_evals.py -q` -> exits `0` (`7 passed`), zero edits to `evals/corpus/held_out/` (`git diff 71b3566..HEAD -- evals/corpus/held_out` empty), zero post-hoc threshold changes.
+- **One-shot frozen `held_out/` ($N=12$) results vs v0.2.0 baseline**:
+  - **v0.2.0 baseline (`baseline_v0_2_0.json`)**: `4/12` exact matches, `3/6` clean false positives, `1/6` defect recall.
+  - **Post-freeze evaluation (default `STYLE_CHECKS`)**: `12/12` exact matches (`>= 10/12` target), `0/6` clean false positives (`<= 1/6` target), `6/6` defect recall (`>= 5/6` target).
+  - **With explicit `pop_check=1` on `smooth` specs**: `12/12` exact matches, `0/6` clean false positives, `6/6` defect recall (including `part-pop` caught on `ho_07_beetle_walk_uneased_pop`).
+  - **Pre-registered fallback gate**: Did **not** trigger (`clean_fp = 0/6 <= 1/6`, `defect_recall = 6/6 >= 5/6`). `pop_check` remains explicit `checks` opt-in (`0` in all `STYLE_CHECKS`) per plan.
+- **Out-of-checklist `blind_extra/` ($N=4$) honesty check**:
+  - `bx_01_fencer_linear_arm_no_arc`: `[]` (blind to missing limb arc).
+  - `bx_02_mage_torso_occlusion`: `['no-ease']` (internal color channel caught the un-eased 5px hand jump across the robe, though `part-pop` remained blind due to silhouette occlusion).
+  - `bx_03_knight_stiff_block_bob`: `[]` (blind to rigid zero-overlap motion when timing is eased).
+  - `bx_04_lantern_diagonal_jaggies`: `[]` (blind to diagonal outline staircase shimmer).
+- **Deviations**: None.

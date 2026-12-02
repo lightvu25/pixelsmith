@@ -179,3 +179,33 @@ def test_score_ratings_computes_counts_tied_spearman_and_validates(tmp_path):
     )
     assert bad_res.returncode != 0
 
+
+def _meets_targets(exact: int, clean_fp: int, defect_recall: int) -> bool:
+    return exact >= 10 and clean_fp <= 1 and defect_recall >= 5
+
+
+def test_held_out_corpus_improves_over_v0_2_0_baseline():
+    baseline = json.loads((CORPUS / "baseline_v0_2_0.json").read_text(encoding="utf-8"))
+    b_sum = baseline["held_out_summary"]
+    # Negative proof: unchanged v0.2.0 baseline fails the held-out targets (4/12 exact, 3/6 FP, 1/6 recall)
+    assert not _meets_targets(b_sum["exact_matches"], b_sum["clean_false_positives"], b_sum["defect_recall"])
+
+    entries = json.loads((CORPUS / "held_out" / "expected.json").read_text(encoding="utf-8"))
+    exact = clean_fp = defect_recall = 0
+    for item in entries:
+        sp = load_spec(str(CORPUS / "held_out" / item["id"] / "spec.json"))
+        rep = lint_animation(sp, resolve_frames(sp))
+        got = {f["code"] for f in rep["findings"] if f["level"] == "warn"}
+        exp_warn = bool(item["expect_warn"])
+        req = set(item.get("expect_codes", []))
+        if (not exp_warn and not got) or (exp_warn and req.issubset(got)):
+            exact += 1
+        if not exp_warn and got:
+            clean_fp += 1
+        if exp_warn and req.issubset(got):
+            defect_recall += 1
+
+    assert _meets_targets(exact, clean_fp, defect_recall), (exact, clean_fp, defect_recall)
+    assert exact > b_sum["exact_matches"]
+
+
