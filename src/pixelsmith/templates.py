@@ -111,6 +111,33 @@ def list_templates() -> List[str]:
     return sorted(TEMPLATES) + ["custom"]
 
 
+def _r10(ms: float) -> int:
+    return max(30, int(round(ms / 10.0)) * 10)
+
+
+def _style_duration(style: str, dur: int, has_event: bool) -> int:
+    """How a style changes a template's per-frame time."""
+    if style == "sketch":
+        return _r10(max(120, dur * 1.5))  # slower, so rough poses can be read
+    if style == "snappy":
+        return _r10(max(40, dur * 0.8)) + (60 if has_event else 0)  # quicker, with hit-stop on event frames
+    return dur
+
+
+STYLE_HELP = {
+    "sketch": "rough key poses only, slow timing, relaxed checks; approve the motion before polishing",
+    "limited": "few frames and holds, retro feel; no in-betweens",
+    "smooth": "key poses plus in-between frames, eased timing, overlapping action",
+    "snappy": "punchy game feel: fast frames, long hit-stop on impact, anticipation and smear",
+}
+
+_COMMANDS = (
+    "# Commands: at / move / copy / shift / set / fill / replace / flip x\n"
+    "#   (see skills/pixelsmith/references/patch-format.md)\n"
+    "# Inspect coordinates with: pixelsmith show <master.pgrid> --region X,Y,W,H\n"
+)
+
+
 def scaffold(
     name: str,
     template: str,
@@ -118,8 +145,25 @@ def scaffold(
     out_dir: str,
     frames: Optional[int] = None,
     ppu: int = 16,
+    style: str = "smooth",
+    inbetweens: Optional[int] = None,
+    playback: Optional[str] = None,
 ) -> dict:
-    """Write spec.json and patch stubs into out_dir. Returns the spec dict."""
+    """Write spec.json and patch stubs into out_dir. Returns the spec dict.
+
+    style: sketch | limited | smooth | snappy (see STYLE_HELP). Only `smooth` inserts in-between frames.
+    playback: loop | once | pingpong (default: the template's own).
+    """
+    if style not in STYLE_HELP:
+        raise ValueError(f"unknown style {style!r}; choose from: {', '.join(STYLE_HELP)}")
+    if playback not in (None, "loop", "once", "pingpong"):
+        raise ValueError(f"playback must be loop, once or pingpong (got {playback!r})")
+    if inbetweens not in (None, 0) and style != "smooth":
+        raise ValueError("in-between frames are only scaffolded for the 'smooth' style")
+    n_between = (1 if inbetweens is None else inbetweens) if style == "smooth" else 0
+    if n_between < 0 or n_between > 3:
+        raise ValueError("inbetweens must be between 0 and 3")
+
     if template == "custom":
         n = frames or 4
         tpl = {
@@ -133,41 +177,75 @@ def scaffold(
         tpl = TEMPLATES[template]
         if frames is not None and frames != len(tpl["frames"]):
             raise ValueError(
-                f"template {template!r} has a fixed {len(tpl['frames'])} frames; use --template custom for {frames}"
+                f"template {template!r} has a fixed {len(tpl['frames'])} key frames; use --template custom for {frames}"
             )
     else:
         raise ValueError(f"unknown template {template!r}; choose from: {', '.join(list_templates())}")
+
+    loop = tpl["loop"] if playback is None else playback in ("loop", "pingpong")
+    pingpong = playback == "pingpong"
+    cyclic = loop and not pingpong
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     rel_master = os.path.relpath(Path(master).resolve(), out.resolve()).replace(os.sep, "/")
 
-    spec_frames = []
-    for i, (note, dur, events) in enumerate(tpl["frames"]):
+    keys = [(note, _style_duration(style, dur, bool(events)), events) for note, dur, events in tpl["frames"]]
+    spec_frames: List[dict] = []
+
+    def write_stub(patch_name: str, header: str, extra: str = "") -> None:
+        stub = out / patch_name
+        if not stub.exists():
+            stub.write_text(header + extra + _COMMANDS + "\n", encoding="utf-8")
+
+    for i, (note, dur, events) in enumerate(keys):
         fid = f"f{i}"
-        entry: dict = {"id": fid, "base": "master" if i == 0 else f"f{i - 1}", "duration_ms": dur, "note": note}
+        entry: dict = {"id": fid, "kind": "key", "base": "master" if i == 0 else f"f{i - 1}", "duration_ms": dur, "note": note}
         if events:
             entry["events"] = events
         if i > 0:
-            patch_name = f"{fid}.patch"
-            entry["patch"] = patch_name
-            stub = out / patch_name
-            if not stub.exists():
-                stub.write_text(
-                    f"# {name} / {fid}: {note}\n"
-                    f"# This frame starts as a copy of {entry['base']}; the edits below are applied on top.\n"
-                    "# Commands: at / move / copy / shift / set / fill / replace / flip x\n"
-                    "#   (see skills/pixelsmith/references/patch-format.md)\n"
-                    "# Inspect coordinates with: pixelsmith show <master.pgrid> --region X,Y,W,H\n"
-                    "\n",
-                    encoding="utf-8",
-                )
+            entry["patch"] = f"{fid}.patch"
+            write_stub(
+                entry["patch"],
+                f"# {name} / {fid} (key pose): {note}\n"
+                f"# This frame starts as a copy of {entry['base']}; the edits below are applied on top.\n",
+            )
         spec_frames.append(entry)
+
+        nxt = i + 1 if i + 1 < len(keys) else (0 if cyclic else None)
+        if nxt is None or n_between == 0:
+            continue
+        gap_ms = 0.55 * (dur + keys[nxt][1]) / 2.0
+        for j in range(1, n_between + 1):
+            bid = f"{fid}_{j}"
+            note_b = (
+                f"In-between of f{i} and f{nxt}: about {j}/{n_between + 1} of the way from f{i} toward f{nxt}."
+            )
+            spec_frames.append(
+                {
+                    "id": bid,
+                    "kind": "inbetween",
+                    "between": [fid, f"f{nxt}"],
+                    "base": fid,
+                    "patch": f"{bid}.patch",
+                    "duration_ms": _r10(max(40, gap_ms)),
+                    "note": note_b,
+                }
+            )
+            write_stub(
+                f"{bid}.patch",
+                f"# {name} / {bid} (in-between): {note_b}\n"
+                f"# This frame starts as a copy of {fid}; move only part of the way to f{nxt}.\n",
+                "# Ease: stay closer to the pose the motion is slowing into.\n"
+                "# Overlap: let one part (face, arm, tail, cloth) lead or lag by one frame so the motion\n"
+                "#   does not move as a single block.\n",
+            )
 
     spec = {
         "name": name,
         "master": rel_master,
-        "loop": tpl["loop"],
+        "style": style,
+        "loop": loop,
         "anchor": tpl["anchor"],
         "root_motion": tpl["root_motion"],
         "ppu": ppu,
@@ -175,5 +253,7 @@ def scaffold(
         "checks": tpl["checks"],
         "frames": spec_frames,
     }
+    if pingpong:
+        spec["direction"] = "pingpong"
     (out / "spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
     return spec

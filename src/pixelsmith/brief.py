@@ -1,0 +1,377 @@
+"""The brief: one settings file for what to make, modeled on AI sprite tools' "Create Image" dialog.
+
+Sections mirror that dialog (Guidance, Init image, General) plus an Animation section.
+Unset fields are ``null``. An agent runs ``pixelsmith brief ask`` and puts the unset
+fields to the user instead of guessing, then ``pixelsmith brief set key=value``.
+
+    {
+      "description": "cute wizard",
+      "guidance":   {"camera_view": "none", "direction": "south", "outline": "selective", "detail": "high"},
+      "init_image": {"use": false, "path": null},
+      "general":    {"output": "new_file", "remove_background": true, "size": [32, 32],
+                     "palette": "sweetie16", "ppu": 32, "advanced": {}},
+      "animation":  {"type": "walk", "style": "smooth", "frames": null, "playback": "loop",
+                     "fps": null, "inbetweens": 1}
+    }
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .palette import load_palette
+from .templates import list_templates
+
+BRIEF_FILE = "brief.json"
+
+
+class BriefError(ValueError):
+    pass
+
+
+OPTIONS: Dict[str, List[str]] = {
+    "guidance.camera_view": ["none", "side", "front", "top-down", "isometric"],
+    "guidance.direction": ["south", "north", "east", "west", "south-east", "south-west", "north-east", "north-west"],
+    "guidance.outline": ["lineless", "single_color", "selective"],
+    "guidance.detail": ["low", "medium", "high"],
+    "general.output": ["new_file", "new_frame", "new_layer"],
+    "animation.type": list_templates(),
+    "animation.style": ["sketch", "limited", "smooth", "snappy"],
+    "animation.playback": ["loop", "once", "pingpong"],
+}
+
+# Defaults offered to the user when a field is unset. Fields in REQUIRED have no default.
+DEFAULTS: Dict[str, Any] = {
+    "guidance.camera_view": "none",
+    "guidance.direction": "south",
+    "guidance.outline": "selective",
+    "guidance.detail": "medium",
+    "init_image.use": False,
+    "general.output": "new_file",
+    "general.remove_background": True,
+    "animation.type": "idle",
+    "animation.style": "smooth",
+    "animation.playback": "loop",
+    "animation.inbetweens": 1,
+}
+REQUIRED = ["description", "general.size", "general.palette"]
+
+HELP: Dict[str, str] = {
+    "description": "what to make, e.g. 'cute wizard', 'medieval knight', 'fireball'",
+    "guidance.camera_view": "camera angle (a light guide, not strict)",
+    "guidance.direction": "which way the character faces (a light guide, not strict)",
+    "guidance.outline": "lineless = no outline; single_color = one dark outline; selective = outline darker shades of the neighbors",
+    "guidance.detail": "how much detail to draw",
+    "init_image.use": "start from a reference image? (set init=PATH or init=none)",
+    "general.output": "new_file = save files; new_frame / new_layer = hand off into the open Aseprite sprite (a hint for MCP use)",
+    "general.remove_background": "make a solid background transparent",
+    "general.size": "sprite size in pixels, e.g. 32x32",
+    "general.palette": "preset name (sweetie16, pico8, gameboy, 1bit), a .hex/.gpl file, 'a,b,c' hex colors, or extract:N",
+    "general.ppu": "Unity pixels-per-unit (usually the sprite size)",
+    "animation.type": "which animation to make",
+    "animation.style": "sketch = rough key poses only; limited = few frames, retro; smooth = in-betweens and easing; snappy = punchy game feel",
+    "animation.frames": "frame count (custom type only; other types use their template)",
+    "animation.playback": "loop, once, or pingpong",
+    "animation.fps": "override timing with a constant frame rate (leave unset to use eased timing)",
+    "animation.inbetweens": "in-between frames inserted between key poses (smooth style)",
+}
+
+ALIASES: Dict[str, str] = {
+    "description": "description", "desc": "description", "prompt": "description",
+    "camera": "guidance.camera_view", "camera_view": "guidance.camera_view", "view": "guidance.camera_view",
+    "direction": "guidance.direction", "dir": "guidance.direction", "facing": "guidance.direction",
+    "outline": "guidance.outline", "detail": "guidance.detail", "details": "guidance.detail",
+    "init": "init_image.path", "init_image": "init_image.path",
+    "output": "general.output", "remove_bg": "general.remove_background",
+    "remove_background": "general.remove_background", "size": "general.size",
+    "palette": "general.palette", "ppu": "general.ppu", "seed": "general.advanced.seed",
+    "colors": "general.advanced.colors",
+    "type": "animation.type", "animation": "animation.type", "style": "animation.style",
+    "frames": "animation.frames", "playback": "animation.playback", "fps": "animation.fps",
+    "inbetweens": "animation.inbetweens",
+}
+
+_INT_FIELDS = {"general.ppu", "animation.frames", "animation.fps", "animation.inbetweens",
+               "general.advanced.seed", "general.advanced.colors"}
+_BOOL_FIELDS = {"general.remove_background"}
+
+
+def new_brief() -> dict:
+    """A brief with every field unset (null)."""
+    return {
+        "description": None,
+        "guidance": {"camera_view": None, "direction": None, "outline": None, "detail": None},
+        "init_image": {"use": None, "path": None},
+        "general": {"output": None, "remove_background": None, "size": None, "palette": None, "ppu": None,
+                    "advanced": {}},
+        "animation": {"type": None, "style": None, "frames": None, "playback": None, "fps": None,
+                      "inbetweens": None},
+    }
+
+
+def _get(brief: dict, dotted: str) -> Any:
+    node: Any = brief
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return None
+        node = node.get(part)
+    return node
+
+
+def _set(brief: dict, dotted: str, value: Any) -> None:
+    node = brief
+    parts = dotted.split(".")
+    for part in parts[:-1]:
+        node = node.setdefault(part, {})
+    node[parts[-1]] = value
+
+
+def _parse_bool(raw: str) -> bool:
+    v = raw.strip().lower()
+    if v in ("true", "yes", "y", "1", "on"):
+        return True
+    if v in ("false", "no", "n", "0", "off"):
+        return False
+    raise BriefError(f"expected yes/no, got {raw!r}")
+
+
+def set_value(brief: dict, key: str, raw: str) -> str:
+    """Set one field from a command-line string. Returns the canonical dotted key."""
+    dotted = ALIASES.get(key.lower().replace("-", "_"), key)
+    if dotted == "init_image.path":
+        if raw.strip().lower() in ("none", "no", ""):
+            _set(brief, "init_image.use", False)
+            _set(brief, "init_image.path", None)
+        else:
+            _set(brief, "init_image.use", True)
+            _set(brief, "init_image.path", raw)
+        return dotted
+    known = set(ALIASES.values()) | {"general.advanced.seed", "general.advanced.colors"}
+    if dotted not in known and not dotted.startswith("general.advanced."):
+        raise BriefError(f"unknown field {key!r}. Valid: {', '.join(sorted(set(ALIASES)))}")
+    value: Any = raw
+    if raw.strip().lower() in ("null", "unset", "-"):
+        value = None
+    elif dotted == "general.size":
+        try:
+            w, h = raw.lower().split("x")
+            value = [int(w), int(h)]
+        except ValueError as exc:
+            raise BriefError(f"size must look like 32x32, got {raw!r}") from exc
+        if value[0] < 1 or value[1] < 1:
+            raise BriefError("size must be positive")
+    elif dotted in _INT_FIELDS:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise BriefError(f"{dotted} must be a whole number, got {raw!r}") from exc
+        if value < 1:
+            raise BriefError(f"{dotted} must be at least 1")
+    elif dotted in _BOOL_FIELDS:
+        value = _parse_bool(raw)
+    elif dotted in OPTIONS:
+        value = raw.lower()
+        if value not in OPTIONS[dotted]:
+            raise BriefError(f"{dotted} must be one of: {', '.join(OPTIONS[dotted])} (got {raw!r})")
+    elif dotted == "general.palette":
+        if not raw.lower().startswith("extract:"):
+            try:
+                load_palette(raw)
+            except ValueError as exc:
+                raise BriefError(str(exc)) from exc
+    _set(brief, dotted, value)
+    return dotted
+
+
+def load_brief(path: str) -> dict:
+    p = Path(path)
+    if p.is_dir():
+        p = p / BRIEF_FILE
+    if not p.exists():
+        raise BriefError(f"brief not found: {p} (create one with `pixelsmith brief init`)")
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise BriefError(f"{p}: invalid JSON ({exc})") from exc
+    base = new_brief()
+    for section in ("guidance", "init_image", "general", "animation"):
+        base[section].update(raw.get(section, {}) or {})
+    base["description"] = raw.get("description")
+    return base
+
+
+def save_brief(brief: dict, path: str) -> Path:
+    p = Path(path)
+    if p.is_dir():
+        p = p / BRIEF_FILE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(brief, indent=2) + "\n", encoding="utf-8")
+    return p
+
+
+def apply_style(brief: dict, style: Optional[dict]) -> dict:
+    """Fill unset size/palette/ppu from a project style.json (does not overwrite set values)."""
+    out = copy.deepcopy(brief)
+    if not style:
+        return out
+    if _get(out, "general.size") is None and style.get("size"):
+        _set(out, "general.size", list(style["size"]))
+    if _get(out, "general.palette") is None and style.get("palette"):
+        pal = style["palette"]
+        _set(out, "general.palette", ",".join(pal) if isinstance(pal, list) else str(pal))
+    if _get(out, "general.ppu") is None and style.get("ppu"):
+        _set(out, "general.ppu", int(style["ppu"]))
+    return out
+
+
+def effective(brief: dict) -> dict:
+    """The brief with defaults filled in for unset optional fields (required fields stay null)."""
+    out = copy.deepcopy(brief)
+    for dotted, default in DEFAULTS.items():
+        if _get(out, dotted) is None:
+            _set(out, dotted, default)
+    if _get(out, "general.ppu") is None and _get(out, "general.size"):
+        _set(out, "general.ppu", max(_get(out, "general.size")))
+    return out
+
+
+def missing(brief: dict) -> List[Tuple[str, bool]]:
+    """Unset fields as (dotted_key, required). Optional fields that have defaults are included."""
+    out: List[Tuple[str, bool]] = []
+    for key in REQUIRED:
+        if _get(brief, key) is None:
+            out.append((key, True))
+    for key in DEFAULTS:
+        if _get(brief, key) is None and key != "init_image.use":
+            out.append((key, False))
+    if _get(brief, "init_image.use") is None:
+        out.append(("init_image.use", False))
+    return out
+
+
+def _field_name(dotted: str) -> str:
+    for alias, target in ALIASES.items():
+        if target == dotted and alias == dotted.split(".")[-1]:
+            return alias
+    for alias, target in ALIASES.items():
+        if target == dotted:
+            return alias
+    return dotted
+
+
+def render_ask(brief: dict, required_only: bool = False) -> str:
+    """Compact text an agent can relay to the user: one line per unset field."""
+    lines: List[str] = []
+    for key, required in missing(brief):
+        if required_only and not required:
+            continue
+        name = "init" if key == "init_image.use" else _field_name(key)
+        opts = OPTIONS.get(key)
+        default = DEFAULTS.get(key)
+        parts = [f"{name}" + (" (required)" if required else "")]
+        parts.append(HELP.get(key, ""))
+        if opts:
+            parts.append("options: " + " | ".join(opts))
+        if key == "init_image.use":
+            parts.append("default: none")
+        elif default is not None:
+            parts.append(f"default: {default}")
+        lines.append(" - ".join(p for p in parts if p))
+    if not lines:
+        return "brief is complete"
+    return "\n".join(lines)
+
+
+_CAMERA = {"none": "", "side": "side view", "front": "front view", "top-down": "top-down view", "isometric": "isometric view"}
+_DIRECTION = {
+    "south": "facing the camera", "north": "seen from behind", "east": "facing right", "west": "facing left",
+    "south-east": "three-quarter view facing front-right", "south-west": "three-quarter view facing front-left",
+    "north-east": "three-quarter back view facing right", "north-west": "three-quarter back view facing left",
+}
+_OUTLINE = {
+    "lineless": "no outline",
+    "single_color": "a single dark outline",
+    "selective": "selective outline (outline drawn in darker shades of the neighboring colors)",
+}
+_DETAIL = {"low": "simple, minimal detail", "medium": "moderate detail", "high": "highly detailed"}
+
+
+def image_prompt(brief: dict, style: Optional[dict] = None) -> str:
+    """Compose an image-generation prompt from the brief (a deterministic 'enhance prompt')."""
+    b = effective(apply_style(brief, style))
+    if not b.get("description"):
+        raise BriefError("set a description first: pixelsmith brief set description='cute wizard'")
+    g = b["guidance"]
+    parts = [f"pixel art sprite of {b['description']}"]
+    for text in (_CAMERA[g["camera_view"]], _DIRECTION[g["direction"]]):
+        if text:
+            parts.append(text)
+    parts.append("full body, centered, with empty margin around it")
+    parts.append(_OUTLINE[g["outline"]])
+    parts.append(_DETAIL[g["detail"]])
+    parts.append("flat colors, hard pixel edges, no anti-aliasing, no gradients, no blur, no dithering")
+    pal = b["general"].get("palette")
+    if pal:
+        if str(pal).lower().startswith("extract:"):
+            parts.append(f"limited palette of {str(pal).split(':', 1)[1]} colors")
+        else:
+            try:
+                parts.append(f"limited palette of {len(load_palette(str(pal)))} colors")
+            except ValueError:
+                pass
+    size = b["general"].get("size")
+    if size:
+        parts.append(f"designed to read clearly at {size[0]}x{size[1]} pixels")
+    if b["general"].get("remove_background"):
+        parts.append("solid plain flat background in a single color")
+    parts.append("no text, no frame, no ground shadow, no extra characters")
+    return ", ".join(parts)
+
+
+def format_effective(brief: dict) -> str:
+    b = effective(brief)
+    g, gen, a = b["guidance"], b["general"], b["animation"]
+    size = f"{gen['size'][0]}x{gen['size'][1]}" if gen.get("size") else "UNSET"
+    init = b["init_image"]["path"] if b["init_image"].get("use") else "none"
+    lines = [
+        f"description: {b['description'] or 'UNSET'}",
+        f"guidance: camera={g['camera_view']} direction={g['direction']} outline={g['outline']} detail={g['detail']}",
+        f"init image: {init}",
+        f"general: size={size} palette={gen.get('palette') or 'UNSET'} ppu={gen.get('ppu') or 'UNSET'} "
+        f"remove_background={'yes' if gen['remove_background'] else 'no'} output={gen['output']}",
+        f"animation: type={a['type']} style={a['style']} playback={a['playback']} "
+        f"frames={a['frames'] or 'template'} fps={a['fps'] or 'eased'} inbetweens={a['inbetweens']}",
+    ]
+    todo = [k for k, req in missing(brief) if req]
+    if todo:
+        lines.append("still required: " + ", ".join(_field_name(k) for k in todo))
+    return "\n".join(lines)
+
+
+def fill_interactive(brief: dict, ask=input, say=print) -> dict:
+    """Prompt in the terminal for every unset field; Enter accepts the default."""
+    out = copy.deepcopy(brief)
+    for key, required in missing(out):
+        name = "init" if key == "init_image.use" else _field_name(key)
+        opts = OPTIONS.get(key)
+        default = DEFAULTS.get(key)
+        say(f"\n{name}: {HELP.get(key, '')}")
+        if opts:
+            say("  options: " + ", ".join(opts))
+        shown = "none" if key == "init_image.use" else default
+        while True:
+            hint = f" [{shown}]" if shown is not None else " (required)" if required else ""
+            raw = ask(f"  {name}{hint}: ").strip()
+            if not raw:
+                if shown is None:
+                    say("  required; please enter a value")
+                    continue
+                raw = str(shown)
+            try:
+                set_value(out, name, raw)
+                break
+            except BriefError as exc:
+                say(f"  {exc}")
+    return out

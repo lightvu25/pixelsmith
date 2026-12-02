@@ -1,14 +1,22 @@
 {
   "name": "slime_idle",
   "master": "../../master.pgrid",
+  "style": "smooth",
   "loop": true,
   "anchor": "bottom",
   "ppu": 16,
   "pivot": "bottom",
   "frames": [
-    { "id": "f0", "base": "master", "duration_ms": 220, "note": "neutral" },
-    { "id": "f1", "base": "master", "patch": "f1.patch", "duration_ms": 140, "note": "inhale: stretch up 1px" },
-    { "id": "f2", "base": "master", "duration_ms": 140, "note": "neutral again" },
-    { "id": "f3", "base": "master", "patch": "f3.patch", "duration_ms": 140, "note": "exhale: squash 1px, widen base" }
+    { "id": "f0",   "kind": "key",       "base": "master", "duration_ms": 260, "note": "neutral rest, held longest" },
+    { "id": "f0_1", "kind": "inbetween", "between": ["f0", "f1"], "base": "f0", "patch": "f0_1.patch", "duration_ms": 90,
+      "note": "the eyes lead: they rise 1px before the body does" },
+    { "id": "f1",   "kind": "key",       "base": "f0", "patch": "f1.patch", "duration_ms": 220,
+      "note": "stretch peak: whole head up 1px; held" },
+    { "id": "f1_1", "kind": "inbetween", "between": ["f1", "f2"], "base": "f0", "patch": "f1_1.patch", "duration_ms": 90,
+      "note": "falling through neutral: head and eyes back, base already starting to widen" },
+    { "id": "f2",   "kind": "key",       "base": "f0", "patch": "f2.patch", "duration_ms": 220,
+      "note": "squash peak: head down 1px, base wider; held" },
+    { "id": "f2_1", "kind": "inbetween", "between": ["f2", "f0"], "base": "f1_1", "duration_ms": 90,
+      "note": "rising back through neutral (base still wide, so it does not snap)" }
   ]
 }

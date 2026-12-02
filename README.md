@@ -2,12 +2,12 @@
 
 **Let AI agents make clean, palette-limited, consistent pixel art and animations for Aseprite and Unity.**
 
-[![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
+[![CI](https://github.com/<your-username>/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/<your-username>/pixelsmith/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![python](https://img.shields.io/badge/python-3.12%2B-blue)
+![python](https://img.shields.io/badge/python-3.9%2B-blue)
 
 <p align="center">
-  <img src="assets/slime_idle.gif" width="192" alt="Idle animation of a green slime built from patches">
+  <img src="assets/slime_idle.gif" width="192" alt="Smooth 6-frame idle of a green slime built from patches">
 </p>
 
 AI agents are bad at placing pixels by coordinate, and AI image generators hand you thousands of colors,
@@ -59,17 +59,70 @@ $ pixelsmith show slime.pgrid --region 0,5,16,6
 10 .02224022402220.
 ```
 
+## Settings the agent asks you for
+
+Like an AI sprite tool's "Create Image" dialog, pixelsmith keeps one settings file, `brief.json`: description, camera view,
+direction, outline, detail, init image, output method, remove background, size, palette, and the animation's type, style and playback.
+Unset fields are `null`, and the agent **asks you** for them instead of guessing:
+
+```
+$ pixelsmith brief ask --required-only
+description (required) - what to make, e.g. 'cute wizard', 'medieval knight', 'fireball'
+size (required) - sprite size in pixels, e.g. 32x32
+palette (required) - preset name (sweetie16, pico8, gameboy, 1bit), a .hex/.gpl file, 'a,b,c' hex colors, or extract:N
+$ pixelsmith brief set description="cute wizard" size=32x32 palette=sweetie16 camera=side dir=east outline=selective detail=high
+$ pixelsmith brief prompt      # composes the image-generation prompt from the settings
+```
+
+See [`references/brief.md`](skills/pixelsmith/references/brief.md) for every field.
+
 ## Animating from a prompt
 
 ```bash
-pixelsmith anim templates                      # idle, walk, run, attack, hurt, death, custom
-pixelsmith anim new walk --template walk --master slime.pgrid --out anims/walk
-#   writes spec.json and one f1.patch ... f5.patch stub per frame, each with that frame's intent
+pixelsmith anim templates                      # types (idle, walk, run, attack, hurt, death, custom) and styles
+pixelsmith anim new walk --template walk --style smooth --master slime.pgrid --out anims/walk
+#   writes spec.json and one patch stub per frame (key poses f0..f5, in-betweens f0_1..), each with its intent
 # the agent (or you) fills each patch with a few edits, for example:
 #   move 0,5,16,7 by 0,-1        # raise the head and eyes one pixel
 #   copy 0,12,16,1 to 0,11       # refill the vacated row
-pixelsmith anim build anims/walk/spec.json     # frames, sheet, GIF, contact sheet, diff view, lint
+pixelsmith anim build anims/walk/spec.json --keys-only   # sketch pass: approve the key poses first
+pixelsmith anim build anims/walk/spec.json               # frames, sheet, GIF, contact sheet, diff view, lint
+pixelsmith anim retime anims/walk/spec.json --hold-extremes 1.6   # ease the timing, pixels untouched
 ```
+
+### Animation styles
+
+| Style | Built as |
+|---|---|
+| `sketch` | Key poses only, slow timing, relaxed checks, for approving motion |
+| `limited` | Few frames and holds, retro feel |
+| `smooth` (default) | Key poses plus in-between frames, eased timing, overlapping action |
+| `snappy` | Fast frames, anticipation, long hit-stop on the impact |
+
+### Why "smooth" needs its own checks
+
+The first version of the example idle was 4 frames, moved ~0.5px per frame at constant speed, reversed instantly at the top and
+bottom, gave every frame the same 140ms and repeated the neutral pose. The linter now catches that. The same character, checked
+against the smooth style (left: the old idle, right: the new one):
+
+<p align="center">
+  <img src="assets/slime_idle_choppy.gif" width="160" alt="Old choppy 4-frame idle">
+  &nbsp;&nbsp;&nbsp;
+  <img src="assets/slime_idle.gif" width="160" alt="New smooth 6-frame idle">
+</p>
+
+```
+$ pixelsmith anim lint examples/slime/anims/idle_choppy/spec.json
+WARN [too-few-frames] 4 frames; the smooth style needs at least 6. ...
+WARN [no-ease] frame 1 (f1) is an extreme where motion reverses with no slow-in/slow-out (140ms vs 180ms for a typical frame). Hold it about 250ms ...
+WARN [no-ease] frame 3 (f3) is an extreme where motion reverses with no slow-in/slow-out (140ms vs 180ms for a typical frame). Hold it about 250ms ...
+$ pixelsmith anim lint examples/slime/anims/idle/spec.json
+OK: no consistency warnings
+```
+
+The new idle uses the techniques the checks look for: the face leads the body by a frame, the stretch and squash are held longer than the
+frames between them, and the in-betweens are quick. **I could not watch the motion while building it** (only still frames and
+numbers), so please judge the GIFs with your own eyes; the checks are heuristics, not taste.
 
 `anim build` writes a GIF preview, a sprite sheet PNG, an Aseprite-style JSON (frame rects, durations, tags, events),
 a contact sheet of all frames, and a **diff sheet** that highlights exactly which pixels changed between frames
@@ -101,6 +154,8 @@ WARN [loop-duplicate] last frame equals first frame; the loop will pause. Drop o
 | `flicker` | Isolated pixels that flip on and off |
 | `duplicate-frame`, `loop-duplicate`, `loop-seam` | Stutters and visible snaps at the loop point |
 | `palette-drift` | Colors in later frames that frame 0 doesn't have (loose PNG frames) |
+| `no-ease` | Motion reverses with no slow-in/slow-out (smooth style) |
+| `too-few-frames`, `uniform-timing` | Too few frames for the style; every frame the same duration |
 | `unfilled-patch`, `no-op-patch` | Stub or ineffective patches |
 
 These measure **consistency, not quality**. Thresholds are heuristics you can tune per animation in the spec's `checks` block.
@@ -111,8 +166,8 @@ Aseprite MCP), so other workflows can be measured with the same yardstick.
 ## Install
 
 ```bash
-git clone https://github.com/lightvu25/pixelsmith && cd pixelsmith
-pip install .
+git clone https://github.com/<your-username>/pixelsmith && cd pixelsmith
+pip install .            # Python 3.9+, depends only on Pillow and numpy
 pixelsmith --version
 ```
 
@@ -142,11 +197,12 @@ and has not been compiled in a real Unity project** (see [`unity/README.md`](uni
 | Command | Purpose |
 |---|---|
 | `init` | Create `style.json` (palette, size, pixels-per-unit, light, outline) |
+| `brief init / ask / set / show / check / prompt / fill` | The settings file the agent asks you to fill in |
 | `palette list / extract` | Presets, or suggest colors from an image |
 | `clean` | Noisy image to clean indexed sprite |
 | `show`, `lint`, `diff` | Read, check, and compare sprites |
 | `to-grid`, `from-grid`, `patch` | Convert and edit |
-| `anim new / build / lint / lint-frames / templates` | The animation workflow |
+| `anim new / build / retime / lint / lint-frames / templates` | The animation workflow |
 
 ## Limitations
 
@@ -157,12 +213,15 @@ Please read these before relying on it.
 - **The cleaning demo is simulated.** Real AI images often have no clean grid (then pass `--size`), gradient or
   checkerboard backgrounds (regenerate on a flat color), and details thinner than a sprite pixel.
 - **Palette extraction is a heuristic.** It recovers the demo's colors, but review them or use a preset.
-- **Lint is not taste.** It cannot tell you whether the art looks good, and its thresholds were not calibrated on a large
-  set of real animations.
+- **Lint is not taste.** It cannot tell you whether the art looks good or the motion feels good, and its thresholds were not
+  calibrated on a large set of real animations. The smoothness checks look at one signal (the sprite's center of mass) plus timing;
+  they cannot see, for example, whether a limb swings through a believable arc.
+- **In-betweens are still written by the agent.** pixelsmith scaffolds them, times them and checks them, but does not generate
+  the pixels, so smoothness still depends on the agent's patches.
 - **Aseprite integration is file-based.** It exports GIF, PNG and JSON that Aseprite opens. There is no native `.aseprite`
   writer yet, and the import steps in the docs are not verified against every Aseprite version.
 - **The Unity importer is untested in a real Unity project.**
-- Developed and tested on Linux with Python 3.12; the CI workflow also covers Windows, macOS.
+- Developed and tested on Linux with Python 3.12; the CI workflow also covers Windows, macOS and Python 3.9.
 
 ## Roadmap
 
@@ -170,6 +229,12 @@ Please read these before relying on it.
 - `.aseprite` export through Aseprite's Lua CLI
 - Multi-direction sprites (4/8-way) and layered parts for large characters
 - Engine adapters beyond Unity (for example Godot) built on the same engine-agnostic core
+
+## Working on pixelsmith with an AI agent
+
+[`prompts/`](prompts/README.md) holds a three-phase workflow for agents (Claude Code or similar): **write a plan, have it independently assessed,
+then implement only after you approve.** It includes a shared project-context block, a hostile plan-review rubric, and a one-file
+[`MEGA-PROMPT.md`](prompts/MEGA-PROMPT.md). Tests keep the prompts in sync with the code.
 
 ## Contributing
 

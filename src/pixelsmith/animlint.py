@@ -39,6 +39,36 @@ def _centroid_x(g) -> float:
     return float(xs.mean()) if len(xs) else 0.0
 
 
+def _centroid(g) -> np.ndarray:
+    ys, xs = np.nonzero(g.data >= 0)
+    if len(xs) == 0:
+        return np.zeros(2)
+    return np.array([xs.mean(), ys.mean()])
+
+
+def motion_steps(grids, cyclic: bool) -> List[np.ndarray]:
+    """Centroid movement from each frame to the next (the last wraps to the first when cyclic)."""
+    pts = [_centroid(g) for g in grids]
+    n = len(pts)
+    if cyclic:
+        return [pts[(i + 1) % n] - pts[i] for i in range(n)]
+    return [pts[i + 1] - pts[i] for i in range(n - 1)]
+
+
+def reversal_frames(grids, cyclic: bool, min_px: float = 0.15) -> List[int]:
+    """Frames where the sprite's motion turns around (the extremes of the movement)."""
+    n = len(grids)
+    if n < 3:
+        return []
+    steps = motion_steps(grids, cyclic)
+    found = []
+    for e in (range(n) if cyclic else range(1, n - 1)):
+        a, b = steps[(e - 1) % n], steps[e % n]
+        if np.hypot(*a) >= min_px and np.hypot(*b) >= min_px and float(np.dot(a, b)) < 0:
+            found.append(e)
+    return found
+
+
 def _flicker_pixels(prev: np.ndarray, cur: np.ndarray, nxt: np.ndarray) -> List[tuple]:
     """Pixels that change and change straight back (A-B-A) with no changed neighbor."""
     changed = prev != cur
@@ -146,9 +176,51 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
         if o > base_orphans + 2:
             add("warn", "new-orphans", f"frame {i} ({frames[i].spec.id}) has {o} isolated pixels (frame 0 has {base_orphans}).")
 
+    # Smoothness: frame count, uniform timing, and slow-in/slow-out at the extremes.
+    durs = [f.spec.duration_ms for f in frames]
+    extremes = set(reversal_frames(grids, spec.cyclic, spec.check("reversal_min_px"))) if n >= 3 else set()
+    # The reference time is a typical *moving* frame; extremes are compared against it, not against each other.
+    typical = [d for i, d in enumerate(durs) if i not in extremes] or durs
+    median_dur = float(np.median(typical))
+    min_frames = int(spec.check("min_frames"))
+    if n < min_frames:
+        add(
+            "warn",
+            "too-few-frames",
+            f"{n} frames; the {spec.style or 'chosen'} style needs at least {min_frames}. "
+            "Add in-between frames (anim new --inbetweens) or choose the 'limited' style on purpose.",
+        )
+    if spec.check("uniform_check") and n >= 4 and len(set(durs)) == 1:
+        add(
+            "warn",
+            "uniform-timing",
+            f"every frame lasts {durs[0]}ms. Vary the timing: hold the extremes longer and move quickly "
+            "through the middle (`pixelsmith anim retime --hold-extremes`).",
+        )
+    if spec.check("ease_check") and n >= 3:
+        min_px = spec.check("reversal_min_px")
+        steps = motion_steps(grids, spec.cyclic)
+        speeds = [float(np.hypot(*v)) for v in steps]
+        moving = [v for v in speeds if v >= min_px]
+        if moving:
+            median_speed = float(np.median(moving))
+            hold = spec.check("ease_hold_factor")
+            for e in sorted(extremes):
+                a, b = speeds[(e - 1) % len(speeds)], speeds[e % len(speeds)]
+                held = durs[e] >= hold * median_dur
+                slowed = min(a, b) <= 0.7 * median_speed
+                if not (held or slowed):
+                    add(
+                        "warn",
+                        "no-ease",
+                        f"frame {e} ({frames[e].spec.id}) is an extreme where motion reverses with no slow-in/slow-out "
+                        f"({durs[e]}ms vs {median_dur:.0f}ms for a typical frame). Hold it about {int(round(hold * median_dur, -1))}ms "
+                        "or add an in-between that moves less (`pixelsmith anim retime --hold-extremes`).",
+                    )
+
     # Loop seam.
     seam = None
-    if spec.loop and n >= 2:
+    if spec.cyclic and n >= 2:
         seam = _changed_ratio(grids[-1].data, grids[0].data)
         avg = float(np.mean(ratios)) if ratios else 0.0
         if seam == 0.0:
@@ -168,6 +240,8 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
         "baselines": baselines,
         "centroid_x": [round(c, 2) for c in cx],
         "loop_seam": None if seam is None else round(seam, 3),
+        "durations": durs,
+        "reversals": reversal_frames(grids, spec.cyclic, spec.check("reversal_min_px")) if n >= 3 else [],
     }
     return {"name": spec.name, "metrics": metrics, "findings": findings}
 

@@ -31,11 +31,12 @@ def block_master(tmp_path):
 
 
 def make_spec(tmp_path, master_path, frames, **extra):
-    """Write a spec + patches. frames: list of (id, base, patch_text|None)."""
+    """Write a spec + patches. frames: list of (id, base, patch_text|None[, duration_ms])."""
     spec = {"name": "t", "master": str(master_path), "frames": []}
     spec.update(extra)
-    for fid, base, patch in frames:
-        entry = {"id": fid, "base": base, "duration_ms": 100}
+    for item in frames:
+        fid, base, patch = item[:3]
+        entry = {"id": fid, "base": base, "duration_ms": item[3] if len(item) > 3 else 100}
         if patch is not None:
             (tmp_path / f"{fid}.patch").write_text(patch)
             entry["patch"] = f"{fid}.patch"

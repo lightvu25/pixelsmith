@@ -1,6 +1,6 @@
 ---
 name: pixelsmith
-description: Make clean, palette-limited pixel art sprites and consistent pixel animations for Aseprite and Unity 2D. Use this whenever the user wants to create, fix, clean up, or animate a sprite or pixel art; turn an AI-generated image into real pixel art (too many colors, noisy or stray pixels, blurry edges); pick or limit a color palette; make new animation frames (idle, walk, run, attack, hurt, death, or any custom motion described in a prompt); build a sprite sheet; or prepare sprites for Unity. Use it even if the user only says "draw me a sprite", "animate this character", or "my AI sprite looks messy". Do not draw pixels one by one through an Aseprite MCP; use this skill instead.
+description: Make clean, palette-limited pixel art sprites and smooth, consistent pixel animations for Aseprite and Unity 2D. Use this whenever the user wants to create, fix, clean up, or animate a sprite or pixel art; turn an AI-generated image into real pixel art (too many colors, noisy or stray pixels, blurry edges); pick or limit a color palette; make new animation frames (idle, walk, run, attack, hurt, death, or any custom motion described in a prompt); make an animation smoother; build a sprite sheet; or prepare sprites for Unity. Use it even if the user only says "draw me a sprite", "animate this character", or "my AI sprite looks messy". Do not draw pixels one by one through an Aseprite MCP; use this skill instead.
 ---
 
 # pixelsmith
@@ -12,60 +12,58 @@ So scripts do the mechanical work, and you make the art decisions on a small tex
 1. Work on `.pgrid` text grids (one character per pixel, `.` = transparent). A pixel can never be off-palette.
 2. Derive frames by **patching** a base frame. Never redraw a frame from scratch; that causes drift.
 3. After every step, run a lint command and fix only what it flags.
-4. Never invent colors. The palette comes from the user or `style.json`.
+4. Never invent colors or settings. They come from the user, `brief.json`, or `style.json`.
 
-## 0. Check the tool and the style
+## 0. Settings: ask, don't guess
 
-Run `pixelsmith --version`. If missing, install from this repo (`pip install .` in the repo root).
+Run `pixelsmith --version` (if missing, `pip install .` in this repo). Then look for `brief.json`.
 
-Look for `style.json` in the project. If there is none, **ask the user** (offer suggestions, don't assume):
-- **Palette / color limit.** Suggest 2-3 options, for example `sweetie16` (16 colors, versatile), `pico8` (16), `gameboy` (4), or "N colors extracted from your reference" (`pixelsmith palette extract ref.png -n 8`). Fewer colors read as cleaner pixel art; 8-16 suits most game sprites.
-- **Sprite size** (16, 32, 64...) and **Unity pixels-per-unit** (usually equals the sprite size).
-- **Light direction** (default top-left) and **outline style**.
+1. No brief yet: `pixelsmith brief init`.
+2. `pixelsmith brief ask` lists every unset field with its options and default. **Put these to the user in one batch**, offering the defaults. Required: description, size, palette. Everything else has a default the user can accept.
+3. Record answers with `pixelsmith brief set key=value ...` (for example `size=32x32 palette=sweetie16 outline=selective style=smooth`), then `pixelsmith brief check`.
+4. `pixelsmith brief show` prints the effective settings. Details: `references/brief.md`.
 
-Then run `pixelsmith init <dir> --palette <name|file|hex,hex> --size 32x32 --ppu 32`. Every sprite follows this file so the whole game stays consistent.
+Palette advice to offer: `sweetie16` (16 colors, versatile), `pico8`, `gameboy` (4), or `extract:8` (colors taken from a reference). Fewer colors read as cleaner pixel art.
+
+For a whole project, `pixelsmith init <dir> --palette ... --size ... --ppu ...` writes `style.json`; the brief fills unset values from it.
 
 ## 1. Master sprite
 
-Pick the route that fits:
-- **User gave an image** (AI-generated or otherwise): `pixelsmith clean IMG -o sprites/name.pgrid --style . --remove-bg [--size WxH | --scale N]`. `--remove-bg` clears a solid background (most AI images have one). With no `--size` it tries to detect the pixel grid; if that fails it says so, then pass `--size`. Avoid `--despeckle` by default: it also erases intentional 1px details such as pupils and glints.
-- **User gave only a description and you can generate images:** make a reference first (prompt tips in `references/reference-prompts.md`), then `clean` it.
-- **Small sprite (up to about 32px) and no image tool:** write the `.pgrid` directly, then check it.
+- **User gave an image:** `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json` (add `--size WxH` if grid detection fails). Avoid `--despeckle`: it also erases intentional 1px details such as pupils and glints.
+- **Only a description, and you can generate images:** `pixelsmith brief prompt` composes the image prompt (more in `references/reference-prompts.md`); generate, then `clean`.
+- **Small sprite (up to about 32px), no image tool:** write the `.pgrid` directly, then check it.
 
-Then verify:
-1. `pixelsmith from-grid sprites/name.pgrid -o /tmp/view.png --scale 8` and look at it if you can view images.
-2. `pixelsmith lint sprites/name.pgrid`. It lists isolated pixels with coordinates. Decide per pixel: keep intentional details (pupils, glints), and remove real noise with `set X,Y C`. Add `--ignore orphan-pixels` once reviewed.
-3. Fix problems with a patch (`pixelsmith patch GRID FILE.patch -o GRID`). Use `pixelsmith show GRID --region X,Y,W,H` to read coordinates; it prints rulers.
+Verify: `pixelsmith from-grid GRID -o /tmp/view.png --scale 8` (look at it), `pixelsmith lint GRID` (it lists isolated pixels with coordinates: keep details like pupils, remove real noise with `set X,Y C`). Read coordinates with `pixelsmith show GRID --region X,Y,W,H`.
 
 Get the user's approval of the master before animating. Every frame inherits its flaws.
 
-## 2. Animation from a prompt
+## 2. Animation
 
-1. Translate the prompt into a template: `pixelsmith anim templates` (idle, walk, run, attack, hurt, death, or `custom --frames N`).
-2. `pixelsmith anim new NAME --template T --master sprites/name.pgrid --out anims/NAME`. This writes `spec.json` and one `fN.patch` stub per frame, each with that frame's intent in a comment.
-3. Fill the patches **one frame at a time**. Each patch says only what changes versus its base. Use `references/patch-format.md` for the commands and `references/animation-principles.md` for what to move per frame.
-4. `pixelsmith anim build anims/NAME/spec.json`. Look at `*_contact.png` (all frames) and `*_diff.png` (magenta = new pixels, cyan = removed) if you can view images, and read the lint lines.
-5. Fix warnings by editing patches, then rebuild. Stop after 3 rounds and show the user what remains.
+The brief's `animation.style` decides how it is built: **sketch** (rough key poses, relaxed checks), **limited** (few frames, retro), **smooth** (in-betweens, eased timing; the default), **snappy** (fast, long hit-stop, anticipation).
 
-Keep these constraints in mind while patching:
-- Small moves: most frames change 10-40% of the sprite. A `redraw-suspected` warning means you rebuilt the character.
-- The lowest row (feet or base) stays fixed unless the animation is a jump (`"anchor": "none"` in the spec).
-- Use `duration_ms` for holds; never repeat identical frames.
-- The last frame must lead smoothly back to the first for loops.
-- Mark gameplay moments with `"events": ["hit"]` in the spec; they are exported for Unity.
+1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME`. This writes `spec.json` and one patch stub per frame, each with its intent in a comment. Keys are `f0, f1...`; in-betweens are `f1_1...`.
+2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only` and show the user `keys/*_contact.png` or the GIF. Fix the poses before spending effort on in-betweens.
+3. Fill the in-between patches (`references/animation-principles.md` has the techniques: overlap, easing, holds).
+4. `pixelsmith anim build anims/NAME/spec.json`. Look at `*_contact.png` and `*_diff.png` (magenta = new pixels, cyan = removed), and read the lint lines.
+5. Fix warnings by editing patches or timing, then rebuild. Stop after 3 rounds and show the user what remains.
+
+Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` holds the frames where motion reverses; `--curve ease-in-out --from fA --to fB` eases a segment; `--fps 12` sets a constant rate.
+
+What makes it smooth (the linter checks these): enough frames for the style, motion that slows into its extremes, timing that varies, parts that lead or lag by a frame, feet that stay planted, a loop that closes without a snap.
 
 ## 3. Deliver
 
-`anim build` writes to `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with frame timings, tags, events), `frames/` (PNG and `.pgrid` per frame). Tell the user which files to use:
-- **Aseprite:** open the `.gif` (frames and timings import), or import the sheet. If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
+`anim build` writes to `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with timings, tags, events), `frames/`. Tell the user which files to use:
+- **Aseprite:** open the `.gif` (frames and timings import), or import the sheet. If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it. The brief's `output` (`new_file`, `new_frame`, `new_layer`) says where the user wants the result handed off.
 - **Unity:** copy `NAME.png` and `NAME.json` into the project; see `references/unity-export.md`.
 
 ## Be honest about limits
 
-Lint proves *consistency* (palette, stray pixels, drift, sliding, flicker, loop seam), not that the art looks good. Say what you checked, show the preview, and let the user judge the result. If the reference is poor, say so rather than polishing a bad base.
+Lint proves *consistency and basic smoothness heuristics*, not that the motion feels good. You usually cannot watch the animation; say what you checked, show the preview, and let the user judge. If the reference is poor, say so rather than polishing a bad base.
 
 ## References (read only when needed)
+- `references/brief.md`: the settings file and the ask protocol
 - `references/patch-format.md`: every patch command with examples
-- `references/animation-principles.md`: per-animation guidance and timings
+- `references/animation-principles.md`: styles, smoothness techniques, timings, lint codes
 - `references/reference-prompts.md`: getting a usable reference image
 - `references/unity-export.md`: importing into Unity, pivots, events

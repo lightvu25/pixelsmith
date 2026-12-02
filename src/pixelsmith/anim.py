@@ -25,6 +25,22 @@ DEFAULT_CHECKS = {
     "baseline_tolerance": 0,  # px the lowest opaque row may move (anchor: bottom)
     "centroid_tolerance": 1.5,  # px the horizontal centre of mass may drift
     "seam_factor": 1.5,  # loop seam vs average step before warning
+    "min_frames": 0,  # warn below this many frames (0 = off)
+    "ease_check": 0,  # 1 = require slow-in/slow-out where motion reverses
+    "ease_hold_factor": 1.4,  # a held extreme lasts this many times the median frame time
+    "uniform_check": 0,  # 1 = warn when every frame has the same duration
+    "reversal_min_px": 0.15,  # centroid movement below this is not treated as motion
+}
+
+STYLES = ("sketch", "limited", "smooth", "snappy")
+
+# Animation styles. Each one changes how an animation is scaffolded (see templates.py)
+# and which checks apply. Explicit values in a spec's `checks` always win.
+STYLE_CHECKS: Dict[str, Dict[str, float]] = {
+    "sketch": {"max_changed_ratio": 0.9, "silhouette_tolerance": 0.6, "centroid_tolerance": 4.0, "min_frames": 2},
+    "limited": {"min_frames": 3},
+    "smooth": {"min_frames": 6, "ease_check": 1, "uniform_check": 1},
+    "snappy": {"min_frames": 4, "uniform_check": 1},
 }
 
 
@@ -41,6 +57,8 @@ class FrameSpec:
     duration_ms: int = 100
     events: List[str] = field(default_factory=list)
     note: str = ""
+    kind: str = "key"  # key | inbetween
+    between: Optional[List[str]] = None  # for in-betweens: the two key ids it sits between
 
 
 @dataclass
@@ -56,13 +74,23 @@ class AnimSpec:
     ppu: int = 16
     pivot: str = "bottom"  # bottom | center
     checks: Dict[str, float] = field(default_factory=dict)
+    style: Optional[str] = None
 
     @property
     def dir(self) -> Path:
         return self.path.parent
 
+    @property
+    def cyclic(self) -> bool:
+        """True when the last frame leads back into the first (a plain loop)."""
+        return self.loop and self.direction != "pingpong"
+
     def check(self, key: str) -> float:
-        return float(self.checks.get(key, DEFAULT_CHECKS[key]))
+        if key in self.checks:
+            return float(self.checks[key])
+        if self.style in STYLE_CHECKS and key in STYLE_CHECKS[self.style]:
+            return float(STYLE_CHECKS[self.style][key])
+        return float(DEFAULT_CHECKS[key])
 
 
 @dataclass
@@ -107,8 +135,12 @@ def load_spec(path: str) -> AnimSpec:
                 duration_ms=int(f.get("duration_ms", default_ms)),
                 events=list(f.get("events", [])),
                 note=str(f.get("note", "")),
+                kind=str(f.get("kind", "key")),
+                between=list(f["between"]) if f.get("between") else None,
             )
         )
+        if frames[-1].kind not in ("key", "inbetween"):
+            raise SpecError(f"{p}: frame {fid!r} kind must be 'key' or 'inbetween'")
     spec = AnimSpec(
         name=str(raw["name"]),
         master=str(raw["master"]),
@@ -121,7 +153,14 @@ def load_spec(path: str) -> AnimSpec:
         ppu=int(raw.get("ppu", 16)),
         pivot=str(raw.get("pivot", "bottom")),
         checks={k: float(v) for k, v in raw.get("checks", {}).items()},
+        style=raw.get("style"),
     )
+    if spec.style is not None and spec.style not in STYLES:
+        raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
+    if spec.direction not in ("forward", "pingpong"):
+        raise SpecError(f"{p}: direction must be 'forward' or 'pingpong' (got {spec.direction!r})")
+    if frames[0].kind != "key":
+        raise SpecError(f"{p}: the first frame must be a key frame")
     for k in spec.checks:
         if k not in DEFAULT_CHECKS:
             raise SpecError(f"{p}: unknown check {k!r}; valid: {', '.join(DEFAULT_CHECKS)}")
@@ -172,6 +211,18 @@ def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
                 grid, changed = base_grid.copy(), 0
         by_id[fs.id] = grid
         out.append(ResolvedFrame(fs, grid, changed, empty))
+    return out
+
+
+def keys_only(frames: List[ResolvedFrame]) -> List[ResolvedFrame]:
+    """The sketch pass: just the key poses, each holding for its own time plus the in-betweens after it."""
+    out: List[ResolvedFrame] = []
+    for f in frames:
+        if f.spec.kind == "key":
+            spec = FrameSpec(**{**f.spec.__dict__})
+            out.append(ResolvedFrame(spec, f.grid, f.changed_vs_base, f.empty_patch))
+        elif out:
+            out[-1].spec.duration_ms += f.spec.duration_ms
     return out
 
 
@@ -322,11 +373,23 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
     }
 
 
-def build(spec_path: str, out_dir: Optional[str] = None, scale: Optional[int] = None, columns: Optional[int] = None) -> dict:
-    """Resolve frames and write all outputs. Returns a summary with paths."""
+def build(
+    spec_path: str,
+    out_dir: Optional[str] = None,
+    scale: Optional[int] = None,
+    columns: Optional[int] = None,
+    only_keys: bool = False,
+) -> dict:
+    """Resolve frames and write all outputs. Returns a summary with paths.
+
+    With only_keys=True, builds the rough "sketch" pass (key poses only) into a ``keys/`` subfolder.
+    """
     spec = load_spec(spec_path)
     frames = resolve_frames(spec)
     out = Path(out_dir) if out_dir else spec.dir / "out"
+    if only_keys:
+        frames = keys_only(frames)
+        out = out / "keys"
     (out / "frames").mkdir(parents=True, exist_ok=True)
     g0 = frames[0].grid
     sc = scale or _auto_scale(g0.width, g0.height)

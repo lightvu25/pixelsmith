@@ -163,3 +163,87 @@ def test_png_frames_size_mismatch_is_an_error(tmp_path):
     Image.new("RGBA", (9, 8)).save(tmp_path / "b.png")
     with pytest.raises(SpecError, match="differs"):
         lint_png_frames([str(tmp_path / "a.png"), str(tmp_path / "b.png")])
+
+
+# ---- smoothness: styles, easing, frame count, timing ----------------------------------
+BOB = [
+    ("f0", "master", None),
+    ("f1", "master", "shift 0,-1\n"),
+    ("f2", "master", "shift 0,-2\n"),
+    ("f3", "master", "shift 0,-1\n"),
+]
+ISOLATE = {"min_frames": 0, "uniform_check": 0}  # leave only the ease check active
+
+
+def bob_spec(tmp_path, master, durations=(100, 100, 100, 100), **extra):
+    frames = [(fid, base, patch, d) for (fid, base, patch), d in zip(BOB, durations)]
+    kw = dict(style="smooth", anchor="none", checks=ISOLATE)
+    kw.update(extra)
+    return make_spec(tmp_path, master, frames, **kw)
+
+
+def test_no_ease_when_motion_reverses_at_constant_timing(tmp_path, block_master):
+    r = run(bob_spec(tmp_path, block_master))
+    assert "no-ease" in codes(r)
+    assert r["metrics"]["reversals"] == [0, 2]  # the bottom and top of the bob
+
+
+def test_holding_the_extremes_satisfies_the_ease_check(tmp_path, block_master):
+    r = run(bob_spec(tmp_path, block_master, durations=(200, 100, 200, 100)))
+    assert "no-ease" not in codes(r)
+
+
+def test_ease_check_is_off_for_limited_style(tmp_path, block_master):
+    r = run(bob_spec(tmp_path, block_master, style="limited", checks={}))
+    assert "no-ease" not in codes(r)
+
+
+def test_ease_message_tells_you_how_to_fix_it(tmp_path, block_master):
+    msg = next(f["message"] for f in run(bob_spec(tmp_path, block_master))["findings"] if f["code"] == "no-ease")
+    assert "retime --hold-extremes" in msg and "typical frame" in msg
+
+
+def test_too_few_frames_depends_on_style(tmp_path, block_master):
+    frames = [("f0", "master", None), ("f1", "f0", "shift 0,-1\n"), ("f2", "master", "shift 0,-2\n")]
+    assert "too-few-frames" in codes(run(make_spec(tmp_path, block_master, frames, style="smooth", anchor="none")))
+    sub = tmp_path / "s"
+    sub.mkdir()
+    assert "too-few-frames" not in codes(run(make_spec(sub, block_master, frames, style="sketch", anchor="none")))
+
+
+def test_explicit_checks_override_the_style(tmp_path, block_master):
+    frames = [("f0", "master", None), ("f1", "f0", "shift 0,-1\n"), ("f2", "master", "shift 0,-2\n")]
+    p = make_spec(tmp_path, block_master, frames, style="smooth", anchor="none", checks={"min_frames": 2})
+    assert "too-few-frames" not in codes(run(p))
+
+
+def test_uniform_timing_flagged_only_for_smooth_or_snappy(tmp_path, block_master):
+    frames = [(fid, base, patch, 100) for fid, base, patch in BOB]
+    kw = dict(anchor="none", checks={"min_frames": 0, "ease_check": 0})
+    assert "uniform-timing" in codes(run(make_spec(tmp_path, block_master, frames, style="smooth", **kw)))
+    sub = tmp_path / "v"
+    sub.mkdir()
+    varied = [(fid, base, patch, d) for (fid, base, patch), d in zip(BOB, (200, 100, 140, 100))]
+    assert "uniform-timing" not in codes(run(make_spec(sub, block_master, varied, style="smooth", **kw)))
+    sub2 = tmp_path / "w"
+    sub2.mkdir()
+    assert "uniform-timing" not in codes(run(make_spec(sub2, block_master, frames, style="limited", **kw)))
+
+
+def test_pingpong_skips_the_loop_seam(tmp_path, block_master):
+    frames = [("f0", "master", None), ("f1", "f0", "shift 1,0\n"), ("f2", "f1", "shift 1,0\n"), ("f3", "f2", "shift 1,0\n")]
+    assert "loop-seam" in codes(run(make_spec(tmp_path, block_master, frames, root_motion=True)))
+    sub = tmp_path / "pp"
+    sub.mkdir()
+    assert "loop-seam" not in codes(run(make_spec(sub, block_master, frames, root_motion=True, direction="pingpong")))
+
+
+def test_slime_choppy_example_is_flagged_under_smooth_style():
+    import json
+    import shutil
+    from pathlib import Path
+
+    spec = load_spec(str(SLIME / "anims" / "idle_choppy" / "spec.json"))
+    spec.style = "smooth"
+    c = codes(lint_animation(spec, resolve_frames(spec)))
+    assert {"no-ease", "too-few-frames"} <= c

@@ -1,5 +1,33 @@
 # Animation principles for pixel sprites
 
+## Styles
+
+| Style | Use for | Built as |
+|---|---|---|
+| `sketch` | Rough blocking to approve motion | Key poses only, slow timing, relaxed checks |
+| `limited` | Retro or low-budget look | Few frames, holds, no in-betweens |
+| `smooth` (default) | Polished game animation | Key poses + in-betweens, eased timing, overlapping action |
+| `snappy` | Combat and game feel | Fast frames, anticipation, smear, long hit-stop on the impact |
+
+`--keys-only` on `anim build` gives a sketch pass of any spec: just the key poses, with the in-betweens' time folded in.
+
+## Why animations feel choppy, and what fixes it
+
+A measured example: a 4-frame idle moved the body a constant ~0.5px per frame, reversed direction instantly at
+the top and bottom, used the same 140ms for every frame, and repeated the neutral pose. That reads as a mechanical bounce.
+
+1. **Slow into the extremes.** Where motion reverses, hold that frame longer (about 1.4-1.8x a typical frame) or move less
+   on the frames around it. `pixelsmith anim retime SPEC --hold-extremes 1.6` does the timing.
+2. **Fast through the middle.** In-betweens are short (about 0.5-0.6x of the keys).
+3. **Overlap.** Do not move every part on the same frame. Let the face lead by one frame going up and the body follow; let
+   tails, cloth, hair, and weapons lag. At 16-32px this is how you get "half-pixel" motion.
+4. **Enough frames.** Smooth cycles usually need 6+; a pair of key poses with nothing between them looks like a toggle.
+5. **Vary the timing.** Equal durations on every frame read as mechanical.
+6. **No repeated poses back to back.** Hold with `duration_ms` instead.
+7. **Close the loop.** The last frame must lead into the first as gently as every other step.
+8. **Anticipation and follow-through** for actions: wind up opposite to the motion, overshoot, then settle.
+9. **Squash and stretch** keeps the volume: when something gets taller it gets narrower, and vice versa.
+
 Pixel animation is mostly *small, deliberate* moves. At 16-64px, one pixel is a big motion.
 
 ## Always
@@ -48,6 +76,10 @@ Pixel animation is mostly *small, deliberate* moves. At 16-64px, one pixel is a 
 | `duplicate-frame` | Two identical frames in a row | Merge them and lengthen the duration |
 | `loop-seam` / `loop-duplicate` | Visible snap or pause at the loop point | Add a transition frame / drop the duplicate |
 | `unfilled-patch` | Stub patch has no commands yet | Fill it in |
+| `no-ease` | Motion reverses at constant timing (smooth style) | `anim retime --hold-extremes`, or add a smaller in-between |
+| `too-few-frames` | Fewer frames than the style needs | Add in-betweens, or pick `limited` on purpose |
+| `uniform-timing` | Every frame lasts the same time (smooth/snappy) | Hold extremes, speed through the middle |
+| `palette-drift` | Later frames use colors frame 0 doesn't (loose PNGs) | Recolor to the palette |
 
 Thresholds are heuristics. Raise them in the spec's `checks` block when the motion is intentional
 (for example a death animation). A clean report means *consistent*, not *good*; look at the preview.

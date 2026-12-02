@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
@@ -11,14 +12,16 @@ import numpy as np
 from PIL import Image
 
 from . import __version__
-from .anim import SpecError, build, load_spec, resolve_frames
+from . import brief as briefmod
+from .anim import SpecError, build, keys_only, load_spec, resolve_frames
 from .animlint import format_anim_report, lint_animation, lint_png_frames
 from .clean import clean_image
 from .grid import Grid, GridError, load_grid
 from .lint import format_report, lint_grid
 from .palette import PRESETS, extract_palette, load_palette, to_hex
 from .patch import PatchError, apply_patch
-from .templates import TEMPLATES, list_templates, scaffold
+from .retime import CURVES, retime
+from .templates import STYLE_HELP, TEMPLATES, list_templates, scaffold
 
 STYLE_FILE = "style.json"
 
@@ -114,8 +117,18 @@ def cmd_palette_extract(a: argparse.Namespace) -> int:
 
 def cmd_clean(a: argparse.Namespace) -> int:
     style = _load_style(a.style)
+    brief = briefmod.apply_style(briefmod.load_brief(a.brief), style) if a.brief else None
     palette = load_palette(a.palette) if a.palette else _palette_from_style(style)
     size = a.size
+    if brief:
+        gen = briefmod.effective(brief)["general"]
+        if palette is None and gen.get("palette") and not str(gen["palette"]).lower().startswith("extract:"):
+            palette = load_palette(str(gen["palette"]))
+        if palette is None and str(gen.get("palette") or "").lower().startswith("extract:"):
+            a.colors = int(str(gen["palette"]).split(":", 1)[1])
+        if size is None and a.scale is None and gen.get("size"):
+            size = tuple(gen["size"])  # type: ignore[assignment]
+        a.remove_bg = a.remove_bg or bool(gen.get("remove_background"))
     if size is None and a.scale is None and style.get("size") and a.use_style_size:
         size = tuple(style["size"])  # type: ignore[assignment]
     img = Image.open(a.image)
@@ -221,8 +234,24 @@ def cmd_patch(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_new(a: argparse.Namespace) -> int:
-    spec = scaffold(a.name, a.template, a.master, a.out, a.frames, a.ppu)
-    _print(f"wrote {Path(a.out) / 'spec.json'} with {len(spec['frames'])} frames; fill in the f1..f{len(spec['frames']) - 1}.patch stubs")
+    b = briefmod.effective(briefmod.load_brief(a.brief)) if a.brief else None
+    anim = b["animation"] if b else {}
+    template = a.template or anim.get("type") or "idle"
+    style = a.style or anim.get("style") or "smooth"
+    playback = a.playback or (anim.get("playback") if b else None)
+    frames = a.frames if a.frames is not None else anim.get("frames")
+    inbetweens = a.inbetweens if a.inbetweens is not None else (anim.get("inbetweens") if style == "smooth" else None)
+    ppu = a.ppu or (b["general"].get("ppu") if b else None) or 16
+    if template != "custom":
+        frames = None  # fixed by the template
+    spec = scaffold(a.name, template, a.master, a.out, frames, ppu, style=style, inbetweens=inbetweens, playback=playback)
+    keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
+    between = len(spec["frames"]) - keys
+    _print(
+        f"wrote {Path(a.out) / 'spec.json'}: {template}, {style} style, {keys} key frames"
+        + (f" + {between} in-betweens" if between else "")
+        + f". Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
+    )
     return 0
 
 
@@ -231,17 +260,32 @@ def cmd_anim_templates(a: argparse.Namespace) -> int:
         t = TEMPLATES[name]
         _print(f"{name} ({len(t['frames'])} frames): {t['description']}")
     _print("custom (N frames): blank template; pass --frames N")
+    _print("")
+    _print("styles (--style):")
+    for name, text in STYLE_HELP.items():
+        _print(f"  {name}: {text}")
+    return 0
+
+
+def cmd_anim_retime(a: argparse.Namespace) -> int:
+    res = retime(a.spec, fps=a.fps, hold_extremes=a.hold_extremes, curve=a.curve, seg_from=a.seg_from,
+                 seg_to=a.seg_to, total_ms=a.total_ms, dry_run=a.dry_run)
+    _print("before: " + " ".join(str(v) for v in res["before"]) + f"  (total {sum(res['before'])}ms)")
+    _print("after:  " + " ".join(str(v) for v in res["after"]) + f"  (total {sum(res['after'])}ms)")
+    _print("(dry run, nothing written)" if a.dry_run else f"updated {a.spec}")
     return 0
 
 
 def cmd_anim_build(a: argparse.Namespace) -> int:
-    summary = build(a.spec, a.out, a.scale, a.columns)
-    _print(f"built {summary['frames']} frames -> {summary['out_dir']}")
+    summary = build(a.spec, a.out, a.scale, a.columns, only_keys=a.keys_only)
+    kind = "key frames (sketch pass)" if a.keys_only else "frames"
+    _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
     for k in ("gif", "contact", "diff", "sheet", "json"):
         _print(f"  {k}: {summary['files'][k]}")
     if a.lint:
         spec = load_spec(a.spec)
-        rep = _drop_ignored(lint_animation(spec, resolve_frames(spec)), a.ignore)
+        lint_frames = keys_only(resolve_frames(spec)) if a.keys_only else resolve_frames(spec)
+        rep = _drop_ignored(lint_animation(spec, lint_frames), a.ignore)
         _print(format_anim_report(rep))
         warns = [f for f in rep["findings"] if f["level"] == "warn"]
         return 1 if (a.strict and warns) else 0
@@ -277,6 +321,70 @@ def cmd_anim_lint_frames(a: argparse.Namespace) -> int:
     return 1 if (a.strict and warns) else 0
 
 
+def _brief_path(a: argparse.Namespace) -> str:
+    return a.file or briefmod.BRIEF_FILE
+
+
+def cmd_brief_init(a: argparse.Namespace) -> int:
+    path = Path(_brief_path(a))
+    if path.exists() and not a.force:
+        raise briefmod.BriefError(f"{path} already exists (use --force to overwrite)")
+    brief = briefmod.new_brief()
+    briefmod.save_brief(brief, str(path))
+    _print(f"wrote {path} with every field unset. Next: `pixelsmith brief ask` (or `brief fill` in a terminal)")
+    return 0
+
+
+def cmd_brief_set(a: argparse.Namespace) -> int:
+    path = _brief_path(a)
+    brief = briefmod.load_brief(path)
+    for pair in a.pairs:
+        if "=" not in pair:
+            raise briefmod.BriefError(f"expected key=value, got {pair!r}")
+        key, value = pair.split("=", 1)
+        dotted = briefmod.set_value(brief, key, value)
+        _print(f"set {dotted} = {value}")
+    briefmod.save_brief(brief, path)
+    return 0
+
+
+def cmd_brief_show(a: argparse.Namespace) -> int:
+    brief = briefmod.apply_style(briefmod.load_brief(_brief_path(a)), _load_style(a.style) if a.style else None)
+    _print(briefmod.format_effective(brief))
+    return 0
+
+
+def cmd_brief_ask(a: argparse.Namespace) -> int:
+    brief = briefmod.apply_style(briefmod.load_brief(_brief_path(a)), _load_style(a.style) if a.style else None)
+    _print(briefmod.render_ask(brief, required_only=a.required_only))
+    return 0
+
+
+def cmd_brief_check(a: argparse.Namespace) -> int:
+    brief = briefmod.apply_style(briefmod.load_brief(_brief_path(a)), _load_style(a.style) if a.style else None)
+    todo = [k for k, req in briefmod.missing(brief) if req]
+    if todo:
+        _print("missing required: " + ", ".join(briefmod._field_name(k) for k in todo))
+        return 1
+    _print("brief has everything required")
+    return 0
+
+
+def cmd_brief_prompt(a: argparse.Namespace) -> int:
+    brief = briefmod.load_brief(_brief_path(a))
+    _print(briefmod.image_prompt(brief, _load_style(a.style) if a.style else None))
+    return 0
+
+
+def cmd_brief_fill(a: argparse.Namespace) -> int:
+    path = Path(_brief_path(a))
+    brief = briefmod.load_brief(str(path)) if path.exists() else briefmod.new_brief()
+    brief = briefmod.fill_interactive(brief)
+    briefmod.save_brief(brief, str(path))
+    _print(f"\nsaved {path}")
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -296,6 +404,35 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_init)
 
+    s = sub.add_parser("brief", help="settings file (like an AI sprite tool's Create Image dialog)")
+    bs = s.add_subparsers(dest="bcmd", required=True)
+
+    def _bf(parser):
+        parser.add_argument("--file", help=f"brief file (default {briefmod.BRIEF_FILE})")
+        return parser
+
+    x = _bf(bs.add_parser("init", help="create a brief with every field unset"))
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(func=cmd_brief_init)
+    x = _bf(bs.add_parser("set", help="set fields: key=value ..."))
+    x.add_argument("pairs", nargs="+", metavar="key=value")
+    x.set_defaults(func=cmd_brief_set)
+    x = _bf(bs.add_parser("show", help="print the effective settings, with defaults filled in"))
+    x.add_argument("--style", help="style.json (or folder) to fill size/palette/ppu from")
+    x.set_defaults(func=cmd_brief_show)
+    x = _bf(bs.add_parser("ask", help="list unset fields as questions to put to the user"))
+    x.add_argument("--required-only", action="store_true")
+    x.add_argument("--style", help="style.json (or folder) to fill size/palette/ppu from")
+    x.set_defaults(func=cmd_brief_ask)
+    x = _bf(bs.add_parser("check", help="exit 1 if a required field is unset"))
+    x.add_argument("--style", help="style.json (or folder) to fill size/palette/ppu from")
+    x.set_defaults(func=cmd_brief_check)
+    x = _bf(bs.add_parser("prompt", help="compose an image-generation prompt from the brief"))
+    x.add_argument("--style", help="style.json (or folder) to fill size/palette from")
+    x.set_defaults(func=cmd_brief_prompt)
+    x = _bf(bs.add_parser("fill", help="answer every unset field interactively in the terminal"))
+    x.set_defaults(func=cmd_brief_fill)
+
     s = sub.add_parser("palette", help="palette helpers")
     ps = s.add_subparsers(dest="pcmd", required=True)
     x = ps.add_parser("list", help="list built-in presets")
@@ -313,6 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--size", type=_parse_size, help="target sprite size, e.g. 32x32")
     s.add_argument("--scale", type=int, help="source pixels per sprite pixel")
     s.add_argument("--style", help="style.json (or its folder) supplying palette")
+    s.add_argument("--brief", help="brief.json: take palette, size and remove-background from it")
     s.add_argument("--use-style-size", action="store_true", help="also take the target size from the style file")
     s.add_argument("--despeckle", action="store_true",
                    help="recolor isolated pixels. Careful: one-pixel details (pupils, glints) are isolated "
@@ -368,21 +506,38 @@ def build_parser() -> argparse.ArgumentParser:
     x.set_defaults(func=cmd_anim_templates)
     x = asub.add_parser("new", help="scaffold a spec and patch stubs")
     x.add_argument("name")
-    x.add_argument("--template", default="idle", choices=list_templates())
+    x.add_argument("--template", choices=list_templates(), help="animation type (default: from --brief, else idle)")
+    x.add_argument("--style", choices=list(STYLE_HELP), help="sketch | limited | smooth | snappy (default: smooth)")
+    x.add_argument("--playback", choices=["loop", "once", "pingpong"], help="default: the template's own")
+    x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth style only (default 1)")
+    x.add_argument("--brief", help="brief.json to take type, style, playback and ppu from")
     x.add_argument("--master", required=True, help="the approved master sprite (.pgrid)")
     x.add_argument("--out", required=True, help="output folder for spec.json and patches")
     x.add_argument("--frames", type=int, help="frame count (custom template only)")
-    x.add_argument("--ppu", type=int, default=16)
+    x.add_argument("--ppu", type=int, help="Unity pixels per unit (default: from --brief, else 16)")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")
     x.add_argument("-o", "--out", help="output folder (default: <spec dir>/out)")
     x.add_argument("--scale", type=int, help="preview scale (default: auto, about 256px)")
     x.add_argument("--columns", type=int, help="sprite sheet columns (default: one row)")
+    x.add_argument("--keys-only", action="store_true",
+                   help="sketch pass: build just the key poses (into <out>/keys) to approve the motion first")
     x.add_argument("--no-lint", dest="lint", action="store_false")
     x.add_argument("--strict", action="store_true", help="exit 1 on lint warnings")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_build)
+    x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
+    x.add_argument("spec")
+    x.add_argument("--fps", type=float, help="constant frame rate")
+    x.add_argument("--hold-extremes", type=float, metavar="FACTOR",
+                   help="hold frames where motion reverses for FACTOR x the median time (e.g. 1.6)")
+    x.add_argument("--curve", choices=list(CURVES), help="ease durations along a curve")
+    x.add_argument("--from", dest="seg_from", metavar="FRAME_ID", help="first frame of the eased segment")
+    x.add_argument("--to", dest="seg_to", metavar="FRAME_ID", help="last frame of the eased segment")
+    x.add_argument("--total-ms", type=float, help="total time of the eased segment (default: keep it)")
+    x.add_argument("--dry-run", action="store_true")
+    x.set_defaults(func=cmd_anim_retime)
     x = asub.add_parser("lint", help="consistency checks across frames")
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")
@@ -407,7 +562,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except (GridError, PatchError, SpecError, ValueError, FileNotFoundError) as exc:
+    except BrokenPipeError:  # e.g. `pixelsmith ... | head`: not an error worth a traceback
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
+        return 0
+    except (GridError, PatchError, SpecError, briefmod.BriefError, ValueError, FileNotFoundError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
