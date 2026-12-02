@@ -1,17 +1,19 @@
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
 
 from conftest import SLIME, make_spec
 from pixelsmith.anim import SpecError, build, load_spec, resolve_frames
+from pixelsmith.cli import main
 from pixelsmith.templates import TEMPLATES, scaffold
 
 
 def test_slime_example_builds_all_outputs(tmp_path):
     r = build(str(SLIME / "anims" / "idle" / "spec.json"), str(tmp_path))
     for key in ("sheet", "json", "gif", "contact", "diff"):
-        assert (tmp_path / r["files"][key].split("/")[-1]).exists()
+        assert (tmp_path / Path(r["files"][key]).name).exists()
     gif = Image.open(r["files"]["gif"])
     assert gif.n_frames == 6 and gif.info["loop"] == 0
     meta = json.loads((tmp_path / "slime_idle.json").read_text())
@@ -159,3 +161,31 @@ def test_spec_style_validation(tmp_path, block_master):
     p2 = make_spec(tmp_path, block_master, [("f0", "master", None), ("f1", "f0", "set 0,0 1\n")], direction="sideways")
     with pytest.raises(SpecError, match="direction"):
         load_spec(str(p2))
+
+
+def test_scaffold_cross_mount_falls_back_with_note(tmp_path, block_master, monkeypatch, capsys):
+    import os
+
+    def boom(*_args, **_kwargs):
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", boom)
+    out = tmp_path / "cross"
+    spec = scaffold("x", "idle", str(block_master), str(out))
+    err = capsys.readouterr().err
+    assert spec["master"] == block_master.resolve().as_posix()
+    assert "absolute master path" in err
+    assert len(resolve_frames(load_spec(str(out / "spec.json")))) == len(spec["frames"])
+
+
+def test_single_frame_build_omits_nonexistent_diff_file(tmp_path, block_master, capsys):
+    p = make_spec(tmp_path, block_master, [("f0", "master", None)])
+    out = tmp_path / "o"
+    summary = build(str(p), str(out))
+    assert summary["files"]["diff"] is None
+    assert not (out / "t_diff.png").exists()
+    assert main(["anim", "build", str(p), "-o", str(tmp_path / "o2")]) == 0
+    printed = capsys.readouterr().out
+    assert "diff:" not in printed
+    assert "gif:" in printed
+

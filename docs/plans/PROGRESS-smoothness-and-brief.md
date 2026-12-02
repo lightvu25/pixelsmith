@@ -1,0 +1,24 @@
+# Progress Log: `smoothness-and-brief`
+
+## Setup & Preconditions Verification
+- **Plan**: `docs/plans/PLAN-smoothness-and-brief.md` exists.
+- **Assessment**: `docs/plans/ASSESSMENT-smoothness-and-brief.md` exists (`APPROVE WITH CONDITIONS`, 37/50).
+- **Approval**: Human replied `APPROVED: docs/plans/PLAN-smoothness-and-brief.md`.
+- **Assessment conditions applied to plan prior to implementation**:
+  - **B1**: Defined exact 1D scalar-axis union rule (`cx`, `cy`, `span_x`, `span_y`, `lr_dy`, minority detail-color axes `<= 30%` area) with amplitude floor `reversal_min_range = 0.75px`; added `C1` to Task 3 negative tests; added mandatory Task 3 calibration spike gate.
+  - **B2**: Added `detached_check` (`0` in `DEFAULT_CHECKS` for unstyled specs, `1` in `smooth`/`limited`, `0` in `sketch`/`snappy`); kept `pop_check` explicit opt-in (`0` in all `STYLE_CHECKS`); added unstyled vs styled part-splitting backward-compat tests and `CHANGELOG.md` note on styled `pingpong` endpoint `no-ease`.
+  - **B3**: Added measured v0.2.0 baseline (`evals/corpus/baseline_v0_2_0.json`) in Task 2; split into Task 4a (implement), Tasks 5a/5b (freeze style/`lint-frames` semantics), and Task 4b (post-freeze one-shot held-out evaluation + pre-registered opt-in fallback).
+  - **B4**: Explicit `animation.fps` in `brief.json` disables both `uniform_check` and `ease_check` with a printed note; Task 6 tests a reversing `smooth` animation.
+  - **B5**: Relabeled Section 5 signals honestly; added 4 out-of-checklist defect clips + 1 repeated consistency clip + tied average-rank Spearman $\rho$ + raw counts to `blind_pack.py`/`score_ratings.py`; enforced strict rule prohibiting any `README`/`CHANGELOG` claim that animations are visually "smoother" until Signal 2 human ratings exist.
+  - **Non-blocking trims**: Cut `general.output` plumbing and `guidance` stub comments; split Task 5 into `5a`/`5b`; added cross-drive stderr note, translated+reshaped negative test, fast-motion false-positive tests, `make_dirty.py` wording fix, and Windows platform note.
+- **Branch**: `feat/smoothness-and-brief` (snapshot commit of v0.2.0 baseline + plan + assessment created).
+- **Baseline `pytest -q` (Windows, Python 3.12.12)**: `1 failed, 184 passed` (`185` tests total; `tests/test_brief.py::test_anim_new_takes_its_settings_from_the_brief` fails on cross-drive `os.path.relpath`).
+
+---
+
+## Task 1: Cross-platform baseline & 1-frame output-path fixes
+- **Acceptance check**: `pytest -q` -> `0 failed` (`>= 187 passed`).
+- **Pre-fix test run**: `3 failed, 67 passed` (`test_scaffold_cross_mount_falls_back_with_note`, `test_single_frame_build_omits_nonexistent_diff_file`, `test_anim_new_takes_its_settings_from_the_brief`).
+- **Post-fix suite & acceptance output**: `187 passed in 9.16s`.
+- **Deviations**: None.
+- **Surprises**: None; `test_brief.py` immediately went green on Windows once cross-mount `relpath` fallback landed.

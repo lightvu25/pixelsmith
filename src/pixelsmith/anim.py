@@ -404,7 +404,8 @@ def build(
     )
     write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop)
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
-    write_diff_sheet(frames, out / f"{spec.name}_diff.png", sc)
+    diff_path = out / f"{spec.name}_diff.png"
+    write_diff_sheet(frames, diff_path, sc)
     return {
         "name": spec.name,
         "frames": len(frames),
@@ -414,7 +415,7 @@ def build(
             "json": str(out / f"{spec.name}.json"),
             "gif": str(out / f"{spec.name}.gif"),
             "contact": str(out / f"{spec.name}_contact.png"),
-            "diff": str(out / f"{spec.name}_diff.png"),
+            "diff": str(diff_path) if len(frames) >= 2 else None,
             "frames_dir": str(out / "frames"),
         },
     }

@@ -281,7 +281,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
     for k in ("gif", "contact", "diff", "sheet", "json"):
-        _print(f"  {k}: {summary['files'][k]}")
+        if summary["files"][k]:
+            _print(f"  {k}: {summary['files'][k]}")
     if a.lint:
         spec = load_spec(a.spec)
         lint_frames = keys_only(resolve_frames(spec)) if a.keys_only else resolve_frames(spec)

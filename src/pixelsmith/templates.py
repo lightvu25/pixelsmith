@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -188,7 +189,13 @@ def scaffold(
 
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    rel_master = os.path.relpath(Path(master).resolve(), out.resolve()).replace(os.sep, "/")
+    try:
+        rel_master = os.path.relpath(Path(master).resolve(), out.resolve()).replace(os.sep, "/")
+    except ValueError:
+        rel_master = Path(master).resolve().as_posix()
+        sys.stderr.write(
+            f"note: master and out are on different drives; wrote absolute master path {rel_master} in spec.json\n"
+        )
 
     keys = [(note, _style_duration(style, dur, bool(events)), events) for note, dur, events in tpl["frames"]]
     spec_frames: List[dict] = []
