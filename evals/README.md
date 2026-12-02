@@ -47,6 +47,18 @@ For every run this applies `pixelsmith anim lint-frames` and records: distinct c
 (total and per code), mean changed-pixel ratio, and loop-seam ratio. Add these by hand from your agent harness:
 tokens used, tool calls, wall time, and a **blind human rating** (1-5, at least 3 raters, GIFs shuffled and unlabeled).
 
+## Blind human smoothness rating pack
+
+Lint checks measure consistency and timing heuristics, not visual appeal. To judge whether smooth/retimed animations actually look better without knowing which clip is which:
+
+```bash
+python evals/blind_pack.py evals/corpus/calibration evals/corpus/held_out evals/corpus/blind_extra -o out/blind_pack --seed 42
+# Open out/blind_pack/index.html in a browser, rate each anonymous clip 1-5, and save ratings.csv
+python evals/score_ratings.py out/blind_pack/key.json ratings.csv
+```
+
+See [`evals/corpus/README.md`](corpus/README.md) for the synthetic regression/calibration splits and measured v0.2.0 baseline.
+
 ## What this does and does not show
 
 Lint metrics measure consistency, not beauty; the human rating covers beauty. Report both, report failures, and report

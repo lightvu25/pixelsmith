@@ -1,0 +1,20 @@
+{
+  "name": "ho_06_mage_blink_limited",
+  "master": "../../masters/mage_32.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 800,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key",
+      "patch": "f1.patch"
+    }
+  ],
+  "style": "limited"
+}

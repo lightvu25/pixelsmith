@@ -1,0 +1,26 @@
+[
+  {
+    "id": "bx_01_fencer_linear_arm_no_arc",
+    "pair": null,
+    "variant": "out_of_checklist",
+    "flaw": "linear_L_path_no_arc"
+  },
+  {
+    "id": "bx_02_mage_torso_occlusion",
+    "pair": null,
+    "variant": "out_of_checklist",
+    "flaw": "self_occluded_interior_jump"
+  },
+  {
+    "id": "bx_03_knight_stiff_block_bob",
+    "pair": null,
+    "variant": "out_of_checklist",
+    "flaw": "zero_overlap_rigid_block"
+  },
+  {
+    "id": "bx_04_lantern_diagonal_jaggies",
+    "pair": null,
+    "variant": "out_of_checklist",
+    "flaw": "diagonal_step_shimmer"
+  }
+]

@@ -1,0 +1,48 @@
+{
+  "name": "ho_01_beetle_walk_clean",
+  "master": "../../masters/beetle_24.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 180,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 200,
+      "kind": "key",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 200,
+      "kind": "key",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f5.patch"
+    }
+  ],
+  "style": "smooth"
+}

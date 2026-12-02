@@ -1,0 +1,221 @@
+{
+  "version": "0.2.0",
+  "note": "Measured on unchanged v0.2.0 linter before Tasks 3-5.",
+  "calibration_summary": {
+    "total": 10,
+    "exact_matches": 6,
+    "clean_total": 5,
+    "clean_false_positives": 1,
+    "defect_total": 5,
+    "defect_recall": 2
+  },
+  "held_out_summary": {
+    "total": 12,
+    "exact_matches": 4,
+    "clean_total": 6,
+    "clean_false_positives": 3,
+    "defect_total": 6,
+    "defect_recall": 1
+  },
+  "calibration": [
+    {
+      "id": "cal_01_slime_idle_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "cal_02_slime_idle_choppy",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease",
+        "too-few-frames"
+      ],
+      "actual_codes": [
+        "no-ease",
+        "too-few-frames"
+      ],
+      "matched": true
+    },
+    {
+      "id": "cal_03_knight_walk_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "cal_04_knight_walk_pop",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [
+        "no-ease"
+      ],
+      "matched": true
+    },
+    {
+      "id": "cal_05_sym_pulse_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "cal_06_sym_pulse_uneased",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [],
+      "matched": false
+    },
+    {
+      "id": "cal_07_internal_eyes_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "cal_08_internal_eyes_uneased",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [],
+      "matched": false
+    },
+    {
+      "id": "cal_09_slime_jump_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [
+        "redraw-suspected"
+      ],
+      "matched": false
+    },
+    {
+      "id": "cal_10_knight_detached_head",
+      "expect_warn": true,
+      "expect_codes": [
+        "detached-part"
+      ],
+      "actual_codes": [],
+      "matched": false
+    }
+  ],
+  "held_out": [
+    {
+      "id": "ho_01_beetle_walk_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "ho_02_lantern_pingpong_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [
+        "redraw-suspected"
+      ],
+      "matched": false
+    },
+    {
+      "id": "ho_03_fencer_bob_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "ho_04_beetle_run_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [],
+      "matched": true
+    },
+    {
+      "id": "ho_05_fencer_lunge_clean",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [
+        "redraw-suspected"
+      ],
+      "matched": false
+    },
+    {
+      "id": "ho_06_mage_blink_limited",
+      "expect_warn": false,
+      "expect_codes": [],
+      "actual_codes": [
+        "too-few-frames"
+      ],
+      "matched": false
+    },
+    {
+      "id": "ho_07_beetle_walk_uneased_pop",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [],
+      "matched": false
+    },
+    {
+      "id": "ho_08_lantern_pingpong_uneased",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [
+        "redraw-suspected"
+      ],
+      "matched": false
+    },
+    {
+      "id": "ho_09_fencer_detached_torso",
+      "expect_warn": true,
+      "expect_codes": [
+        "detached-part"
+      ],
+      "actual_codes": [],
+      "matched": false
+    },
+    {
+      "id": "ho_10_beetle_run_choppy",
+      "expect_warn": true,
+      "expect_codes": [
+        "too-few-frames",
+        "uniform-timing"
+      ],
+      "actual_codes": [
+        "no-ease",
+        "too-few-frames",
+        "uniform-timing"
+      ],
+      "matched": true
+    },
+    {
+      "id": "ho_11_lantern_sym_pulse_uneased",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [],
+      "matched": false
+    },
+    {
+      "id": "ho_12_mage_staff_internal_uneased",
+      "expect_warn": true,
+      "expect_codes": [
+        "no-ease"
+      ],
+      "actual_codes": [],
+      "matched": false
+    }
+  ]
+}

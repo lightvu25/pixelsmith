@@ -1,0 +1,86 @@
+[
+  {
+    "id": "cal_01_slime_idle_clean",
+    "pair": "p1_idle",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "cal_02_slime_idle_choppy",
+    "pair": "p1_idle",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "too-few-frames",
+      "no-ease"
+    ]
+  },
+  {
+    "id": "cal_03_knight_walk_clean",
+    "pair": "p2_walk",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "cal_04_knight_walk_pop",
+    "pair": "p2_walk",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ],
+    "opt_in_pop_codes": [
+      "part-pop"
+    ]
+  },
+  {
+    "id": "cal_05_sym_pulse_clean",
+    "pair": "p3_sym",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "cal_06_sym_pulse_uneased",
+    "pair": "p3_sym",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ]
+  },
+  {
+    "id": "cal_07_internal_eyes_clean",
+    "pair": "p4_eyes",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "cal_08_internal_eyes_uneased",
+    "pair": "p4_eyes",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ]
+  },
+  {
+    "id": "cal_09_slime_jump_clean",
+    "pair": null,
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "cal_10_knight_detached_head",
+    "pair": null,
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "detached-part"
+    ]
+  }
+]

@@ -1,0 +1,50 @@
+{
+  "name": "cal_09_slime_jump_clean",
+  "master": "../../masters/slime_16.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 200,
+      "kind": "key",
+      "patch": "f0.patch"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f5.patch"
+    }
+  ],
+  "style": "smooth",
+  "anchor": "none"
+}

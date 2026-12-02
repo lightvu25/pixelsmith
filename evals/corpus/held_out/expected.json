@@ -1,0 +1,102 @@
+[
+  {
+    "id": "ho_01_beetle_walk_clean",
+    "pair": "p5_beetle_walk",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_02_lantern_pingpong_clean",
+    "pair": "p6_pingpong",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_03_fencer_bob_clean",
+    "pair": "p7_neck",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_04_beetle_run_clean",
+    "pair": "p8_run",
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_05_fencer_lunge_clean",
+    "pair": null,
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_06_mage_blink_limited",
+    "pair": null,
+    "variant": "clean",
+    "expect_warn": false,
+    "expect_codes": []
+  },
+  {
+    "id": "ho_07_beetle_walk_uneased_pop",
+    "pair": "p5_beetle_walk",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ],
+    "opt_in_pop_codes": [
+      "part-pop"
+    ]
+  },
+  {
+    "id": "ho_08_lantern_pingpong_uneased",
+    "pair": "p6_pingpong",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ]
+  },
+  {
+    "id": "ho_09_fencer_detached_torso",
+    "pair": "p7_neck",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "detached-part"
+    ]
+  },
+  {
+    "id": "ho_10_beetle_run_choppy",
+    "pair": "p8_run",
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "too-few-frames",
+      "uniform-timing"
+    ]
+  },
+  {
+    "id": "ho_11_lantern_sym_pulse_uneased",
+    "pair": null,
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ]
+  },
+  {
+    "id": "ho_12_mage_staff_internal_uneased",
+    "pair": null,
+    "variant": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "no-ease"
+    ]
+  }
+]

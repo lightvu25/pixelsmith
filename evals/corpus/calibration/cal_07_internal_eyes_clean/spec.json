@@ -1,0 +1,48 @@
+{
+  "name": "cal_07_internal_eyes_clean",
+  "master": "../../masters/slime_16.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "inbetween",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "inbetween",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "inbetween",
+      "patch": "f5.patch"
+    }
+  ],
+  "style": "smooth"
+}

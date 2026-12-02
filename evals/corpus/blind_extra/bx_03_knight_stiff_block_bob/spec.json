@@ -1,0 +1,48 @@
+{
+  "name": "bx_03_knight_stiff_block_bob",
+  "master": "../../masters/knight_32.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 220,
+      "kind": "key",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "patch": "f5.patch"
+    }
+  ],
+  "style": "smooth"
+}

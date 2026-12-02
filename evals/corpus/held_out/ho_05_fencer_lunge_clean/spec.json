@@ -1,0 +1,50 @@
+{
+  "name": "ho_05_fencer_lunge_clean",
+  "master": "../../masters/fencer_32.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 60,
+      "kind": "key",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 120,
+      "kind": "key",
+      "events": [
+        "hit"
+      ],
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 70,
+      "kind": "key",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "key",
+      "patch": "f4.patch"
+    }
+  ],
+  "style": "snappy",
+  "loop": false,
+  "root_motion": true,
+  "checks": {
+    "centroid_tolerance": 4.0,
+    "max_changed_ratio": 0.6
+  }
+}

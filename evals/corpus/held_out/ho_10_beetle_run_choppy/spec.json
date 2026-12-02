@@ -1,0 +1,38 @@
+{
+  "name": "ho_10_beetle_run_choppy",
+  "master": "../../masters/beetle_24.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key",
+      "patch": "f3.patch"
+    }
+  ],
+  "style": "smooth",
+  "checks": {
+    "baseline_tolerance": 2
+  },
+  "root_motion": true
+}

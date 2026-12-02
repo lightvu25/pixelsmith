@@ -1,0 +1,53 @@
+{
+  "name": "ho_04_beetle_run_clean",
+  "master": "../../masters/beetle_24.pgrid",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 180,
+      "kind": "key",
+      "patch": "f0.patch"
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "duration_ms": 180,
+      "kind": "key",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "patch": "f5.patch"
+    }
+  ],
+  "style": "smooth",
+  "checks": {
+    "baseline_tolerance": 2
+  },
+  "root_motion": true
+}

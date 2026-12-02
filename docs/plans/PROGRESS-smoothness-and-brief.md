@@ -22,3 +22,14 @@
 - **Post-fix suite & acceptance output**: `187 passed in 9.16s`.
 - **Deviations**: None.
 - **Surprises**: None; `test_brief.py` immediately went green on Windows once cross-mount `relpath` fallback landed.
+
+## Task 2: Freeze corpora, commit measured v0.2.0 baseline, and build blind rating tools
+- **Acceptance check**: `pytest tests/test_evals.py -q && python evals/blind_pack.py evals/corpus/calibration evals/corpus/blind_extra -o out/test_pack --seed 42` -> exits `0`.
+- **Pre-fix test run**: `4 failed, 1 passed` in `tests/test_evals.py` (`missing expected.json`, missing `blind_pack.py`, missing `"no animation specs"` error, missing `score_ratings.py`).
+- **Measured unchanged v0.2.0 baseline (`evals/corpus/baseline_v0_2_0.json`)**:
+  - `calibration` ($N=10$): `6/10` exact matches (`1/5` clean false positives on `cal_09_slime_jump_clean` `redraw-suspected`; `2/5` defect recall).
+  - `held_out` ($N=12$, frozen): `4/12` exact matches (`3/6` clean false positives: `ho_02` `redraw-suspected`, `ho_05` `redraw-suspected`, `ho_06` `too-few-frames`; `1/6` defect recall: only `ho_10` caught).
+- **Post-fix suite & acceptance output**:
+  - `191 passed in 13.40s`
+  - `wrote 13 anonymized clips -> out\test_pack\index.html (key: out\test_pack\key.json)`
+- **Deviations / fixture note**: During initial `calibration/` generation, `cal_07_internal_eyes_clean` / `cal_08` used a single-pixel `set 2,13 1` in `f3` which legitimately triggered `flicker` (fixture bug, not code bug); replaced with `fill 2,12,2,2 1` before freezing. `held_out/` was untouched.

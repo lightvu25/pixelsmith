@@ -1,0 +1,9 @@
+# Key: squash. Lower the head and eyes 1px, then widen the base 1px each side.
+move 0,5,16,6 by 0,1
+
+at 0,13
+02~~~~~~~~~~~~10
+01~~~~~~~~~~~~10
+
+at 1,15
+00000000000000
