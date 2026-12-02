@@ -8,7 +8,7 @@ version = "0.2.0"
 description = "Deterministic tools and an agent skill that let AI agents draw clean, consistent, animated pixel art for Aseprite and Unity."
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 dependencies = ["Pillow>=10.0", "numpy>=1.24"]
 keywords = ["pixel-art", "aseprite", "unity", "ai-agents", "claude-code", "agent-skills", "sprite", "animation", "mcp"]
 classifiers = [

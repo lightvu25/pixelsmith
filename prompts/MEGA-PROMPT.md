@@ -72,7 +72,7 @@ proves little about whether it looks better (Goodhart's law). Nobody has yet wat
 
 ## Hard constraints
 
-- Dependencies stay Pillow + numpy (plus pytest for dev). Python 3.9+ syntax.
+- Dependencies stay Pillow + numpy (plus pytest for dev). Python 3.12+ syntax.
 - CLI output is read by LLMs: short, actionable first, names coordinates / line numbers / frame ids.
 - Every new check or command needs a **negative test** (a bad input it must flag) and a **positive test** (the good example stays quiet).
 - Specs written for older versions must keep working. New checks are opt-in (via `style` or explicit `checks`).
@@ -100,7 +100,7 @@ proves little about whether it looks better (Goodhart's law). Nobody has yet wat
 - Thresholds (`max_changed_ratio` 0.45, `silhouette_tolerance` 0.25, `ease_hold_factor` 1.4, `seam_factor` 1.5 ...) are uncalibrated heuristics.
 - Brief fields `init_image.*`, `general.output`, `general.advanced.*` and `animation.fps` are stored but not consumed by any command; `guidance.*` is used only by `brief prompt`.
 - `--despeckle` is blunt; palette extraction is heuristic; the Unity importer is uncompiled; Aseprite import steps are unverified; there is no native `.aseprite` writer.
-- The CI workflow (Windows/macOS/Python 3.9 matrix) has never run.
+- The CI workflow (Windows/macOS/Python 3.12 matrix) has never run.
 
 ## Repo hygiene
 

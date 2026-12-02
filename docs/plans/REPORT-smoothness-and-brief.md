@@ -96,7 +96,7 @@ Executed on Windows (CPython 3.12.12, `numpy 2.5.5`, `Pillow 13.0.0`, `pytest 9.
 - **Live LLM agent compliance with `SKILL.md` vs naive drawing**: No external paid LLM benchmark runs were executed here.
 - **Unity C# compilation (`unity/Editor/PixelsmithPostprocessor.cs`)**: No Unity Editor or C# toolchain installed.
 - **Aseprite GUI / CLI import across versions**: Verified at the GIF/PNG/JSON file-format level via Pillow only.
-- **macOS & Python 3.9 GitHub Actions runners**: Verified locally on Windows (CPython 3.12.12); GitHub Actions matrix has not run on GitHub yet.
+- **macOS & Ubuntu GitHub Actions runners**: Verified locally on Windows (CPython 3.12.12); GitHub Actions matrix (`3.12`) has not run on GitHub yet.
 
 ---
 

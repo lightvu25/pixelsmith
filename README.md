@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/<your-username>/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/<your-username>/pixelsmith/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)
-![python](https://img.shields.io/badge/python-3.9%2B-blue)
+![python](https://img.shields.io/badge/python-3.12%2B-blue)
 
 <p align="center">
   <img src="assets/slime_idle.gif" width="192" alt="Smooth 6-frame idle of a green slime built from patches">
@@ -169,7 +169,7 @@ These measure **consistency, not quality**. Thresholds are heuristics you can tu
 
 ```bash
 git clone https://github.com/<your-username>/pixelsmith && cd pixelsmith
-pip install .            # Python 3.9+, depends only on Pillow and numpy
+pip install .            # Python 3.12+, depends only on Pillow and numpy
 pixelsmith --version
 ```
 
@@ -227,7 +227,7 @@ Please read these before relying on it.
   PNG and JSON (`direction: "pingpong"` with unique frames) that Aseprite opens. There is no native `.aseprite` writer yet, and
   the import steps and `brief` output hints are not verified against every Aseprite version in CI.
 - **The Unity importer is untested in a real Unity project** (not compiled in CI).
-- Tested locally on Linux and Windows with Python 3.12; macOS and Python 3.9 are configured in `.github/workflows/ci.yml`
+- Tested locally on Linux and Windows with Python 3.12; macOS is also configured in `.github/workflows/ci.yml`
   (the GitHub Actions matrix has not yet run on GitHub).
 
 ## Roadmap
