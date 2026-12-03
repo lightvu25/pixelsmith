@@ -1,0 +1,51 @@
+{
+  "version": "0.2.0",
+  "clips": [
+    {
+      "id": "aho_01",
+      "v0_2_0_codes": [],
+      "matched_expected": false
+    },
+    {
+      "id": "aho_02",
+      "v0_2_0_codes": [],
+      "matched_expected": true
+    },
+    {
+      "id": "aho_03",
+      "v0_2_0_codes": [],
+      "matched_expected": true
+    },
+    {
+      "id": "aho_04",
+      "v0_2_0_codes": [],
+      "matched_expected": false
+    },
+    {
+      "id": "aho_05",
+      "v0_2_0_codes": [],
+      "matched_expected": true
+    },
+    {
+      "id": "aho_06",
+      "v0_2_0_codes": [],
+      "matched_expected": false
+    },
+    {
+      "id": "aho_07",
+      "v0_2_0_codes": [],
+      "matched_expected": false
+    },
+    {
+      "id": "aho_08",
+      "v0_2_0_codes": [],
+      "matched_expected": true
+    }
+  ],
+  "summary": {
+    "total": 8,
+    "exact_matches": 4,
+    "clean_false_positives": 0,
+    "defect_recall": 0
+  }
+}

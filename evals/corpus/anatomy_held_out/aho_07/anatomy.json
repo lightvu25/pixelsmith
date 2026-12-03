@@ -1,0 +1,124 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "parts": {
+    "abdomen": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 4
+    },
+    "thorax": {
+      "parent": "abdomen",
+      "topology": "single",
+      "connectivity": 4
+    },
+    "horn": {
+      "parent": "abdomen",
+      "topology": "single",
+      "connectivity": 4,
+      "is_attachment_unit": true
+    },
+    "leg_bl": {
+      "parent": "abdomen",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_br",
+      "forbidden_contacts": [
+        "leg_fl",
+        "leg_br"
+      ]
+    },
+    "leg_br": {
+      "parent": "abdomen",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_bl",
+      "forbidden_contacts": [
+        "leg_fr",
+        "leg_bl"
+      ]
+    },
+    "leg_fl": {
+      "parent": "thorax",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_fr",
+      "forbidden_contacts": [
+        "leg_bl",
+        "leg_fr"
+      ]
+    },
+    "leg_fr": {
+      "parent": "thorax",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_fl",
+      "forbidden_contacts": [
+        "leg_br",
+        "leg_fl"
+      ]
+    },
+    "fang_l": {
+      "parent": "thorax",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "fang_r",
+      "forbidden_contacts": [
+        "fang_r"
+      ]
+    },
+    "fang_r": {
+      "parent": "thorax",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "fang_l",
+      "forbidden_contacts": [
+        "fang_l"
+      ]
+    }
+  },
+  "joints": {
+    "j_thorax": {
+      "child": "thorax",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_horn": {
+      "child": "horn",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_bl": {
+      "child": "leg_bl",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_br": {
+      "child": "leg_br",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_fl": {
+      "child": "leg_fl",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_fr": {
+      "child": "leg_fr",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_fang_l": {
+      "child": "fang_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_fang_r": {
+      "child": "fang_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    }
+  }
+}

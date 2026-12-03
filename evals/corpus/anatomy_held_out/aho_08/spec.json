@@ -1,0 +1,33 @@
+{
+  "name": "aho_08",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "style": "limited",
+  "loop": true,
+  "anchor": "bottom",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 120
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 100
+    },
+    {
+      "id": "f2",
+      "base": "f1",
+      "patch": "f2.patch",
+      "duration_ms": 140
+    },
+    {
+      "id": "f3",
+      "base": "f2",
+      "patch": "f3.patch",
+      "duration_ms": 100
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "none",
+  "parts": {
+    "trunk": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "root_base": {
+      "parent": "trunk",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "arm": {
+      "parent": "trunk",
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "claw": {
+      "parent": "arm",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.2,
+      "forbidden_contacts": [
+        "trunk"
+      ]
+    }
+  },
+  "joints": {
+    "j_root": {
+      "child": "root_base",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_arm": {
+      "child": "arm",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        5,
+        3,
+        2,
+        4
+      ]
+    },
+    "j_claw": {
+      "child": "claw",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        7,
+        4,
+        2,
+        2
+      ]
+    }
+  }
+}

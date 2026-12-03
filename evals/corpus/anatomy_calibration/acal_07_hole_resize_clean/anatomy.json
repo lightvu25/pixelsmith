@@ -1,0 +1,15 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "none",
+  "parts": {
+    "trunk": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    }
+  },
+  "joints": {}
+}

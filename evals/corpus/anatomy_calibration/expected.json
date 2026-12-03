@@ -1,0 +1,124 @@
+[
+  {
+    "id": "acal_01_arm_reach_clean",
+    "sprite": "cal_crawler",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [
+      "f1",
+      "f2"
+    ],
+    "notes": "Whole-unit reach along trunk preserving shoulder and wrist socket contacts."
+  },
+  {
+    "id": "acal_02_claw_left_behind_defect",
+    "sprite": "cal_crawler",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "left-behind",
+      "joint-gap"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "Arm lifts leaving attachment claw stranded behind."
+  },
+  {
+    "id": "acal_03_socket_edge_trim_clean",
+    "sprite": "cal_sentinel",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "4px socket trims 1px corner (0.75 retain >= min_socket_retain 0.50)."
+  },
+  {
+    "id": "acal_04_thin_slit_shift_clean",
+    "sprite": "cal_framebox",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "NB2 Branch B 1x3 thin slit 1px shift (dH=1, centroid shift 1.0 <= 1.75)."
+  },
+  {
+    "id": "acal_05_hole_teleport_defect",
+    "sprite": "cal_framebox",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "new-part-hole"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "2x2 enclosed hole rigid teleport +(2,0) rejected by centroid cap 1.75."
+  },
+  {
+    "id": "acal_06_punched_trunk_hole_defect",
+    "sprite": "cal_block",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "new-part-hole"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "2x2 enclosed hole punched directly into solid trunk."
+  },
+  {
+    "id": "acal_07_hole_resize_clean",
+    "sprite": "cal_framebox",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "NB2 Branch A hole resize 1x2 -> 2x2 within resize bounds."
+  },
+  {
+    "id": "acal_08_hole_merge_defect",
+    "sprite": "cal_framebox",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "new-part-hole"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "NB2 3x3 and 1x3 enclosed holes merge (100% >= hole_merge_absorb 0.50)."
+  },
+  {
+    "id": "acal_09_tip_pinned_squash_clean",
+    "sprite": "cal_treant",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "Grounded tip_contact attachment stays pinned while upper trunk squashes."
+  },
+  {
+    "id": "acal_10_claw_area_collapse_defect",
+    "sprite": "cal_crawler",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "part-area-drift"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "10px claw loses 6px (60% > area_tolerance 0.20) while whole sprite shifts only 9%."
+  }
+]

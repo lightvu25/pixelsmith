@@ -1,0 +1,112 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 4
+    },
+    "hips": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 4,
+      "forbidden_contacts": [
+        "hand_l",
+        "hand_r"
+      ]
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 4
+    },
+    "crest": {
+      "parent": "head",
+      "topology": "single",
+      "connectivity": 4,
+      "is_attachment_unit": true
+    },
+    "arm_l": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "arm_r",
+      "forbidden_contacts": [
+        "arm_r",
+        "hand_r"
+      ]
+    },
+    "hand_l": {
+      "parent": "arm_l",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "hand_r",
+      "forbidden_contacts": [
+        "hips",
+        "arm_r",
+        "hand_r"
+      ]
+    },
+    "arm_r": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "arm_l",
+      "forbidden_contacts": [
+        "arm_l",
+        "hand_l"
+      ]
+    },
+    "hand_r": {
+      "parent": "arm_r",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "hand_l",
+      "forbidden_contacts": [
+        "hips",
+        "arm_l",
+        "hand_l"
+      ]
+    }
+  },
+  "joints": {
+    "j_hips": {
+      "child": "hips",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_crest": {
+      "child": "crest",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_arm_l": {
+      "child": "arm_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_hand_l": {
+      "child": "hand_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_arm_r": {
+      "child": "arm_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_hand_r": {
+      "child": "hand_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    }
+  }
+}

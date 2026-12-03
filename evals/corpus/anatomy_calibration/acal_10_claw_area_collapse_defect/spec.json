@@ -1,0 +1,23 @@
+{
+  "name": "acal_10_claw_area_collapse_defect",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "loop": false,
+  "anchor": "bottom",
+  "style": "limited",
+  "frames": [
+    {
+      "id": "f0",
+      "kind": "key",
+      "base": "master",
+      "duration_ms": 180
+    },
+    {
+      "id": "f1",
+      "kind": "key",
+      "base": "f0",
+      "duration_ms": 180,
+      "patch": "f1.patch"
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "name": "idle",
+  "master": "../../master.pgrid",
+  "style": "smooth",
+  "loop": true,
+  "anchor": "bottom",
+  "root_motion": false,
+  "ppu": 128,
+  "pivot": "bottom",
+  "checks": {
+    "max_changed_ratio": 0.72,
+    "ease_check": 0
+  },
+  "frames": [
+    {
+      "id": "f0",
+      "kind": "key",
+      "base": "master",
+      "duration_ms": 180,
+      "note": "Neutral menacing stance (hold)."
+    },
+    {
+      "id": "f0_1",
+      "kind": "inbetween",
+      "base": "f0",
+      "duration_ms": 80,
+      "note": "Heavy anticipation dip; massive leafy canopy & vines lag slightly behind.",
+      "between": [
+        "f0",
+        "f1"
+      ],
+      "patch": "f0_1.patch"
+    },
+    {
+      "id": "f1",
+      "kind": "key",
+      "base": "f0",
+      "duration_ms": 210,
+      "note": "Deep heavy squash peak: trunk compresses wide, jaw opens, clawed arms heave out.",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f1_1",
+      "kind": "inbetween",
+      "base": "f1",
+      "duration_ms": 75,
+      "note": "Spring heave upward: trunk lifts while heavy canopy & vines slam down in overlap!",
+      "between": [
+        "f1",
+        "f2"
+      ],
+      "patch": "f1_1.patch"
+    },
+    {
+      "id": "f2",
+      "kind": "key",
+      "base": "f1",
+      "duration_ms": 210,
+      "note": "Towering stretch / inhale peak: trunk elongates tall, clawed arms droop inward.",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f2_1",
+      "kind": "inbetween",
+      "base": "f2",
+      "duration_ms": 85,
+      "note": "Canopy apex overlap: trunk eases down while jagged crown & vines float at peak height.",
+      "between": [
+        "f2",
+        "f3"
+      ],
+      "patch": "f2_1.patch"
+    },
+    {
+      "id": "f3",
+      "kind": "key",
+      "base": "f2",
+      "duration_ms": 160,
+      "note": "Heavy elastic cushion dip slightly below neutral; canopy & vines trail down.",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f3_1",
+      "kind": "inbetween",
+      "base": "f3",
+      "duration_ms": 90,
+      "note": "Overlapping settle: trunk returns to neutral while canopy & vines sway smoothly into f0.",
+      "between": [
+        "f3",
+        "f0"
+      ],
+      "patch": "f3_1.patch"
+    }
+  ]
+}

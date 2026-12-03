@@ -1,0 +1,85 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "parts": {
+    "body": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 4
+    },
+    "head": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 4
+    },
+    "leg_l": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_r",
+      "forbidden_contacts": [
+        "leg_r",
+        "wing_l"
+      ]
+    },
+    "leg_r": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "leg_l",
+      "forbidden_contacts": [
+        "leg_l",
+        "wing_r"
+      ]
+    },
+    "wing_l": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "wing_r",
+      "forbidden_contacts": [
+        "leg_l",
+        "wing_r"
+      ]
+    },
+    "wing_r": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 4,
+      "mirror_of": "wing_l",
+      "forbidden_contacts": [
+        "leg_r",
+        "wing_l"
+      ]
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_leg_l": {
+      "child": "leg_l",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_leg_r": {
+      "child": "leg_r",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_wing_l": {
+      "child": "wing_l",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_wing_r": {
+      "child": "wing_r",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    }
+  }
+}

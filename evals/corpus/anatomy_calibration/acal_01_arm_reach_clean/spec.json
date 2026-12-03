@@ -1,0 +1,37 @@
+{
+  "name": "acal_01_arm_reach_clean",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "loop": true,
+  "anchor": "bottom",
+  "style": "limited",
+  "frames": [
+    {
+      "id": "f0",
+      "kind": "key",
+      "base": "master",
+      "duration_ms": 180
+    },
+    {
+      "id": "f1",
+      "kind": "inbetween",
+      "base": "f0",
+      "duration_ms": 90,
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "kind": "key",
+      "base": "f1",
+      "duration_ms": 180,
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "kind": "inbetween",
+      "base": "f2",
+      "duration_ms": 90,
+      "patch": "f3.patch"
+    }
+  ]
+}

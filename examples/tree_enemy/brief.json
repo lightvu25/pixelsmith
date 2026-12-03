@@ -1,0 +1,32 @@
+{
+  "description": "frightening ancient corrupted treant forest monster boss for a dark fantasy RPG, towering gnarled twisted bark trunk with deep cracks and glowing orange ember crevices, terrifying hollow jagged face with sharp slanted glowing yellow-orange eyes and splintered wooden fang maw, intricate detailed jagged dark-green leaf canopy with exposed dead thorny branches poking out, draped weeping vines, massive twisted wooden claw arms and writhing root tendrils, intimidating and scary not cute",
+  "guidance": {
+    "camera_view": "front",
+    "direction": "south-east",
+    "outline": "selective",
+    "detail": "high"
+  },
+  "init_image": {
+    "use": false,
+    "path": null
+  },
+  "general": {
+    "output": "new_file",
+    "remove_background": true,
+    "size": [
+      128,
+      128
+    ],
+    "palette": "sweetie16",
+    "ppu": null,
+    "advanced": {}
+  },
+  "animation": {
+    "type": "idle",
+    "style": "smooth",
+    "frames": null,
+    "playback": "loop",
+    "fps": null,
+    "inbetweens": 1
+  }
+}

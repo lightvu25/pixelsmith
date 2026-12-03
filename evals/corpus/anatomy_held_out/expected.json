@@ -1,0 +1,90 @@
+[
+  {
+    "id": "aho_01",
+    "sprite": "ho_automaton",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "forbidden-contact"
+    ],
+    "expect_frames": [
+      "f2"
+    ],
+    "notes": "Pincer hands move inward into forbidden contact with hips while staying attached to arms."
+  },
+  {
+    "id": "aho_02",
+    "sprite": "ho_automaton",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [],
+    "notes": "Symmetric upward arm and hand reach moving distal hand rectangles before parent arm rectangles."
+  },
+  {
+    "id": "aho_03",
+    "sprite": "ho_arachnid",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [],
+    "notes": "Horizontal turnabout via flip x with symmetric mirror_of leg/fang pairs and rear leg lift."
+  },
+  {
+    "id": "aho_04",
+    "sprite": "ho_gargoyle",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "new-part-hole"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "Solid stone body opens a 2x2 interior hole while staying 4-connected globally."
+  },
+  {
+    "id": "aho_05",
+    "sprite": "ho_gargoyle",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [],
+    "notes": "Telescoping crouch squash compressing head, body, and wings down toward planted legs with 0% area loss."
+  },
+  {
+    "id": "aho_06",
+    "sprite": "ho_construct",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "part-area-drift"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "Crown loses 50% of its area via top trim while global silhouette stays within v0.2.0 tolerance."
+  },
+  {
+    "id": "aho_07",
+    "sprite": "ho_arachnid",
+    "category": "defect",
+    "expect_warn": true,
+    "expect_codes": [
+      "topology-change"
+    ],
+    "expect_frames": [
+      "f1"
+    ],
+    "notes": "Single-component rear leg splits into two disconnected pieces both touching abdomen."
+  },
+  {
+    "id": "aho_08",
+    "sprite": "ho_construct",
+    "category": "clean_deformation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "expect_frames": [],
+    "notes": "Upper-body sway and symmetric arm lift preserving frame-0 enclosed cavity inside frame."
+  }
+]

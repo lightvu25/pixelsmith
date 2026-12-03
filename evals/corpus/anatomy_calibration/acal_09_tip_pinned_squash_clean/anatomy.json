@@ -1,0 +1,39 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "none",
+  "parts": {
+    "trunk": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "root_right": {
+      "parent": "trunk",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    }
+  },
+  "joints": {
+    "j_root_right": {
+      "child": "root_right",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "pin_policy": {
+        "mode": "tip_contact",
+        "frames": "all",
+        "anchor_region": [
+          2,
+          10,
+          3,
+          2
+        ],
+        "coordinate_space": "world_master"
+      }
+    }
+  }
+}
