@@ -1,0 +1,317 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {
+    "right_arm": {
+      "members": [
+        "right_forearm",
+        "right_hand",
+        "right_claw_outer",
+        "right_claw_middle",
+        "right_claw_inner"
+      ]
+    },
+    "left_arm": {
+      "members": [
+        "left_forearm",
+        "left_hand",
+        "left_claw_outer",
+        "left_claw_middle",
+        "left_claw_inner"
+      ]
+    },
+    "roots": {
+      "members": [
+        "root_right",
+        "root_left"
+      ]
+    }
+  },
+  "parts": {
+    "trunk": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head_face": {
+      "parent": "trunk",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "root_right": {
+      "parent": "trunk",
+      "mirror_of": "root_left",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "root_left": {
+      "parent": "trunk",
+      "mirror_of": "root_right",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "right_forearm": {
+      "parent": "trunk",
+      "mirror_of": "left_forearm",
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "right_hand": {
+      "parent": "right_forearm",
+      "mirror_of": "left_hand",
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "right_claw_outer": {
+      "parent": "right_hand",
+      "mirror_of": "left_claw_outer",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    },
+    "right_claw_middle": {
+      "parent": "right_hand",
+      "mirror_of": "left_claw_middle",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    },
+    "right_claw_inner": {
+      "parent": "right_hand",
+      "mirror_of": "left_claw_inner",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    },
+    "left_forearm": {
+      "parent": "trunk",
+      "mirror_of": "right_forearm",
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "left_hand": {
+      "parent": "left_forearm",
+      "mirror_of": "right_hand",
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "left_claw_outer": {
+      "parent": "left_hand",
+      "mirror_of": "right_claw_outer",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    },
+    "left_claw_middle": {
+      "parent": "left_hand",
+      "mirror_of": "right_claw_middle",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    },
+    "left_claw_inner": {
+      "parent": "left_hand",
+      "mirror_of": "right_claw_inner",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.20,
+      "forbidden_contacts": [
+        "trunk",
+        "group:roots"
+      ]
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head_face",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_root_right": {
+      "child": "root_right",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "pin_policy": {
+        "mode": "tip_contact",
+        "frames": "all",
+        "anchor_region": [
+          6,
+          20,
+          2,
+          2
+        ],
+        "coordinate_space": "world_master"
+      }
+    },
+    "j_root_left": {
+      "child": "root_left",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "pin_policy": {
+        "mode": "tip_contact",
+        "frames": "all",
+        "anchor_region": [
+          16,
+          20,
+          2,
+          2
+        ],
+        "coordinate_space": "world_master"
+      }
+    },
+    "j_right_shoulder": {
+      "child": "right_forearm",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        9,
+        8,
+        2,
+        2
+      ],
+      "allowed_contact": [
+        9,
+        7,
+        2,
+        4
+      ]
+    },
+    "j_left_shoulder": {
+      "child": "left_forearm",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        13,
+        8,
+        2,
+        2
+      ],
+      "allowed_contact": [
+        13,
+        7,
+        2,
+        4
+      ]
+    },
+    "j_right_wrist": {
+      "child": "right_hand",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        5,
+        8,
+        2,
+        2
+      ],
+      "allowed_contact": [
+        5,
+        8,
+        2,
+        3
+      ]
+    },
+    "j_left_wrist": {
+      "child": "left_hand",
+      "connectivity": 4,
+      "min_contact_edges": 2,
+      "anchor_box": [
+        17,
+        8,
+        2,
+        2
+      ],
+      "allowed_contact": [
+        17,
+        8,
+        2,
+        3
+      ]
+    },
+    "j_right_claw_outer": {
+      "child": "right_claw_outer",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_right_claw_middle": {
+      "child": "right_claw_middle",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_right_claw_inner": {
+      "child": "right_claw_inner",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_left_claw_outer": {
+      "child": "left_claw_outer",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_left_claw_middle": {
+      "child": "left_claw_middle",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_left_claw_inner": {
+      "child": "left_claw_inner",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    }
+  },
+  "overlaps": [
+    {
+      "id": "ov_right_claw_inner_trunk",
+      "occluder": "right_claw_inner",
+      "behind": "trunk",
+      "region": [
+        8,
+        11,
+        2,
+        2
+      ],
+      "coordinate_space": "behind_master",
+      "frames": "all"
+    }
+  ],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

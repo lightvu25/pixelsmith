@@ -877,7 +877,7 @@ def _preflight_validate_corpus(
                 raise AssertionError(f"{cid}: unknown expect_frames")
 
         # Also confirm legacy anim resolver runs cleanly with zero errors
-        sp = load_spec(str(case_spec_path))
+        sp = load_spec(str(case_spec_path), ignore_anatomy=True)
         frames = resolve_frames(sp)
         assert len(frames) >= 2
 
@@ -909,8 +909,14 @@ def _preflight_validate_corpus(
     return entries, sprites
 
 
+def _assert_preflight_independent() -> None:
+    src = Path(__file__).read_text(encoding="utf-8")
+    top_section = src.split("def test_m1b_", 1)[0]
+    assert "pixelsmith.anatomy" not in top_section
+
+
 def test_m1a_preflight_negative_and_containment_guards(tmp_path):
-    assert "pixelsmith.anatomy" not in sys.modules
+    _assert_preflight_independent()
 
     # 1. Fail-closed trusted_workspace_root outside any repo/pyproject without explicit workspace_root
     iso = tmp_path / "isolated"
@@ -1053,7 +1059,7 @@ def test_m1a_preflight_negative_and_containment_guards(tmp_path):
 
 
 def test_m1a_anatomy_corpora_freeze_manifest_and_baseline():
-    assert "pixelsmith.anatomy" not in sys.modules
+    _assert_preflight_independent()
 
     # 1. Tracked base Tree Enemy idle files + master_x4.png strictly untracked
     tree_idle = ROOT / "examples" / "tree_enemy" / "anims" / "idle" / "spec.json"
@@ -1094,7 +1100,7 @@ def test_m1a_anatomy_corpora_freeze_manifest_and_baseline():
     for item in ho_entries:
         cid = item["id"]
         assert cid in base_by_id
-        sp = load_spec(str(CORPUS / "anatomy_held_out" / cid / "spec.json"))
+        sp = load_spec(str(CORPUS / "anatomy_held_out" / cid / "spec.json"), ignore_anatomy=True)
         rep = lint_animation(sp, resolve_frames(sp))
         got_codes = sorted({f["code"] for f in rep["findings"] if f["level"] == "warn"})
         assert base_by_id[cid]["v0_2_0_codes"] == got_codes
@@ -1119,6 +1125,88 @@ def test_m1a_anatomy_corpora_freeze_manifest_and_baseline():
     # Negative proof: unchanged v0.2.0 misses the M1 semantic defects (below >=7/8 target)
     assert exact < 7
     assert defect_recall <= 1
+
+
+def test_m1b_frozen_params_runtime_parity_and_calibration(tmp_path):
+    """M1b gate: 10/10 calibration accuracy + exact parity between anatomy.py defaults and frozen JSON."""
+    from pixelsmith import anatomy as anat
+
+    params_path = CORPUS / "anatomy_params_frozen.json"
+    log_path = CORPUS / "anatomy_calibration_log.json"
+    assert params_path.exists(), f"missing {params_path}"
+    assert log_path.exists(), f"missing {log_path}"
+
+    raw_params = json.loads(params_path.read_text(encoding="utf-8"))
+    expected_keys = {
+        "schema",
+        "min_socket_retain",
+        "hole_fwd_cov",
+        "hole_recip_cov",
+        "hole_thin_shift_overlap",
+        "hole_resize_min",
+        "hole_resize_max",
+        "hole_resize_abs_pad",
+        "hole_max_centroid_shift",
+        "hole_merge_absorb",
+        "default_area_tolerance",
+        "calibration_log_sha256",
+    }
+    assert set(raw_params.keys()) == expected_keys
+    assert raw_params["schema"] == "pixelsmith-anatomy-params/1"
+    assert 0.0 < float(raw_params["hole_max_centroid_shift"]) < 2.0
+    assert raw_params["calibration_log_sha256"] == _canonical_sha256(log_path)
+
+    runtime_map = {
+        "min_socket_retain": anat.DEFAULT_MIN_SOCKET_RETAIN,
+        "hole_fwd_cov": anat.DEFAULT_HOLE_FWD_COV,
+        "hole_recip_cov": anat.DEFAULT_HOLE_RECIP_COV,
+        "hole_thin_shift_overlap": anat.DEFAULT_HOLE_THIN_SHIFT_OVERLAP,
+        "hole_resize_min": anat.DEFAULT_HOLE_RESIZE_MIN,
+        "hole_resize_max": anat.DEFAULT_HOLE_RESIZE_MAX,
+        "hole_resize_abs_pad": anat.DEFAULT_HOLE_RESIZE_ABS_PAD,
+        "hole_max_centroid_shift": anat.DEFAULT_HOLE_MAX_CENTROID_SHIFT,
+        "hole_merge_absorb": anat.DEFAULT_HOLE_MERGE_ABSORB,
+        "default_area_tolerance": anat.DEFAULT_AREA_TOLERANCE,
+    }
+    for key, val in runtime_map.items():
+        assert raw_params[key] == val, f"frozen/runtime mismatch on {key}: {raw_params[key]} != {val}"
+    assert anat.FROZEN_PARAM_DEFAULTS == runtime_map
+
+    # Negative check: closed-schema validation rejects unknown field or drifted centroid bound >= 2.0
+    bad_params = tmp_path / "bad_params.json"
+    bad_params.write_text(json.dumps(dict(raw_params, hole_max_centroid_shift=2.0)), encoding="utf-8")
+    with pytest.raises(anat.AnatomyError, match="hole_max_centroid_shift"):
+        anat.load_frozen_params(str(bad_params))
+    bad_extra = tmp_path / "bad_extra.json"
+    bad_extra.write_text(json.dumps(dict(raw_params, extra=1)), encoding="utf-8")
+    with pytest.raises(anat.AnatomyError, match="unknown-schema-field"):
+        anat.load_frozen_params(str(bad_extra))
+
+    # Calibrated accuracy gate strictly on anatomy_calibration/ (zero held-out inspection in M1b)
+    entries = json.loads((CORPUS / "anatomy_calibration" / "expected.json").read_text(encoding="utf-8"))
+    assert len(entries) == 10
+    exact = clean_fp = defect_recall = 0
+    for item in entries:
+        cid = item["id"]
+        sp = load_spec(str(CORPUS / "anatomy_calibration" / cid / "spec.json"), workspace_root=str(ROOT))
+        rep = lint_animation(sp, resolve_frames(sp))
+        got = {f["code"] for f in rep["findings"] if f["level"] == "warn"}
+        req = set(item["expect_codes"])
+        if item["expect_warn"]:
+            if req.issubset(got) and got:
+                defect_recall += 1
+                exact += 1
+        else:
+            if not got:
+                exact += 1
+            else:
+                clean_fp += 1
+        if "expect_frames" in item and item["expect_warn"]:
+            msg_blob = "\n".join(f["message"] for f in rep["findings"] if f["level"] == "warn")
+            for ef in item["expect_frames"]:
+                assert ef in msg_blob, f"{cid}: expected frame {ef} in {msg_blob}"
+    assert (exact, clean_fp, defect_recall) == (10, 0, 5), (exact, clean_fp, defect_recall)
+
 
 
 

@@ -13,6 +13,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 from PIL import Image
 
+from .anatomy import lint_anatomy_frames
 from .anim import STYLES, AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
 from .lint import components, orphan_pixels
@@ -418,6 +419,9 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                 "loop-seam",
                 f"last->first jump changes {seam:.0%} vs {avg:.0%} average per step; the loop will visibly snap.",
             )
+
+    if getattr(spec, "anatomy_spec", None) is not None:
+        findings.extend(lint_anatomy_frames(spec, frames))
 
     metrics = {
         "frames": n,

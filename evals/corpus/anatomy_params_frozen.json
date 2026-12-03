@@ -1,0 +1,14 @@
+{
+  "schema": "pixelsmith-anatomy-params/1",
+  "min_socket_retain": 0.5,
+  "hole_fwd_cov": 0.5,
+  "hole_recip_cov": 0.5,
+  "hole_thin_shift_overlap": 0.5,
+  "hole_resize_min": 0.25,
+  "hole_resize_max": 2.0,
+  "hole_resize_abs_pad": 2,
+  "hole_max_centroid_shift": 1.75,
+  "hole_merge_absorb": 0.5,
+  "default_area_tolerance": 0.25,
+  "calibration_log_sha256": "60923fe8acd232397d51f7db216a4bf74219630299184b00e3bcef3f1acd7428"
+}

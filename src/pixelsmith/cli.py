@@ -14,6 +14,14 @@ from PIL import Image
 
 from . import __version__
 from . import brief as briefmod
+from .anatomy import (
+    AnatomyError,
+    LockError,
+    check_anatomy_f0,
+    preview_anatomy,
+    verify_anatomy_lock,
+    write_anatomy_lock,
+)
 from .anim import SpecError, build, keys_only, load_spec, resolve_frames
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
@@ -69,10 +77,15 @@ def _print(*args) -> None:
     print(*args)
 
 
+_NON_IGNORABLE_CODES = {"lock-invalidated"}
+
+
 def _drop_ignored(report: dict, ignore: Optional[List[str]]) -> dict:
-    """Remove findings whose code the user chose to ignore."""
+    """Remove findings whose code the user chose to ignore (never drops lock-invalidated)."""
     if ignore:
-        report["findings"] = [f for f in report["findings"] if f["code"] not in set(ignore)]
+        drop = set(ignore) - _NON_IGNORABLE_CODES
+        if drop:
+            report["findings"] = [f for f in report["findings"] if f["code"] not in drop]
     return report
 
 
@@ -314,7 +327,15 @@ def cmd_anim_retime(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_build(a: argparse.Namespace) -> int:
-    summary = build(a.spec, a.out, a.scale, a.columns, only_keys=a.keys_only)
+    summary = build(
+        a.spec,
+        a.out,
+        a.scale,
+        a.columns,
+        only_keys=a.keys_only,
+        workspace_root=a.workspace_root,
+        require_lock=a.require_lock,
+    )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
     for k in ("gif", "contact", "diff", "sheet", "json"):
@@ -326,7 +347,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
             )
             _print(f"  {k}: {summary['files'][k]}{extra}")
     if a.lint:
-        spec = load_spec(a.spec)
+        spec = load_spec(a.spec, workspace_root=a.workspace_root)
         resolved = resolve_frames(spec)
         lint_frames = keys_only(resolved) if a.keys_only else resolved
         lint_spec = dataclasses.replace(spec, style="sketch") if a.keys_only else spec
@@ -338,11 +359,43 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_lint(a: argparse.Namespace) -> int:
-    spec = load_spec(a.spec)
+    if a.require_lock:
+        verify_anatomy_lock(a.spec, workspace_root=a.workspace_root)
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
     rep = _drop_ignored(lint_animation(spec, resolve_frames(spec)), a.ignore)
     _print(json.dumps(rep, indent=2) if a.json else format_anim_report(rep))
     warns = [f for f in rep["findings"] if f["level"] == "warn"]
     return 1 if (a.strict and warns) else 0
+
+
+def cmd_anatomy_check(a: argparse.Namespace) -> int:
+    rep = check_anatomy_f0(a.anatomy, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        w, h = rep["size"]
+        _print(f"anatomy {w}x{h}: {rep['parts']} parts, {rep['joints']} joints")
+        warns = [f for f in rep["findings"] if f["level"] == "warn"]
+        if not warns:
+            _print("OK: Frame-0 anatomy checks passed")
+        for f in warns:
+            _print(f"WARN [{f['code']}] {f['message']}")
+    warns = [f for f in rep["findings"] if f["level"] == "warn"]
+    return 1 if (a.strict and warns) else 0
+
+
+def cmd_anatomy_preview(a: argparse.Namespace) -> int:
+    meta = preview_anatomy(a.anatomy, a.out, scale=a.scale, workspace_root=a.workspace_root)
+    _print(f"preview {meta['size'][0]}x{meta['size'][1]} x{meta['scale']} ({len(meta['parts'])} parts) -> {meta['preview']}")
+    return 0
+
+
+def cmd_anatomy_lock(a: argparse.Namespace) -> int:
+    if a.layers:
+        raise AnatomyError("--layers lock support is scheduled for Milestone M2", code="invalid-spec-field")
+    lp = write_anatomy_lock(a.anatomy, out_lock_path=a.out, workspace_root=a.workspace_root)
+    _print(f"locked {lp}")
+    return 0
 
 
 def cmd_anim_lint_frames(a: argparse.Namespace) -> int:
@@ -588,6 +641,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sketch pass: build just the key poses (into <out>/keys) to approve the motion first")
     x.add_argument("--no-lint", dest="lint", action="store_false")
     x.add_argument("--strict", action="store_true", help="exit 1 on lint warnings")
+    x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
@@ -605,6 +660,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")
     x.add_argument("--strict", action="store_true")
+    x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_lint)
     x = asub.add_parser("lint-frames", help="check loose PNG frames or a GIF (any tool or agent) for consistency")
@@ -619,6 +676,27 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_lint_frames)
+
+    s = sub.add_parser("anatomy", help="semantic anatomy checks, preview, and Policy B locks")
+    ans = s.add_subparsers(dest="ancmd", required=True)
+    x = ans.add_parser("check", help="validate anatomy.json, .parts, and Frame-0 contacts")
+    x.add_argument("anatomy")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_anatomy_check)
+    x = ans.add_parser("preview", help="render part/joint/overlap overlay preview PNG")
+    x.add_argument("anatomy")
+    x.add_argument("-o", "--out", required=True)
+    x.add_argument("--scale", type=int, default=4)
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_anatomy_preview)
+    x = ans.add_parser("lock", help="write Policy B canonical SHA-256 anatomy.lock.json")
+    x.add_argument("anatomy")
+    x.add_argument("--layers", help="optional layers.json (M2)")
+    x.add_argument("-o", "--out", help="output lock file path")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_anatomy_lock)
     return p
 
 

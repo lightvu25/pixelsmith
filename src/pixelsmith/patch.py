@@ -27,6 +27,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from .anatomy import PatchError, SpecError  # noqa: F401
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
 
@@ -40,11 +41,8 @@ _RE_SET = re.compile(rf"^set\s+{_INT}{_SEP}{_INT}\s+(\S)$")
 _RE_FILL = re.compile(rf"^fill\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+(\S)$")
 _RE_REPLACE = re.compile(r"^replace\s+(\S)\s+(\S)$")
 _RE_FLIP = re.compile(r"^flip\s+x$")
+_RE_ANAT_ONLY = re.compile(r"^(layer|own|move_part|move_segment|restore|expose)\b")
 _RE_ROW = re.compile(r"^[0-9a-zA-Z.~]+$")
-
-
-class PatchError(ValueError):
-    """A patch could not be applied. The message includes the line number."""
 
 
 @dataclass
@@ -61,23 +59,30 @@ def _color(ch: str, palette_size: int, lineno: int, allow_keep: bool = False) ->
         return -2
     pos = CHARSET.find(ch)
     if pos < 0 or pos >= palette_size:
-        raise PatchError(f"line {lineno}: {ch!r} is not a palette color (palette has {palette_size}: {CHARSET[:palette_size]!r})")
+        raise PatchError(
+            f"line {lineno}: {ch!r} is not a palette color (palette has {palette_size}: {CHARSET[:palette_size]!r})"
+        )
     return pos
 
 
-def _check_rect(g: Grid, x: int, y: int, w: int, h: int, lineno: int, what: str) -> None:
+def _check_rect(
+    g: Grid, x: int, y: int, w: int, h: int, lineno: int, what: str, code: str = "rect-out-of-bounds"
+) -> None:
     if w < 1 or h < 1:
-        raise PatchError(f"line {lineno}: {what} has non-positive size {w}x{h}")
+        raise PatchError(f"line {lineno}: {what} has non-positive size {w}x{h}", code=code)
     if x < 0 or y < 0 or x + w > g.width or y + h > g.height:
         raise PatchError(
-            f"line {lineno}: {what} ({x},{y},{w},{h}) is outside the {g.width}x{g.height} canvas"
+            f"line {lineno}: {what} ({x},{y},{w},{h}) is outside the {g.width}x{g.height} canvas",
+            code=code,
         )
 
 
-def _paste(g: Grid, block: np.ndarray, x: int, y: int, lineno: int, what: str) -> None:
+def _paste(
+    g: Grid, block: np.ndarray, x: int, y: int, lineno: int, what: str, code: str = "rect-out-of-bounds"
+) -> None:
     """Paste a block where -2 = keep, -1 = transparent (no-op), >=0 = color."""
     h, w = block.shape
-    _check_rect(g, x, y, w, h, lineno, what)
+    _check_rect(g, x, y, w, h, lineno, what, code=code)
     region = g.data[y : y + h, x : x + w]
     write = block >= 0
     region[write] = block[write]
@@ -132,19 +137,21 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
         m = _RE_MOVE.match(cmd)
         if m:
             x, y, w, h, dx, dy = (int(v) for v in m.groups())
-            _check_rect(g, x, y, w, h, lineno, "move source")
+            _check_rect(g, x, y, w, h, lineno, "move source", code="rect-out-of-bounds")
+            _check_rect(g, x + dx, y + dy, w, h, lineno, "move destination", code="move-out-of-bounds")
             block = g.data[y : y + h, x : x + w].copy()
             g.data[y : y + h, x : x + w] = TRANSPARENT
-            _paste(g, block, x + dx, y + dy, lineno, "move destination")
+            _paste(g, block, x + dx, y + dy, lineno, "move destination", code="move-out-of-bounds")
             commands += 1
             continue
 
         m = _RE_COPY.match(cmd)
         if m:
             x, y, w, h, x2, y2 = (int(v) for v in m.groups())
-            _check_rect(g, x, y, w, h, lineno, "copy source")
+            _check_rect(g, x, y, w, h, lineno, "copy source", code="rect-out-of-bounds")
+            _check_rect(g, x2, y2, w, h, lineno, "copy destination", code="move-out-of-bounds")
             block = g.data[y : y + h, x : x + w].copy()
-            _paste(g, block, x2, y2, lineno, "copy destination")
+            _paste(g, block, x2, y2, lineno, "copy destination", code="move-out-of-bounds")
             commands += 1
             continue
 
@@ -195,6 +202,14 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
             g.data = g.data[:, ::-1].copy()
             commands += 1
             continue
+
+        if _RE_ANAT_ONLY.match(cmd):
+            op = cmd.split()[0]
+            raise PatchError(
+                f"line {lineno}: {op!r} requires an anatomy spec (`spec.json` with 'anatomy'); "
+                "use `pixelsmith anim build` or `pixelsmith anim lint` instead of standalone `pixelsmith patch`.",
+                code="invalid-patch-syntax",
+            )
 
         raise PatchError(
             f"line {lineno}: unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x. "

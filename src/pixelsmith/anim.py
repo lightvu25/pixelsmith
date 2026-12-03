@@ -7,6 +7,7 @@ identical across frames and only the intended pixels change.
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -15,9 +16,31 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from . import __version__
+from .anatomy import (
+    AnatomyError,
+    AnatomySpec,
+    LockError,
+    PatchError,
+    SpecError,
+    apply_m1_patch,
+    check_no_approval_keys,
+    establish_trusted_workspace_root,
+    inherit_m1_state,
+    init_m1_direct_grid,
+    init_m1_frame0,
+    is_int_strict,
+    is_num_strict,
+    load_anatomy,
+    load_parts_grid,
+    render_failure_crops,
+    resolve_contained_file,
+    validate_rel_posix_syntax,
+    verify_anatomy_lock,
+    verify_entry_contained,
+)
 from .grid import Grid, GridError, load_grid
 from .palette import to_hex
-from .patch import PatchError, apply_patch
+from .patch import apply_patch
 
 DEFAULT_CHECKS = {
     "max_changed_ratio": 0.45,  # changed pixels / opaque area between neighbouring frames
@@ -49,10 +72,6 @@ STYLE_CHECKS: Dict[str, Dict[str, float]] = {
 }
 
 
-class SpecError(ValueError):
-    pass
-
-
 @dataclass
 class FrameSpec:
     id: str
@@ -64,6 +83,7 @@ class FrameSpec:
     note: str = ""
     kind: str = "key"  # key | inbetween
     between: Optional[List[str]] = None  # for in-betweens: the two key ids it sits between
+    parts: Optional[str] = None
 
 
 @dataclass
@@ -80,6 +100,11 @@ class AnimSpec:
     pivot: str = "bottom"  # bottom | center
     checks: Dict[str, float] = field(default_factory=dict)
     style: Optional[str] = None
+    anatomy: Optional[str] = None
+    layers: Optional[str] = None
+    workspace_root: Optional[Path] = None
+    anatomy_spec: Optional[AnatomySpec] = None
+    sprite_root: Optional[Path] = None
 
     @property
     def dir(self) -> Path:
@@ -104,48 +129,96 @@ class ResolvedFrame:
     grid: Grid
     changed_vs_base: int
     empty_patch: bool  # frame has a patch file with no commands (an unfilled stub)
+    m1_state: Optional[object] = None
 
 
-def load_spec(path: str) -> AnimSpec:
+def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy: bool = False) -> AnimSpec:
     p = Path(path)
     if p.is_dir():
         p = p / "spec.json"
-    if not p.exists():
-        raise SpecError(f"spec not found: {p}")
+    w_root_early: Optional[Path] = None
+    res_dir_early: Optional[Path] = None
+    if workspace_root is not None:
+        w_root_early = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        p, res_dir_early = verify_entry_contained(p, w_root_early, err_cls=SpecError)
+    else:
+        if not p.exists():
+            raise SpecError(f"spec not found: {p}")
     try:
         raw = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise SpecError(f"{p}: invalid JSON ({exc})") from exc
+    if not isinstance(raw, dict):
+        raise SpecError(f"{p}: spec root must be an object", code="invalid-field-type")
+
+    had_anatomy_decl = raw.get("anatomy") is not None
+    anat_rel = None if ignore_anatomy else raw.get("anatomy")
+    layers_rel = None if ignore_anatomy else raw.get("layers")
+    if layers_rel is not None and anat_rel is None:
+        raise SpecError("layers-requires-anatomy: 'layers' requires 'anatomy' in spec.json", code="layers-requires-anatomy")
+    if layers_rel is not None:
+        raise SpecError("layers.json multi-layer mode is scheduled for Milestone M2", code="invalid-spec-field")
+
+    anatomy_mode = anat_rel is not None or layers_rel is not None
+    if anatomy_mode:
+        w_root = w_root_early if w_root_early is not None else establish_trusted_workspace_root(p, err_cls=SpecError)
+        if res_dir_early is None:
+            p, res_dir_early = verify_entry_contained(p, w_root, err_cls=SpecError)
+        check_no_approval_keys(raw, err_cls=SpecError)
+
     for key in ("name", "master", "frames"):
         if key not in raw:
             raise SpecError(f"{p}: missing required field {key!r}")
-    if not raw["frames"]:
+    if not isinstance(raw["frames"], list) or not raw["frames"]:
         raise SpecError(f"{p}: 'frames' is empty")
-    default_ms = int(raw.get("duration_ms", 100))
+    raw_def_ms = raw.get("duration_ms", 100)
+    if anatomy_mode and (not is_int_strict(raw_def_ms) or int(raw_def_ms) < 1):
+        raise SpecError(f"{p}: invalid duration_ms {raw_def_ms!r}", code="invalid-field-type")
+    default_ms = int(raw_def_ms)
+
     frames: List[FrameSpec] = []
     seen = set()
     for k, f in enumerate(raw["frames"]):
+        if not isinstance(f, dict):
+            raise SpecError(f"{p}: frame {k} must be an object", code="invalid-field-type")
         fid = str(f.get("id", f"f{k}"))
         if fid in seen:
             raise SpecError(f"{p}: duplicate frame id {fid!r}")
         seen.add(fid)
         if not (f.get("base") or f.get("grid")):
             raise SpecError(f"{p}: frame {fid!r} needs 'base' (master or an earlier frame id) or 'grid'")
+        f_dur = f.get("duration_ms", default_ms)
+        if anatomy_mode and (not is_int_strict(f_dur) or int(f_dur) < 1):
+            raise SpecError(f"{p}: frame {fid!r} invalid duration_ms", code="invalid-field-type")
+        if anatomy_mode and f.get("parts") is not None and not isinstance(f.get("parts"), str):
+            raise SpecError(f"{p}: frame {fid!r} 'parts' must be a string path", code="invalid-field-type")
         frames.append(
             FrameSpec(
                 id=fid,
                 base=f.get("base"),
                 patch=f.get("patch"),
                 grid=f.get("grid"),
-                duration_ms=int(f.get("duration_ms", default_ms)),
+                duration_ms=int(f_dur),
                 events=list(f.get("events", [])),
                 note=str(f.get("note", "")),
                 kind=str(f.get("kind", "key")),
                 between=list(f["between"]) if f.get("between") else None,
+                parts=f.get("parts"),
             )
         )
         if frames[-1].kind not in ("key", "inbetween"):
             raise SpecError(f"{p}: frame {fid!r} kind must be 'key' or 'inbetween'")
+
+    raw_checks = raw.get("checks", {})
+    if anatomy_mode and not isinstance(raw_checks, dict):
+        raise SpecError(f"{p}: 'checks' must be an object", code="invalid-field-type")
+    if anatomy_mode:
+        for ck, cv in raw_checks.items():
+            if not is_num_strict(cv):
+                raise SpecError(f"{p}: check {ck!r} must be numeric", code="invalid-field-type")
+            if ck == "min_socket_retain" and not (0.0 < float(cv) <= 1.0):
+                raise SpecError(f"{p}: min_socket_retain={cv} must be in (0.0, 1.0]", code="invalid-spec-field")
+
     spec = AnimSpec(
         name=str(raw["name"]),
         master=str(raw["master"]),
@@ -157,8 +230,10 @@ def load_spec(path: str) -> AnimSpec:
         root_motion=bool(raw.get("root_motion", False)),
         ppu=int(raw.get("ppu", 16)),
         pivot=str(raw.get("pivot", "bottom")),
-        checks={k: float(v) for k, v in raw.get("checks", {}).items()},
+        checks={k: float(v) for k, v in raw_checks.items()},
         style=raw.get("style"),
+        anatomy=anat_rel,
+        layers=layers_rel,
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
@@ -166,13 +241,40 @@ def load_spec(path: str) -> AnimSpec:
         raise SpecError(f"{p}: direction must be 'forward' or 'pingpong' (got {spec.direction!r})")
     if frames[0].kind != "key":
         raise SpecError(f"{p}: the first frame must be a key frame")
+    known_checks = set(DEFAULT_CHECKS) | ({"min_socket_retain"} if (anatomy_mode or (ignore_anatomy and had_anatomy_decl)) else set())
     for k in spec.checks:
-        if k not in DEFAULT_CHECKS:
+        if k not in known_checks:
             raise SpecError(f"{p}: unknown check {k!r}; valid: {', '.join(DEFAULT_CHECKS)}")
+
+    if anatomy_mode:
+        assert w_root is not None and res_dir_early is not None
+        validate_rel_posix_syntax(raw["master"], max_leading_up=2, err_cls=SpecError)
+        lexical_master = Path(os.path.normpath(str(res_dir_early / raw["master"])))
+        if not lexical_master.resolve(strict=False).is_relative_to(w_root):
+            raise SpecError(f"path-escapes-trusted-root: master {raw['master']!r}", code="path-escapes-trusted-root")
+        master_p = resolve_contained_file(res_dir_early, raw["master"], w_root, w_root, max_leading_up=2, err_cls=SpecError)
+        sprite_root = master_p.parent.resolve(strict=True)
+        for fs in frames:
+            for ref_val in (fs.grid, fs.patch, fs.parts):
+                if ref_val is not None:
+                    resolve_contained_file(res_dir_early, ref_val, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+        anat_p = resolve_contained_file(res_dir_early, anat_rel, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+        anat_spec = load_anatomy(
+            str(anat_p),
+            workspace_root=w_root,
+            valid_frame_ids={fs.id for fs in frames},
+            bound_root=sprite_root,
+        )
+        spec.workspace_root = w_root
+        spec.anatomy_spec = anat_spec
+        spec.sprite_root = sprite_root
     return spec
 
 
 def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
+    if spec.anatomy_spec is not None:
+        return _resolve_frames_m1(spec)
+
     master_path = (spec.dir / spec.master).resolve()
     try:
         master = load_grid(str(master_path))
@@ -209,13 +311,77 @@ def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
                 try:
                     res = apply_patch(base_grid, patch_path.read_text(encoding="utf-8"))
                 except PatchError as exc:
-                    raise SpecError(f"frame {fs.id!r} ({fs.patch}): {exc}") from exc
+                    raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
                 grid, changed = res.grid, res.changed_pixels
                 empty = res.commands == 0
             else:
                 grid, changed = base_grid.copy(), 0
         by_id[fs.id] = grid
         out.append(ResolvedFrame(fs, grid, changed, empty))
+    return out
+
+
+def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
+    anat = spec.anatomy_spec
+    assert anat is not None
+    master = anat.master_grid
+    st0 = init_m1_frame0(anat)
+    m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
+    by_id = {"master": st0}
+    out: List[ResolvedFrame] = []
+
+    for idx_f, fs in enumerate(spec.frames):
+        empty = False
+        if fs.grid:
+            grid = load_grid(str(spec.dir / fs.grid), master.palette)
+            if (grid.width, grid.height) != (master.width, master.height):
+                raise SpecError(
+                    f"frame {fs.id!r}: grid is {grid.width}x{grid.height} but master is {master.width}x{master.height}",
+                    code="grid-dimension-mismatch",
+                )
+            if grid.palette != master.palette:
+                raise SpecError(f"frame {fs.id!r}: palette differs from master's")
+            p_arr = None
+            if fs.parts:
+                p_arr, _ = load_parts_grid(str(spec.dir / fs.parts), part_names=anat.part_names)
+                if p_arr.shape != (master.height, master.width):
+                    raise SpecError("grid-dimension-mismatch", code="grid-dimension-mismatch")
+            base_st = by_id.get(fs.base, st0) if fs.base else st0
+            if idx_f == 0:
+                st = init_m1_frame0(anat) if bool((grid.data == master.data).all()) and fs.parts is None else init_m1_direct_grid(grid, p_arr, anat, fs.id)
+            else:
+                st = init_m1_direct_grid(grid, p_arr, anat, fs.id)
+            changed = int((st.grid.data != base_st.grid.data).sum())
+        else:
+            if fs.base not in by_id:
+                raise SpecError(
+                    f"frame {fs.id!r}: base {fs.base!r} is not 'master' or an earlier frame id (known: {', '.join(by_id)})"
+                )
+            base_st = by_id[fs.base]
+            if fs.patch:
+                patch_path = spec.dir / fs.patch
+                if not patch_path.exists():
+                    raise SpecError(f"frame {fs.id!r}: patch file not found: {fs.patch}")
+                try:
+                    m1_res = apply_m1_patch(
+                        base_st,
+                        patch_path.read_text(encoding="utf-8"),
+                        anat,
+                        by_id,
+                        fs.id,
+                        m0_masks=m0_masks,
+                    )
+                except PatchError as exc:
+                    raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
+                st = m1_res.state
+                st.base_id = fs.base
+                changed = m1_res.changed_pixels
+                empty = m1_res.commands == 0
+            else:
+                st = inherit_m1_state(base_st, fs.base)
+                changed = 0
+        by_id[fs.id] = st
+        out.append(ResolvedFrame(fs, st.grid, changed, empty, m1_state=st))
     return out
 
 
@@ -392,12 +558,16 @@ def build(
     scale: Optional[int] = None,
     columns: Optional[int] = None,
     only_keys: bool = False,
+    workspace_root: Optional[str] = None,
+    require_lock: bool = False,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
     With only_keys=True, builds the rough "sketch" pass (key poses only) into a ``keys/`` subfolder.
     """
-    spec = load_spec(spec_path)
+    if require_lock:
+        verify_anatomy_lock(spec_path, workspace_root=workspace_root)
+    spec = load_spec(spec_path, workspace_root=workspace_root)
     frames = resolve_frames(spec)
     out = Path(out_dir) if out_dir else spec.dir / "out"
     if only_keys:
@@ -419,6 +589,12 @@ def build(
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
     diff_path = out / f"{spec.name}_diff.png"
     write_diff_sheet(frames, diff_path, sc)
+    crops: List[Path] = []
+    if spec.anatomy_spec is not None and not only_keys:
+        from .animlint import lint_animation
+
+        anat_rep = lint_animation(spec, frames)
+        crops = render_failure_crops(frames, anat_rep["findings"], out)
     return {
         "name": spec.name,
         "frames": len(frames),
@@ -431,5 +607,6 @@ def build(
             "contact": str(out / f"{spec.name}_contact.png"),
             "diff": str(diff_path) if len(frames) >= 2 else None,
             "frames_dir": str(out / "frames"),
+            "anatomy_crops": [str(c) for c in crops],
         },
     }

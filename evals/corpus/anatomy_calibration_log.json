@@ -1,0 +1,126 @@
+{
+  "schema": "pixelsmith-anatomy-calibration-log/1",
+  "corpus": "evals/corpus/anatomy_calibration",
+  "params_evaluated": {
+    "min_socket_retain": 0.5,
+    "hole_fwd_cov": 0.5,
+    "hole_recip_cov": 0.5,
+    "hole_thin_shift_overlap": 0.5,
+    "hole_resize_min": 0.25,
+    "hole_resize_max": 2.0,
+    "hole_resize_abs_pad": 2,
+    "hole_max_centroid_shift": 1.75,
+    "hole_merge_absorb": 0.5,
+    "default_area_tolerance": 0.25
+  },
+  "summary": {
+    "total": 10,
+    "exact_matches": 10,
+    "clean_false_positives": 0,
+    "defect_recall": 5
+  },
+  "clips": [
+    {
+      "id": "acal_01_arm_reach_clean",
+      "sprite": "cal_crawler",
+      "category": "clean_deformation",
+      "expect_codes": [],
+      "got_codes": [],
+      "matched": true
+    },
+    {
+      "id": "acal_02_claw_left_behind_defect",
+      "sprite": "cal_crawler",
+      "category": "defect",
+      "expect_codes": [
+        "left-behind",
+        "joint-gap"
+      ],
+      "got_codes": [
+        "joint-gap",
+        "left-behind"
+      ],
+      "matched": true
+    },
+    {
+      "id": "acal_03_socket_edge_trim_clean",
+      "sprite": "cal_sentinel",
+      "category": "clean_deformation",
+      "expect_codes": [],
+      "got_codes": [],
+      "matched": true
+    },
+    {
+      "id": "acal_04_thin_slit_shift_clean",
+      "sprite": "cal_framebox",
+      "category": "clean_deformation",
+      "expect_codes": [],
+      "got_codes": [],
+      "matched": true
+    },
+    {
+      "id": "acal_05_hole_teleport_defect",
+      "sprite": "cal_framebox",
+      "category": "defect",
+      "expect_codes": [
+        "new-part-hole"
+      ],
+      "got_codes": [
+        "new-part-hole"
+      ],
+      "matched": true
+    },
+    {
+      "id": "acal_06_punched_trunk_hole_defect",
+      "sprite": "cal_block",
+      "category": "defect",
+      "expect_codes": [
+        "new-part-hole"
+      ],
+      "got_codes": [
+        "new-part-hole"
+      ],
+      "matched": true
+    },
+    {
+      "id": "acal_07_hole_resize_clean",
+      "sprite": "cal_framebox",
+      "category": "clean_deformation",
+      "expect_codes": [],
+      "got_codes": [],
+      "matched": true
+    },
+    {
+      "id": "acal_08_hole_merge_defect",
+      "sprite": "cal_framebox",
+      "category": "defect",
+      "expect_codes": [
+        "new-part-hole"
+      ],
+      "got_codes": [
+        "new-part-hole"
+      ],
+      "matched": true
+    },
+    {
+      "id": "acal_09_tip_pinned_squash_clean",
+      "sprite": "cal_treant",
+      "category": "clean_deformation",
+      "expect_codes": [],
+      "got_codes": [],
+      "matched": true
+    },
+    {
+      "id": "acal_10_claw_area_collapse_defect",
+      "sprite": "cal_crawler",
+      "category": "defect",
+      "expect_codes": [
+        "part-area-drift"
+      ],
+      "got_codes": [
+        "part-area-drift"
+      ],
+      "matched": true
+    }
+  ]
+}
