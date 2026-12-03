@@ -123,11 +123,16 @@ Comparing choppy constant-speed motion vs. eased timing & overlap checked by `pi
 
 To lint loose PNG frames or a GIF from any external tool: `pixelsmith anim lint-frames FOLDER --style smooth`.
 
-### 4. Export to Aseprite & Unity
+### 4. Export to Aseprite & Unity (plus Layered M1/M2/M3-A Workflow)
 
 `anim build` writes `out/NAME.gif`, `out/NAME.png`, `out/NAME.json`, and `out/frames/*.png`:
-- **Aseprite:** Open `NAME.gif` directly (imports all frames and frame durations) or open `frames/00_f0.png`.
+- **Aseprite:** Open `NAME.gif` directly (imports all frames and frame durations) or open `frames/NAME_00.png`.
 - **Unity:** Copy `NAME.png` + `NAME.json` into `Assets/`. Use Point filter, no compression, Multiple mode sliced by `cellWidth` × `cellHeight`, or use the optional experimental postprocessor in [`unity/`](unity/README.md) (details in [`references/unity-export.md`](skills/pixelsmith/references/unity-export.md)).
+
+For multi-part rigs and overlapping limbs, see [`skills/pixelsmith/references/anatomy-and-layers.md`](skills/pixelsmith/references/anatomy-and-layers.md):
+- **Semantic Anatomy (`M1`)**: `anatomy.json` + `.parts` distinguish **parts** (hierarchy, joints, attachment units, mirrors, contacts) from **render segments** (`layers.json` + `.segments` in `M2`), which route parts onto z-ordered layers with verified underpainting masks (`.mask`, inspected via 5-panel `pixelsmith layers preview`) so concealed bark/torso detail reveals cleanly when foreground limbs move.
+- **Layered PNG Export & Manifest (`M3-A`)**: Running `pixelsmith anim build examples/tree_enemy/anims/claw_reach_layered/spec.json -o out_m3 --strict --require-lock` writes `manifest.json` (`pixelsmith-layer-manifest/1`), `frames/NAME_kk.png`, and `layers/<layer_id>/frame_NNN.png` alongside the standard sheet/GIF/contact/diff outputs, verifying **exact `0px` RGBA composite equivalence** across every frame and supporting `--hide-layer <id>` isolated replay checks.
+- **Trust Boundaries**: Source inputs (`anatomy.json`, `layers.json`, `anatomy.lock.json`) and standalone `pixelsmith layers check-manifest` fail closed outside a repository unless `--workspace-root` is given (`trusted_workspace_root`), while `anim build -o <out>` uses a separate `isolated_export_root` verifier (POSIX pinned `dir_fd`/`os.rename`; Windows static symlink/junction checks via `os.replace`, non-race-free against concurrent local writers in shared temp folders).
 
 ## Command Summary
 
@@ -139,13 +144,15 @@ To lint loose PNG frames or a GIF from any external tool: `pixelsmith anim lint-
 | `clean` | Snap noisy/AI art to palette, remove border background, downscale to grid |
 | `to-grid`, `from-grid`, `patch` | Convert PNG ↔ `.pgrid` and apply single patch files |
 | `show`, `lint`, `diff` | Print coordinate windows, run static checks, compare two sprites |
-| `anim new / build / retime / lint / lint-frames / templates` | Scaffold, build, retime, and lint animations |
+| `anim new / build / retime / lint / lint-frames / templates` | Scaffold, build, retime, and lint animations (supports `--require-lock`, `--hide-layer`, `--workspace-root`) |
+| `anatomy check / preview / lock` | Validate `anatomy.json`, render overlay preview, write Policy B lock |
+| `layers propose / check / preview / check-manifest` | Propose/check `layers.json`, render 5-panel preview, verify standalone `manifest.json` |
 
 ## Notes & Limitations
 
-- **Lint checks consistency, not art taste.** Always inspect the rendered contact sheets and `.gif` previews visually (and blind-test smoothness via [`evals/blind_pack.py`](evals/README.md)); heuristic checks do not judge silhouette appeal or rotational arcs on their own.
+- **Lint checks consistency, not art taste.** Always inspect the rendered contact sheets, 5-panel `layers preview`, and `.gif` previews visually (and blind-test smoothness via [`evals/blind_pack.py`](evals/README.md)); heuristic checks do not judge silhouette appeal or rotational arcs on their own.
 - **Reference cleaning works best on flat backgrounds.** Pass `--size WxH` when an AI image has no true pixel grid, and prefer small hand-picked palettes over large auto-extracted ones.
-- **File-based handoff.** Exports standard `.gif`, `.png`, and `.json` (tested on Linux and Windows with Python 3.12+); native `.aseprite` writing and CI-compiled Unity tests are on the roadmap.
+- **File-based handoff & platform notes.** Exports standard `.gif`, `.png`, layered PNGs, and `.json` (tested on Windows with Python 3.14; POSIX `dir_fd` paths exercised both on POSIX hosts when available and via deterministic simulation on Windows; native `.aseprite` writing is deferred and CI-compiled Unity tests are not included).
 - **Contributing & repo development:** Planned multi-step code changes use the workflow in [`prompts/`](prompts/README.md). Issues and PRs welcome—see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

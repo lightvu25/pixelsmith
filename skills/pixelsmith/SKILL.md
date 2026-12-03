@@ -52,19 +52,20 @@ Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` ho
 
 What makes it smooth (the linter checks these): enough frames for the style, motion that slows into its extremes, timing that varies, parts that lead or lag by a frame, feet that stay planted, a loop that closes without a snap.
 
-## 3. Deliver
+## 3. Deliver & Layered Export
 
-`anim build` writes to `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with timings, tags, events), `frames/`. Tell the user which files to use:
-- **Aseprite:** open the `.gif` (frames and timings import), or import the sheet. If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it. The brief's `output` (`new_file`, `new_frame`, `new_layer`) says where the user wants the result handed off.
-- **Unity:** copy `NAME.png` and `NAME.json` into the project; see `references/unity-export.md`.
+- **Flat build:** `anim build` writes `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with timings, tags, events), `frames/`.
+- **Anatomy & layered rigs:** For multi-part sprites with `anatomy.json` / `layers.json`, verify `pixelsmith anatomy check` and `pixelsmith layers check`, visually review `pixelsmith layers preview`, lock static assets with `pixelsmith anatomy lock`, then build with `pixelsmith anim build SPEC -o OUT --strict --require-lock` (use `--hide-layer ID` to inspect occluded layers and `pixelsmith layers check-manifest MANIFEST --workspace-root DIR` to verify standalone exports). Multi-layer builds add `manifest.json` (`pixelsmith-layer-manifest/1`) and `layers/<layer_id>/frame_NNN.png` verified for exact `0px` RGBA equivalence against `frames/`.
+- **Handoff:** Open `NAME.gif` in Aseprite (or `NAME.png` + `NAME.json` / `layers/` in Unity; see `references/unity-export.md`). If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
 
 ## Be honest about limits
 
-Lint proves *consistency and basic smoothness heuristics*, not that shapes or motion look right—only visual inspection catches broken anatomy or inconsistent rotated poses. Always view the rendered PNGs (`from-grid`, `*_contact.png`, `*_diff.png`, `frames/*.png`) and rework flawed poses before showing the user. Since static sheets still cannot fully replace live playback, say what you checked, show the preview, and let the user judge the `.gif`. If the reference is poor, say so rather than polishing a bad base.
+Lint proves *consistency and structural invariants*, not that shapes or motion look right—always view rendered PNGs (`from-grid`, `*_contact.png`, `*_diff.png`, `frames/*.png`, and 5-panel `layers preview`) and rework flawed poses before showing the user. Let the user judge live `.gif` playback. External standalone strict artifacts require `--workspace-root DIR`. If the reference is poor, say so rather than polishing a bad base.
 
 ## References (read only when needed)
 - `references/brief.md`: the settings file and the ask protocol
 - `references/patch-format.md`: every patch command with examples
 - `references/animation-principles.md`: styles, smoothness techniques, timings, lint codes
+- `references/anatomy-and-layers.md`: M1/M2/M3 anatomy, segments, underpainting, manifest, security
 - `references/reference-prompts.md`: getting a usable reference image
 - `references/unity-export.md`: importing into Unity, pivots, events

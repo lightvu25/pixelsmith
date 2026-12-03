@@ -6,6 +6,7 @@ identical across frames and only the intended pixels change.
 """
 from __future__ import annotations
 
+import io
 import json
 import os
 from dataclasses import dataclass, field
@@ -45,6 +46,12 @@ from .layers import (
     init_m2_frame0,
     load_layers,
     verify_isolated_layer_replay,
+)
+from .export_layers import (
+    open_isolated_export_session,
+    png_bytes,
+    write_failure_crops_in_session,
+    write_layered_bundle_in_session,
 )
 from .palette import to_hex
 from .patch import apply_patch
@@ -467,7 +474,16 @@ def keys_only(frames: List[ResolvedFrame]) -> List[ResolvedFrame]:
     for f in frames:
         if f.spec.kind == "key":
             spec = FrameSpec(**{**f.spec.__dict__})
-            out.append(ResolvedFrame(spec, f.grid, f.changed_vs_base, f.empty_patch))
+            out.append(
+                ResolvedFrame(
+                    spec,
+                    f.grid,
+                    f.changed_vs_base,
+                    f.empty_patch,
+                    m1_state=f.m1_state,
+                    m2_state=f.m2_state,
+                )
+            )
         elif out:
             out[-1].spec.duration_ms += f.spec.duration_ms
     return out
@@ -496,7 +512,7 @@ def _auto_scale(w: int, h: int, target: int = 256) -> int:
 
 
 def write_gif(
-    frames: List[ResolvedFrame], path: Path, scale: int, loop: bool, direction: str = "forward"
+    frames: List[ResolvedFrame], path, scale: int, loop: bool, direction: str = "forward"
 ) -> int:
     play = (
         list(frames) + list(reversed(frames[1:-1]))
@@ -521,7 +537,7 @@ def _font() -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
-def write_contact_sheet(frames: List[ResolvedFrame], path: Path, scale: int) -> None:
+def write_contact_sheet(frames: List[ResolvedFrame], path, scale: int) -> None:
     g0 = frames[0].grid
     cell_w, cell_h = g0.width * scale, g0.height * scale
     pad, label = 6, 12
@@ -535,10 +551,10 @@ def write_contact_sheet(frames: List[ResolvedFrame], path: Path, scale: int) -> 
         cx, cy = pad + (i % cols) * (cell_w + pad), pad + (i // cols) * (cell_h + label + pad)
         draw.text((cx, cy), f"{i} {f.spec.id} {f.spec.duration_ms}ms", fill=(40, 40, 60, 255), font=_font())
         sheet.alpha_composite(f.grid.to_image(scale), (cx, cy + label))
-    sheet.convert("RGB").save(path)
+    sheet.convert("RGB").save(path, format="PNG")
 
 
-def write_diff_sheet(frames: List[ResolvedFrame], path: Path, scale: int) -> None:
+def write_diff_sheet(frames: List[ResolvedFrame], path, scale: int) -> None:
     """Show each frame with what changed since the previous one (magenta=new/changed, cyan=removed)."""
     if len(frames) < 2:
         return
@@ -570,17 +586,17 @@ def write_diff_sheet(frames: List[ResolvedFrame], path: Path, scale: int) -> Non
         faded[removed] = (0, 200, 255, 255)
         im = Image.fromarray(faded.astype(np.uint8), "RGBA").resize((cell_w, cell_h), Image.Resampling.NEAREST)
         sheet.alpha_composite(im, (cx, cy + label))
-    sheet.convert("RGB").save(path)
+    sheet.convert("RGB").save(path, format="PNG")
 
 
-def write_sheet(frames: List[ResolvedFrame], path: Path, columns: Optional[int]) -> Tuple[int, int, int]:
+def write_sheet(frames: List[ResolvedFrame], path, columns: Optional[int]) -> Tuple[int, int, int]:
     g0 = frames[0].grid
     cols = columns or len(frames)
     rows = (len(frames) + cols - 1) // cols
     sheet = Image.new("RGBA", (cols * g0.width, rows * g0.height), (0, 0, 0, 0))
     for i, f in enumerate(frames):
         sheet.alpha_composite(f.grid.to_image(1), ((i % cols) * g0.width, (i // cols) * g0.height))
-    sheet.save(path)
+    sheet.save(path, format="PNG")
     return sheet.width, sheet.height, cols
 
 
@@ -652,59 +668,142 @@ def build(
     if only_keys:
         frames = keys_only(frames)
         out = out / "keys"
-    (out / "frames").mkdir(parents=True, exist_ok=True)
     g0 = frames[0].grid
     sc = scale or _auto_scale(g0.width, g0.height)
+    sheet_png = out / f"{spec.name}.png"
+    diff_path = out / f"{spec.name}_diff.png"
 
+    if spec.layers_spec is not None:
+        if hide_layers and only_keys:
+            raise SpecError("--hide-layer cannot be combined with --keys-only", code="invalid-spec-field")
+
+        sheet_buf = io.BytesIO()
+        size = write_sheet(frames, sheet_buf, columns)
+        sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+        gif_buf = io.BytesIO()
+        gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
+        contact_buf = io.BytesIO()
+        write_contact_sheet(frames, contact_buf, sc)
+        diff_bytes: Optional[bytes] = None
+        if len(frames) >= 2:
+            diff_buf = io.BytesIO()
+            write_diff_sheet(frames, diff_buf, sc)
+            diff_bytes = diff_buf.getvalue()
+
+        with open_isolated_export_session(out) as session:
+            write_layered_bundle_in_session(
+                session,
+                spec,
+                frames,
+                sheet_png_bytes=sheet_buf.getvalue(),
+                sheet_meta_bytes=sheet_meta_bytes,
+                gif_bytes=gif_buf.getvalue(),
+                contact_bytes=contact_buf.getvalue(),
+                diff_bytes=diff_bytes,
+            )
+
+            if hide_layers:
+                iso_states, replay_findings = verify_isolated_layer_replay(spec, frames, hide_layers)
+                hidden_slug = "_".join(hide_layers)
+                hidden_dir_name = f"hidden_{hidden_slug}"
+                hidden_out_dir = out / hidden_dir_name
+                h_frames: List[ResolvedFrame] = []
+                for idx_h, (f_orig, st_iso) in enumerate(zip(frames, iso_states)):
+                    rf_h = ResolvedFrame(
+                        f_orig.spec,
+                        st_iso.grid,
+                        0 if idx_h == 0 else int((st_iso.grid.data != iso_states[idx_h - 1].grid.data).sum()),
+                        f_orig.empty_patch,
+                        m2_state=st_iso,
+                    )
+                    session.write_atomic_bytes(
+                        (hidden_dir_name, "frames"),
+                        f"{spec.name}_{idx_h:02d}.png",
+                        png_bytes(rf_h.grid.to_image(1)),
+                    )
+                    session.write_atomic_bytes(
+                        (hidden_dir_name, "frames"),
+                        f"{spec.name}_{idx_h:02d}.pgrid",
+                        rf_h.grid.to_text().encode("utf-8"),
+                    )
+                    h_frames.append(rf_h)
+                hs_buf = io.BytesIO()
+                h_size = write_sheet(h_frames, hs_buf, columns)
+                session.write_atomic_bytes((hidden_dir_name,), f"{spec.name}.png", hs_buf.getvalue())
+                session.write_atomic_bytes(
+                    (hidden_dir_name,),
+                    f"{spec.name}.json",
+                    json.dumps(sheet_json(spec, h_frames, sheet_png.name, h_size), indent=2).encode("utf-8"),
+                )
+                hg_buf = io.BytesIO()
+                write_gif(h_frames, hg_buf, sc, spec.loop, direction=spec.direction)
+                session.write_atomic_bytes((hidden_dir_name,), f"{spec.name}.gif", hg_buf.getvalue())
+                hc_buf = io.BytesIO()
+                write_contact_sheet(h_frames, hc_buf, sc)
+                session.write_atomic_bytes((hidden_dir_name,), f"{spec.name}_contact.png", hc_buf.getvalue())
+                if len(h_frames) >= 2:
+                    hd_buf = io.BytesIO()
+                    write_diff_sheet(h_frames, hd_buf, sc)
+                    session.write_atomic_bytes((hidden_dir_name,), f"{spec.name}_diff.png", hd_buf.getvalue())
+
+            crops: List[Path] = []
+            if not only_keys:
+                from .animlint import lint_animation
+
+                anat_rep = lint_animation(spec, frames)
+                crops = write_failure_crops_in_session(
+                    session, frames, list(anat_rep["findings"]) + replay_findings, out
+                )
+
+            session.verify_isolated_export()
+
+        return {
+            "name": spec.name,
+            "frames": len(frames),
+            "gif_frames": gif_frames,
+            "out_dir": str(out),
+            "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
+            "replay_findings": replay_findings,
+            "files": {
+                "sheet": str(sheet_png),
+                "json": str(out / f"{spec.name}.json"),
+                "gif": str(out / f"{spec.name}.gif"),
+                "contact": str(out / f"{spec.name}_contact.png"),
+                "diff": str(diff_path) if len(frames) >= 2 else None,
+                "frames_dir": str(out / "frames"),
+                "manifest": str(out / "manifest.json"),
+                "layers_dir": str(out / "layers"),
+                "anatomy_crops": [str(c) for c in crops],
+            },
+        }
+
+    if hide_layers:
+        raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
+
+    (out / "frames").mkdir(parents=True, exist_ok=True)
     for i, f in enumerate(frames):
         f.grid.to_image(1).save(out / "frames" / f"{spec.name}_{i:02d}.png")
         (out / "frames" / f"{spec.name}_{i:02d}.pgrid").write_text(f.grid.to_text(), encoding="utf-8")
-    sheet_png = out / f"{spec.name}.png"
     size = write_sheet(frames, sheet_png, columns)
     (out / f"{spec.name}.json").write_text(
         json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2), encoding="utf-8"
     )
     gif_frames = write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
-    diff_path = out / f"{spec.name}_diff.png"
     write_diff_sheet(frames, diff_path, sc)
 
-    if hide_layers:
-        if spec.layers_spec is None:
-            raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
-        if only_keys:
-            raise SpecError("--hide-layer cannot be combined with --keys-only", code="invalid-spec-field")
-        iso_states, replay_findings = verify_isolated_layer_replay(spec, frames, hide_layers)
-        hidden_slug = "_".join(hide_layers)
-        hidden_out_dir = out / f"hidden_{hidden_slug}"
-        (hidden_out_dir / "frames").mkdir(parents=True, exist_ok=True)
-        h_frames: List[ResolvedFrame] = []
-        for idx_h, (f_orig, st_iso) in enumerate(zip(frames, iso_states)):
-            rf_h = ResolvedFrame(f_orig.spec, st_iso.grid, 0 if idx_h == 0 else int((st_iso.grid.data != iso_states[idx_h - 1].grid.data).sum()), f_orig.empty_patch, m2_state=st_iso)
-            rf_h.grid.to_image(1).save(hidden_out_dir / "frames" / f"{spec.name}_{idx_h:02d}.png")
-            (hidden_out_dir / "frames" / f"{spec.name}_{idx_h:02d}.pgrid").write_text(rf_h.grid.to_text(), encoding="utf-8")
-            h_frames.append(rf_h)
-        h_sheet = hidden_out_dir / f"{spec.name}.png"
-        h_size = write_sheet(h_frames, h_sheet, columns)
-        (hidden_out_dir / f"{spec.name}.json").write_text(
-            json.dumps(sheet_json(spec, h_frames, h_sheet.name, h_size), indent=2), encoding="utf-8"
-        )
-        write_gif(h_frames, hidden_out_dir / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
-        write_contact_sheet(h_frames, hidden_out_dir / f"{spec.name}_contact.png", sc)
-        write_diff_sheet(h_frames, hidden_out_dir / f"{spec.name}_diff.png", sc)
-
-    crops: List[Path] = []
+    crops = []
     if spec.anatomy_spec is not None and not only_keys:
         from .animlint import lint_animation
 
         anat_rep = lint_animation(spec, frames)
-        crops = render_failure_crops(frames, list(anat_rep["findings"]) + replay_findings, out)
+        crops = render_failure_crops(frames, list(anat_rep["findings"]), out)
     return {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
         "out_dir": str(out),
-        "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
+        "hidden_out_dir": None,
         "replay_findings": replay_findings,
         "files": {
             "sheet": str(sheet_png),
@@ -713,6 +812,8 @@ def build(
             "contact": str(out / f"{spec.name}_contact.png"),
             "diff": str(diff_path) if len(frames) >= 2 else None,
             "frames_dir": str(out / "frames"),
+            "manifest": None,
+            "layers_dir": None,
             "anatomy_crops": [str(c) for c in crops],
         },
     }

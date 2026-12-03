@@ -1058,6 +1058,33 @@ def test_m1a_preflight_negative_and_containment_guards(tmp_path):
         _preflight_validate_corpus(fc, expected_count=1, is_held_out=True, require_freeze_manifest=True)
 
 
+def _assert_master_x4_untracked() -> None:
+    """Verify master_x4.png is untracked in git or absent in a clean git-archive extract."""
+    if (ROOT / ".git").exists():
+        tracked_check = subprocess.run(
+            ["git", "ls-files", "examples/tree_enemy/master_x4.png"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert tracked_check.stdout.strip() == ""
+    else:
+        assert not (ROOT / "examples" / "tree_enemy" / "master_x4.png").exists()
+
+
+def _raw_eol_sha256_variants(path: Path) -> Set[str]:
+    """Return raw, LF, and CRLF SHA-256 variants so autocrlf git-archive exports still verify exact content."""
+    raw = path.read_bytes()
+    lf = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    crlf = lf.replace(b"\n", b"\r\n")
+    return {
+        hashlib.sha256(raw).hexdigest(),
+        hashlib.sha256(lf).hexdigest(),
+        hashlib.sha256(crlf).hexdigest(),
+    }
+
+
 def test_m1a_anatomy_corpora_freeze_manifest_and_baseline():
     _assert_preflight_independent()
 
@@ -1069,11 +1096,7 @@ def test_m1a_anatomy_corpora_freeze_manifest_and_baseline():
     assert len(fr_tree) == 8
     assert (fr_tree[0].grid.width, fr_tree[0].grid.height) == (128, 128)
     assert lint_animation(sp_tree, fr_tree)["findings"] == []
-    tracked_check = subprocess.run(
-        ["git", "ls-files", "examples/tree_enemy/master_x4.png"],
-        cwd=str(ROOT), capture_output=True, text=True, check=True,
-    )
-    assert tracked_check.stdout.strip() == ""
+    _assert_master_x4_untracked()
 
     # 2. Synthetic calibration corpus (anatomy_calibration/)
     cal_entries, _ = _preflight_validate_corpus(
@@ -1233,14 +1256,12 @@ def test_m1c_held_out_one_shot_and_tree_enemy_rig(tmp_path):
         "cases_audited": [f"aho_0{i}" for i in range(1, 9)],
     }
 
-    fm_raw_sha = hashlib.sha256(fm_path.read_bytes()).hexdigest()
-    params_raw_sha = hashlib.sha256(params_path.read_bytes()).hexdigest()
-    pred_raw_sha = hashlib.sha256(pred_path.read_bytes()).hexdigest()
-    assert preds["freeze_manifest_sha256"] == fm_raw_sha
-    assert preds["frozen_params_sha256"] == params_raw_sha
-    assert report["hashes"]["freeze_manifest_sha256"] == fm_raw_sha
-    assert report["hashes"]["frozen_params_sha256"] == params_raw_sha
-    assert report["hashes"]["predictions_file_sha256"] == pred_raw_sha
+    assert preds["freeze_manifest_sha256"] in _raw_eol_sha256_variants(fm_path)
+    assert preds["frozen_params_sha256"] in _raw_eol_sha256_variants(params_path)
+    assert report["hashes"]["freeze_manifest_sha256"] == preds["freeze_manifest_sha256"]
+    assert report["hashes"]["frozen_params_sha256"] == preds["frozen_params_sha256"]
+    assert report["hashes"]["frozen_params_canonical_sha256"] == _canonical_sha256(params_path)
+    assert report["hashes"]["predictions_file_sha256"] in _raw_eol_sha256_variants(pred_path)
     assert report["hashes"]["predictions_canonical_sha256"] == _canonical_sha256(pred_path)
     assert "provenance_limitation" in report and "baseline_anatomy_v0_2_0.json" in report["provenance_limitation"]
 
@@ -1300,14 +1321,7 @@ def test_m1c_held_out_one_shot_and_tree_enemy_rig(tmp_path):
     sp_claw = load_spec(str(claw_spec_path), workspace_root=str(ROOT))
     claw_rep = lint_animation(sp_claw, resolve_frames(sp_claw))
     assert [f for f in claw_rep["findings"] if f["level"] == "warn"] == []
-    tracked_x4 = subprocess.run(
-        ["git", "ls-files", "examples/tree_enemy/master_x4.png"],
-        cwd=str(ROOT),
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert tracked_x4.stdout.strip() == ""
+    _assert_master_x4_untracked()
 
 
 

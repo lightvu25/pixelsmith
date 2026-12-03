@@ -25,6 +25,7 @@ from .anatomy import (
 from .anim import SpecError, build, keys_only, load_spec, resolve_frames
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
+from .export_layers import verify_standalone_manifest
 from .grid import Grid, GridError, load_grid
 from .layers import (
     LayerError,
@@ -347,8 +348,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "sheet", "json"):
-        if summary["files"][k]:
+    for k in ("gif", "contact", "diff", "sheet", "json", "manifest", "layers_dir"):
+        if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
                 if k == "gif" and summary.get("gif_frames") and summary["gif_frames"] != summary["frames"]
@@ -459,6 +460,20 @@ def cmd_layers_preview(a: argparse.Namespace) -> int:
         f"layers preview {meta['size'][0]}x{meta['size'][1]} x{meta['scale']} "
         f"(comp diff={meta['composite_diff_px']}px) -> {meta['panels']['overview_5panel']}"
     )
+    return 0
+
+
+def cmd_layers_check_manifest(a: argparse.Namespace) -> int:
+    rep = verify_standalone_manifest(a.manifest, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        w, h = rep["size"]
+        _print(
+            f"manifest {w}x{h}: {rep['layers']} layers, {rep['frames']} frames "
+            f"(rgba diff={rep['rgba_diff_px']}px)"
+        )
+        _print("OK: manifest and layered RGBA composite checks passed")
     return 0
 
 
@@ -783,6 +798,11 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--scale", type=int, default=4)
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_layers_preview)
+    x = ls.add_parser("check-manifest", help="validate standalone manifest.json and layered RGBA composite equivalence")
+    x.add_argument("manifest")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_layers_check_manifest)
     return p
 
 

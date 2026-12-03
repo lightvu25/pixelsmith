@@ -126,3 +126,53 @@
   - `evals/corpus/m1c_held_out_predictions.json`: `17EE3C455F8CAA69C44634E1C32A7B553E1342060B3CBC2CA1D79FE2E4FA77B2`
   - `evals/corpus/m1c_held_out_eval_report.json`: `CE81DD4A2BCE9A5301D8DB91648911D36227694AA4081A08B5D5BFBA14831AAB`
 - **Scope note**: `MIN-03` (`M3` `dir_fd`/`renameat` export) remains deferred to `M3`. `examples/tree_enemy/master_x4.png`, `examples/player/`, `**/out/`, and `docs/plans/PLAN-*` remain untracked/untouched. **STOPPED for owner 5-panel + `claw_reach_layered.gif` review before `M3`.**
+
+---
+
+## Commit `M3`: Layered PNG Export, Manifest, Isolated Export-Root Verification & Clean-Archive Gate
+- **History**: Direct on `main` over `M1a` (`d544301`), `M1b` (`98255fd`), `M1c` (`8a07a58`), and `M2` (`4fdc282`). *(The M3 commit SHA cannot be self-embedded inside `HEAD^{tree}` without changing the tree hash; the exact M3 commit hash and tree hash are reported verbatim in the M3 completion report and verified via `git log -1` / `git rev-parse HEAD^{tree}`.)*
+- **Pre-fix failing-first TDD run**:
+  - Created `tests/test_export_m3.py` importing `export_layers`; `$env:PYTHONPATH="src"; python -m pytest tests/test_export_m3.py -q` exited `1` (`ImportError: cannot import name 'export_layers' from 'pixelsmith'`).
+- **Files added/modified**:
+  - `[NEW] src/pixelsmith/export_layers.py`: Closed `pixelsmith-layer-manifest/1` builder/serializer/validator, `verify_frame_rgba_equivalence` (`0px`/0-channel exact RGBA diff across all frames), `_PosixPinnedExportSession` (`MIN-03` pinned `dir_fd` + `os.rename`), `_WindowsValidatedExportSession`, `open_isolated_export_session`, `write_layered_bundle_in_session`, `write_failure_crops_in_session`, `export_layered_outputs`, and fail-closed `verify_standalone_manifest`.
+  - `[MODIFY] src/pixelsmith/anim.py`: Preserved Legacy and M1 flat builds unchanged; routed multi-layer `anim build` (including `--keys-only`, `--hide-layer`, and anatomy failure crops) through `open_isolated_export_session`, emitting `manifest.json` and `layers/<layer_id>/frame_NNN.png` alongside canonical flattened `frames/NAME_kk.png` + sheet/GIF/contact/diff, and enforcing `session.verify_isolated_export()`. Preserved `m1_state`/`m2_state` in `keys_only`.
+  - `[MODIFY] src/pixelsmith/cli.py`: Printed `manifest` and `layers_dir` in `cmd_anim_build`; added `pixelsmith layers check-manifest <manifest> [--json] [--workspace-root <dir>]`.
+  - `[NEW] tests/test_export_m3.py`: Manifest schema/types/`..` path tests, multi-frame RGB/alpha/transparent-RGB negative composite equivalence tests, `R55-15` / `R55-19a..m` security tests (including Windows NTFS junction & deterministic `FakePosixOS` `MIN-03` capability/renameat/`macos`/`R55-19h..j`/FD-cleanup suite), Tree Enemy M3 + `--hide-layer` integration, and Legacy/M1 compatibility tests.
+  - `[MODIFY] tests/test_evals.py`: Added `_assert_master_x4_untracked()` (checking `git ls-files` inside `.git` checkouts and `not exists()` in `.git`-free extracted archives) and `_raw_eol_sha256_variants()` (matching LF/CRLF SHA-256 variants under Windows `core.autocrlf=true` `git archive` export + canonical SHA-256 checks) so M1a/M1c corpus tests run identically inside extracted `git archive` fresh virtualenvs without altering any `evals/corpus/` file or weakening tamper detection.
+  - `[MODIFY] README.md`, `CHANGELOG.md`, `skills/pixelsmith/SKILL.md` (`71` lines <= `110`), `[NEW] skills/pixelsmith/references/anatomy-and-layers.md`, `[MODIFY] docs/plans/PROGRESS-anatomy-attachments.md` (this progress log, required by Section 14).
+- **Manifest schema & output structure**:
+  - Output root: `manifest.json`, `frames/NAME_kk.png`, `frames/NAME_kk.pgrid`, `layers/<layer_id>/frame_NNN.png`, `NAME.png`, `NAME.json`, `NAME.gif`, `NAME_contact.png`, `NAME_diff.png` (plus `hidden_<slug>/...` when `--hide-layer` is used).
+  - Closed `pixelsmith-layer-manifest/1` schema: required `schema`, `app`, `version`, `name`, `size`, `ppu`, `loop`, `pivot`, `direction`, `palette`, `layers` (strictly ascending unique `z`, `opacity: 255`), `frames` (`0..N-1`), plus optional `pivot_norm_unity` (`[0.5, 0.0]` / `[0.5, 0.5]`); rejects unknown keys, `"approved*"` keys, `bool`-as-`int`, and `..`/absolute paths.
+- **Security strategy & platform limitations**:
+  - Separated input/standalone trust (`trusted_workspace_root`, fail-closed `untrusted-workspace-root` without `--workspace-root` or `.git`/`pyproject.toml`) from `anim build -o <out>` (`isolated_export_root`).
+  - POSIX (`os.name == "posix"`, `MIN-03`): checks `{os.open, os.mkdir, os.stat, os.unlink, os.rename} <= os.supports_dir_fd` plus `O_DIRECTORY`, `O_NOFOLLOW`, `O_CLOEXEC` (never checks or uses `os.replace`), normalizes narrow macOS `/tmp` & `/var` aliases, walks/creates dirs via `dir_fd`, writes exclusive temps via `openat` + `O_NOFOLLOW`, commits via `os.rename(..., src_dir_fd=dfd, dst_dir_fd=dfd)`, verifies Step 8 terminal inode identity, and closes all FDs in `finally` blocks.
+  - **Honest platform & host limitations**: On Windows (`os.name == "nt"`, Python `3.14.2`), stdlib exposes `os.supports_dir_fd == set()` and lacks `O_DIRECTORY`/`O_NOFOLLOW`; Windows export deterministically rejects drive roots, static user symlinks, and NTFS junctions (`isjunction`) and swaps via `os.replace`, leaving a concurrent local TOCTOU race inside shared temp directories as a documented stdlib limitation. On this unprivileged Windows host, real OS `os.symlink` tests and the real POSIX kernel test skip cleanly (`7 passed, 2 skipped` in `tests/test_export_m3.py`), while `MIN-03`, macOS alias normalization, and `R55-19h,i,j` race paths are verified deterministically via `FakePosixOS`.
+- **Composite RGBA equivalence & Tree Enemy results**:
+  - Frame-by-frame exact 4-channel RGBA composite equivalence (`0px` diff, `0` tolerance) enforced internally on every multi-layer build and standalone `layers check-manifest`: Tree Enemy `claw_reach_layered` (`6` frames, `5` visible layers, `128x128`) passed with `rgba diff=0px` (both full and `--hide-layer front_arms`), with underpaint masks preserved in `layers/body/frame_000..005.png`.
+- **Verification commands & exit codes**:
+  - `$env:PYTHONPATH="src"; python -m pytest tests/test_export_m3.py -v`: `7 passed, 2 skipped in 12.40s` (`M3_EXIT=0`)
+  - `$env:PYTHONPATH="src"; python -m pytest -q`: `249 passed, 2 skipped in 43.34s` (`FULL_EXIT=0` / `REPO_PYTEST_EXIT=0`; 2 skipped on unprivileged Windows: `test_m3_real_os_symlink_blocking` and `test_m3_real_posix_kernel_dir_fd_and_symlink_blocking`)
+  - `$env:PYTHONPATH="src"; python -m pytest tests/test_prompts.py -v`: `21 passed in 0.28s` (`PROMPTS_EXIT=0`)
+  - `(Get-Content skills\pixelsmith\SKILL.md).Count`: `71` lines (`<= 110`)
+  - `pixelsmith anim lint examples/slime/anims/idle/spec.json --strict`: `OK`, exit `0`
+  - `pixelsmith anatomy check examples/tree_enemy/anatomy.json --strict`: `18 parts, 17 joints`, `OK`, exit `0`
+  - `pixelsmith layers check examples/tree_enemy/layers.json --strict`: `5 layers, 28 segments, 2 contracts`, `OK`, exit `0`
+  - `pixelsmith anim build examples/tree_enemy/anims/claw_reach/spec.json -o $env:TEMP\ps_m1 --strict --require-lock`: `OK`, exit `0`
+  - `pixelsmith anim build examples/tree_enemy/anims/claw_reach_layered/spec.json -o $env:TEMP\ps_m3 --strict --require-lock`: `rgba diff=0px`, `OK`, exit `0`
+  - `pixelsmith layers check-manifest $env:TEMP\ps_m3\manifest.json --workspace-root $env:TEMP\ps_m3`: `manifest 128x128: 5 layers, 6 frames (rgba diff=0px)`, exit `0`
+  - `pixelsmith layers check-manifest $env:TEMP\ps_m3\manifest.json` (no `--workspace-root`): `error: untrusted-workspace-root`, exit `2`
+  - `pixelsmith anim build examples/tree_enemy/anims/claw_reach_layered/spec.json -o $env:TEMP\ps_m3_hidden --hide-layer front_arms --strict --require-lock`: `OK`, exit `0`
+  - `pixelsmith layers check-manifest $env:TEMP\ps_m3_hidden\manifest.json --workspace-root $env:TEMP\ps_m3_hidden`: `rgba diff=0px`, exit `0`
+- **Preserved SHA-256 hashes (verified unchanged)**:
+  - `evals/corpus/anatomy_params_frozen.json`: `63B5720DF75F8E3112162FBE2ADD3BC65689C75652704245683C5730B150765E`
+  - `evals/corpus/anatomy_held_out/freeze_manifest.json`: `740D59D39880C2380748CC7AC4F0231F69BEDEC7AB3159F76529B1AB978FC7DF`
+  - `evals/corpus/baseline_anatomy_v0_2_0.json`: `BB156AE5E30847C9E57A8E92A881C9B10C88D343DF6CB1349079FBCE34F2E8BF`
+  - `evals/corpus/m1c_held_out_predictions.json`: `17EE3C455F8CAA69C44634E1C32A7B553E1342060B3CBC2CA1D79FE2E4FA77B2`
+  - `evals/corpus/m1c_held_out_eval_report.json`: `CE81DD4A2BCE9A5301D8DB91648911D36227694AA4081A08B5D5BFBA14831AAB`
+  - `docs/plans/PLAN-anatomy-attachments-R5.5.md`: `6247C6BEA20F4EF25AEF66B27A04724EB21B6368E57BB67AD7ED8AFB70E2CA97`
+  - `docs/plans/PLAN-anatomy-attachments-R5.5-final.md`: `FD159169BA9DBD2B400177342BB405E609388D610A75AD2D2AF0E5D75378809A`
+  - `docs/plans/PLAN-anatomy-attachments-R5.5-final-review-amendment.md`: `0EE23E7A9F7FD4EBA403E112E9522737B684C92CDF2884CE16493240FE6AA458`
+  - `docs/plans/PLAN-anatomy-attachments-R5.5-final-review-amendment-2.md`: `79135B7C652FAEEE943BB20C2A098F75F274585CB4ECAE64C81FEAD3716E52A2`
+- **Clean-archive fresh-environment gate (`git archive` from staged `git write-tree`)**:
+  - Staged tree `74af573394c38ff8412447f0b9b6c560b08caec0` exported via `git archive --format=zip`, extracted to clean temp dir, installed into fresh `python -m venv` via `pip install ".[dev]"` (`ARCHIVE_PIP_EXIT=0`), `pytest -q` -> `249 passed, 2 skipped in 39.38s` (`ARCHIVE_PYTEST_EXIT=0`), `SKILL.md` = `71` lines (`<= 110`), `pixelsmith anim build examples\tree_enemy\anims\claw_reach_layered\spec.json --strict --require-lock` (`ARCHIVE_BUILD_EXIT=0`), `pixelsmith layers check-manifest ... --workspace-root ...` (`rgba diff=0px`, `ARCHIVE_MANIFEST_EXIT=0`).
+  - After recording this result in `PROGRESS-anatomy-attachments.md`, the final `git write-tree` was re-verified via the same fresh-venv clean-archive gate prior to committing `M3` directly on `main`.
