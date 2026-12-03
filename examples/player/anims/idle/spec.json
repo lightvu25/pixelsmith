@@ -1,0 +1,95 @@
+{
+  "name": "idle",
+  "master": "../../master.pgrid",
+  "style": "smooth",
+  "loop": true,
+  "anchor": "bottom",
+  "root_motion": false,
+  "ppu": 64,
+  "pivot": "bottom",
+  "checks": {
+    "max_changed_ratio": 0.72,
+    "ease_check": 0
+  },
+  "frames": [
+    {
+      "id": "f0",
+      "kind": "key",
+      "base": "master",
+      "duration_ms": 160,
+      "note": "Neutral battle-ready stance (hold)."
+    },
+    {
+      "id": "f0_1",
+      "kind": "inbetween",
+      "base": "f0",
+      "duration_ms": 70,
+      "note": "Early anticipation dip into squash; head & scarf lag slightly.",
+      "between": [
+        "f0",
+        "f1"
+      ],
+      "patch": "f0_1.patch"
+    },
+    {
+      "id": "f1",
+      "kind": "key",
+      "base": "f0",
+      "duration_ms": 190,
+      "note": "Deep bouncy crouch/squash peak: knees bend, torso widens, scarf billows up.",
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f1_1",
+      "kind": "inbetween",
+      "base": "f1",
+      "duration_ms": 65,
+      "note": "Spring rebound up through neutral; head, sword & scarf lag downward for overlap.",
+      "between": [
+        "f1",
+        "f2"
+      ],
+      "patch": "f1_1.patch"
+    },
+    {
+      "id": "f2",
+      "kind": "key",
+      "base": "f1",
+      "duration_ms": 190,
+      "note": "Tall stretch / inhale peak: torso lifts & narrows, blade rises, scarf trails down.",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f2_1",
+      "kind": "inbetween",
+      "base": "f2",
+      "duration_ms": 75,
+      "note": "Top overlap apex: body begins easing down while head, sword & scarf float at peak.",
+      "between": [
+        "f2",
+        "f3"
+      ],
+      "patch": "f2_1.patch"
+    },
+    {
+      "id": "f3",
+      "kind": "key",
+      "base": "f2",
+      "duration_ms": 140,
+      "note": "Soft elastic cushion dip just below neutral; scarf waves smoothly back.",
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f3_1",
+      "kind": "inbetween",
+      "base": "f3",
+      "duration_ms": 80,
+      "note": "Overlapping settle: body arrives at neutral while scarf & sword ease into f0.",
+      "between": [
+        "f3",
+        "f0"
+      ],
+      "patch": "f3_1.patch"
+    }
+  ]
+}

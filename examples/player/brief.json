@@ -1,0 +1,32 @@
+{
+  "description": "cool serious teenage fantasy RPG swordsman, lean athletic proportions not chibi not chubby, spiky windswept hair, fierce determined eyes, dark armored tunic with steel shoulder pauldron, flowing crimson scarf and tattered cloak, boots, holding a sleek steel broadsword ready for battle",
+  "guidance": {
+    "camera_view": "front",
+    "direction": "south-east",
+    "outline": "selective",
+    "detail": "high"
+  },
+  "init_image": {
+    "use": false,
+    "path": null
+  },
+  "general": {
+    "output": "new_file",
+    "remove_background": true,
+    "size": [
+      64,
+      64
+    ],
+    "palette": "sweetie16",
+    "ppu": null,
+    "advanced": {}
+  },
+  "animation": {
+    "type": "idle",
+    "style": "smooth",
+    "frames": null,
+    "playback": "loop",
+    "fps": null,
+    "inbetweens": 1
+  }
+}

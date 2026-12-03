@@ -13,7 +13,7 @@ Applied on import:
 **Most reliable:** copy `Editor/PixelsmithPostprocessor.cs` into any `Editor/` folder of your project.
 
 **Package Manager (experimental):** Window > Package Manager > + > Add package from git URL:
-`https://github.com/<you>/pixelsmith.git?path=/unity`
+`https://github.com/lightvu25/pixelsmith.git?path=/unity`
 
 ## Status
 

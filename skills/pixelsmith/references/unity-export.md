@@ -15,7 +15,7 @@ durations, tags, events, pixels-per-unit, pivot) next to each other.
 ## Automatic path (optional editor script)
 
 `unity/` is a small Unity package. Install it through the Package Manager
-(**Add package from git URL**, `https://github.com/<you>/pixelsmith.git?path=/unity`)
+(**Add package from git URL**, `https://github.com/lightvu25/pixelsmith.git?path=/unity`)
 or copy `unity/Editor/PixelsmithPostprocessor.cs` into any `Editor/` folder.
 When a PNG has a sidecar `NAME.json` made by pixelsmith, it applies the settings above and slices
 the sheet. See `unity/README.md`; this script has not been compiled in CI, so report problems.

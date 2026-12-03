@@ -14,21 +14,47 @@ AI image generators output blurry edges and thousands of noisy colors, and agent
 
 ## Install
 
+**Requirements:** Python **3.12+** with runtime dependencies **`Pillow>=10.0`** and **`numpy>=1.24`** (installed automatically by `pip`).
+
+### 1. Install the Python CLI from a Release wheel (Recommended)
+
+Download `pixelsmith-<version>-py3-none-any.whl` (and verify against `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/lightvu25/pixelsmith/releases):
+
 ```bash
-git clone https://github.com/lightvu25/pixelsmith.git && cd pixelsmith
-pip install .            # Python 3.12+ (Linux, macOS, Windows); uses only Pillow + numpy
+pip install pixelsmith-<version>-py3-none-any.whl
 pixelsmith --version
 ```
 
-### Add the skill to your AI agent
+### 2. Install the AI Agent Skill from the Skill ZIP
 
-Copy [`skills/pixelsmith`](skills/pixelsmith) into your agent's skills directory (or open this repo directly as your workspace):
+Download `pixelsmith-skill-v<version>.zip` from [GitHub Releases](https://github.com/lightvu25/pixelsmith/releases) and extract its `pixelsmith/` directory (`SKILL.md`, `references/`, and `INSTALL.txt`) into your agent's skills directory:
 
 ```bash
-# Claude Code
-cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
+# Claude Code -> creates ~/.claude/skills/pixelsmith/SKILL.md
+unzip pixelsmith-skill-v<version>.zip -d ~/.claude/skills/
 
-# Gemini / Antigravity / project-local skills
+# Gemini / Antigravity / project-local -> creates .agent/skills/pixelsmith/SKILL.md
+unzip pixelsmith-skill-v<version>.zip -d .agent/skills/
+```
+
+> **Note:** `pixelsmith-skill-v<version>.zip` contains only the skill prompt and references—it does **not** bundle the Python CLI. Install the `pixelsmith` CLI wheel (above) separately so your agent can run CLI commands.
+
+### 3. Optional Unity integration (Experimental)
+
+Unity integration is **not** bundled into the CLI wheel or Skill ZIP. Download `pixelsmith-unity-experimental-v<version>.zip` from [GitHub Releases](https://github.com/lightvu25/pixelsmith/releases) (or see [`unity/`](unity/README.md) in the repository) to install `Editor/PixelsmithPostprocessor.cs` into Unity 2021.3+. This package is **experimental and not compiled or tested in CI**.
+
+### 4. Release assets vs. full repository source archive
+
+- **Curated Release assets** (`*.whl`, `pixelsmith-skill-v*.zip`, optional `pixelsmith-unity-experimental-v*.zip`, `SHA256SUMS.txt`) contain only the minimal runtime components end users need—no tests, examples, evaluation corpora, or planning docs.
+- **Full repository source** (GitHub's automatic `Source code` archives or `git clone`) includes the complete development tree (`tests/`, `examples/`, `evals/`, `fixtures/`, `prompts/`, `docs/plans/`, `.github/`):
+
+```bash
+git clone https://github.com/lightvu25/pixelsmith.git && cd pixelsmith
+pip install .            # or pip install -e ".[dev]" for running pytest
+pixelsmith --version
+
+# Or copy the skill directly from a local clone:
+cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
 cp -r skills/pixelsmith .agent/skills/pixelsmith
 ```
 
