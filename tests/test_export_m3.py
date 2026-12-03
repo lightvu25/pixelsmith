@@ -663,28 +663,53 @@ def test_m3_isolated_export_root_security_and_standalone_manifest(tmp_path, monk
             pass
     assert ei_root.value.code == "untrusted-workspace-root"
 
-    # R55-19m: deterministic mocked is_symlink / isjunction across leaf & nested ancestor
-    mocked_target = tmp_path / "mocked_parent" / "ps_m3"
-    (tmp_path / "mocked_parent").mkdir()
-    orig_is_sym = Path.is_symlink
-
-    def _fake_is_symlink(self: Path) -> bool:
-        if self.name == "mocked_parent":
-            return True
-        return orig_is_sym(self)
-
-    monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
-    with pytest.raises(SpecError) as ei_mock:
-        anim_mod.build(str(sp), str(mocked_target))
-    assert ei_mock.value.code == "path-escapes-trusted-root"
-    assert not mocked_target.exists()
-    monkeypatch.undo()
-
-    # Windows NTFS junction attack (R55-19l) on ancestor or subdirectory
     outside = tmp_path / "outside_secret"
     outside.mkdir()
     (outside / "keep.txt").write_text("do_not_touch", encoding="utf-8")
+
     if os.name == "nt":
+        # Windows fallback (_WindowsValidatedExportSession) R55-19m: deterministic mocked is_symlink & isjunction
+        mocked_parent = tmp_path / "mocked_parent"
+        mocked_parent.mkdir()
+        mocked_target = mocked_parent / "ps_m3"
+        orig_is_sym = Path.is_symlink
+
+        def _fake_is_symlink(self: Path) -> bool:
+            if self.name == "mocked_parent":
+                return True
+            return orig_is_sym(self)
+
+        monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+        with pytest.raises(SpecError) as ei_mock_sess:
+            with export_layers.open_isolated_export_session(mocked_target):
+                pass
+        assert ei_mock_sess.value.code == "path-escapes-trusted-root"
+        with pytest.raises(SpecError) as ei_mock:
+            anim_mod.build(str(sp), str(mocked_target))
+        assert ei_mock.value.code == "path-escapes-trusted-root"
+        assert not mocked_target.exists()
+        monkeypatch.undo()
+
+        mocked_junc_root = tmp_path / "mocked_junc_a"
+        mocked_junc_mid = mocked_junc_root / "mocked_junc_mid"
+        mocked_junc_mid.mkdir(parents=True)
+        mocked_junc_target = mocked_junc_mid / "b" / "ps_m3"
+        orig_is_junc = os.path.isjunction
+
+        def _fake_is_junction(p: Any) -> bool:
+            if Path(p).name == "mocked_junc_mid":
+                return True
+            return orig_is_junc(p)
+
+        monkeypatch.setattr(os.path, "isjunction", _fake_is_junction)
+        with pytest.raises(SpecError) as ei_mj:
+            with export_layers.open_isolated_export_session(mocked_junc_target):
+                pass
+        assert ei_mj.value.code == "path-escapes-trusted-root"
+        assert not (mocked_junc_mid / "b").exists()
+        monkeypatch.undo()
+
+        # Windows NTFS junction attack (R55-19l) on leaf, nested ancestor, and subdirectory
         junc_leaf = tmp_path / "junc_out"
         mk = subprocess.run(
             ["cmd", "/c", "mklink", "/J", str(junc_leaf), str(outside)],
@@ -696,6 +721,21 @@ def test_m3_isolated_export_root_security_and_standalone_manifest(tmp_path, monk
                 anim_mod.build(str(sp), str(junc_leaf))
             assert ei_j.value.code == "path-escapes-trusted-root"
             assert not (outside / "manifest.json").exists()
+
+            junc_nest_a = tmp_path / "junc_nest_a"
+            junc_nest_a.mkdir()
+            junc_mid = junc_nest_a / "evil_mid"
+            mk_nest = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junc_mid), str(outside)],
+                capture_output=True,
+                text=True,
+            )
+            if mk_nest.returncode == 0:
+                with pytest.raises(SpecError) as ei_jn:
+                    with export_layers.open_isolated_export_session(junc_mid / "sub" / "ps_m3"):
+                        pass
+                assert ei_jn.value.code == "path-escapes-trusted-root"
+                assert not (outside / "sub").exists()
 
             # Pre-existing junction at layers subdir
             junc_holder = tmp_path / "junc_holder"
@@ -711,6 +751,57 @@ def test_m3_isolated_export_root_security_and_standalone_manifest(tmp_path, monk
                     anim_mod.build(str(sp), str(junc_holder))
                 assert ei_j2.value.code == "path-escapes-trusted-root"
                 assert not (outside / "frame_000.png").exists()
+    else:
+        # POSIX (_PosixPinnedExportSession): enforce rejection via kernel O_NOFOLLOW + real symlinks
+        posix_sym_leaf = tmp_path / "posix_sym_leaf"
+        os.symlink(str(outside), str(posix_sym_leaf))
+        with pytest.raises(SpecError) as ei_pl_sess:
+            with export_layers.open_isolated_export_session(posix_sym_leaf):
+                pass
+        assert ei_pl_sess.value.code == "path-escapes-trusted-root"
+        with pytest.raises(SpecError) as ei_pl_build:
+            anim_mod.build(str(sp), str(posix_sym_leaf))
+        assert ei_pl_build.value.code == "path-escapes-trusted-root"
+        assert not (outside / "manifest.json").exists()
+
+        posix_sym_parent = tmp_path / "posix_sym_parent"
+        os.symlink(str(outside), str(posix_sym_parent))
+        parent_target = posix_sym_parent / "ps_m3"
+        with pytest.raises(SpecError) as ei_pp_sess:
+            with export_layers.open_isolated_export_session(parent_target):
+                pass
+        assert ei_pp_sess.value.code == "path-escapes-trusted-root"
+        with pytest.raises(SpecError) as ei_pp_build:
+            anim_mod.build(str(sp), str(parent_target))
+        assert ei_pp_build.value.code == "path-escapes-trusted-root"
+        assert not (outside / "ps_m3").exists()
+
+        posix_nest_a = tmp_path / "posix_nest_a"
+        posix_nest_a.mkdir()
+        posix_evil_mid = posix_nest_a / "evil_mid"
+        os.symlink(str(outside), str(posix_evil_mid))
+        nested_target = posix_evil_mid / "nest_b" / "ps_m3"
+        with pytest.raises(SpecError) as ei_pn_sess:
+            with export_layers.open_isolated_export_session(nested_target):
+                pass
+        assert ei_pn_sess.value.code == "path-escapes-trusted-root"
+        with pytest.raises(SpecError) as ei_pn_build:
+            anim_mod.build(str(sp), str(nested_target))
+        assert ei_pn_build.value.code == "path-escapes-trusted-root"
+        assert not (outside / "nest_b").exists()
+
+        posix_broken_anc = tmp_path / "posix_broken_anc"
+        os.symlink(str(tmp_path / "does_not_exist_outside"), str(posix_broken_anc))
+        broken_target = posix_broken_anc / "ps_m3"
+        with pytest.raises(SpecError) as ei_pb_sess:
+            with export_layers.open_isolated_export_session(broken_target):
+                pass
+        assert ei_pb_sess.value.code == "path-escapes-trusted-root"
+        with pytest.raises(SpecError) as ei_pb_build:
+            anim_mod.build(str(sp), str(broken_target))
+        assert ei_pb_build.value.code == "path-escapes-trusted-root"
+
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "do_not_touch"
 
 
 def test_m3_real_os_symlink_blocking(tmp_path):
@@ -726,6 +817,32 @@ def test_m3_real_os_symlink_blocking(tmp_path):
         anim_mod.build(str(sp), str(sym_leaf))
     assert ei_sl.value.code == "path-escapes-trusted-root"
     assert not (outside / "manifest.json").exists()
+
+    sym_parent = tmp_path / "sym_parent"
+    _create_symlink_or_skip(sym_parent, outside, dir_target=True)
+    parent_target = sym_parent / "ps_m3"
+    with pytest.raises(SpecError) as ei_sp_sess:
+        with export_layers.open_isolated_export_session(parent_target):
+            pass
+    assert ei_sp_sess.value.code == "path-escapes-trusted-root"
+    with pytest.raises(SpecError) as ei_sp_build:
+        anim_mod.build(str(sp), str(parent_target))
+    assert ei_sp_build.value.code == "path-escapes-trusted-root"
+    assert not (outside / "ps_m3").exists()
+
+    nest_a = tmp_path / "nest_a"
+    nest_a.mkdir()
+    evil_mid = nest_a / "evil_mid"
+    _create_symlink_or_skip(evil_mid, outside, dir_target=True)
+    nested_target = evil_mid / "nest_b" / "ps_m3"
+    with pytest.raises(SpecError) as ei_sn_sess:
+        with export_layers.open_isolated_export_session(nested_target):
+            pass
+    assert ei_sn_sess.value.code == "path-escapes-trusted-root"
+    with pytest.raises(SpecError) as ei_sn_build:
+        anim_mod.build(str(sp), str(nested_target))
+    assert ei_sn_build.value.code == "path-escapes-trusted-root"
+    assert not (outside / "nest_b").exists()
 
     sym_sub_root = tmp_path / "sym_sub_root"
     (sym_sub_root / "layers").mkdir(parents=True)
@@ -906,6 +1023,25 @@ def test_m3_real_posix_kernel_dir_fd_and_symlink_blocking(tmp_path):
     out = tmp_path / "real_posix_out"
     anim_mod.build(str(sp), str(out))
     assert (out / "manifest.json").exists()
+
+    ext_posix_outside = tmp_path / "ext_posix_outside"
+    ext_posix_outside.mkdir()
+
+    real_leaf = tmp_path / "real_kernel_leaf"
+    os.symlink(str(ext_posix_outside), str(real_leaf))
+    with pytest.raises(SpecError) as ei_kl:
+        with export_layers.open_isolated_export_session(real_leaf):
+            pass
+    assert ei_kl.value.code == "path-escapes-trusted-root"
+
+    real_anc_parent = tmp_path / "real_anc_a"
+    real_anc_parent.mkdir()
+    os.symlink(str(ext_posix_outside), str(real_anc_parent / "evil_mid"))
+    with pytest.raises(SpecError) as ei_kn:
+        with export_layers.open_isolated_export_session(real_anc_parent / "evil_mid" / "sub" / "out"):
+            pass
+    assert ei_kn.value.code == "path-escapes-trusted-root"
+    assert list(ext_posix_outside.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------

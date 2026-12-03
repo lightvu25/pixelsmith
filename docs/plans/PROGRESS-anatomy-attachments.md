@@ -176,3 +176,23 @@
 - **Clean-archive fresh-environment gate (`git archive` from staged `git write-tree`)**:
   - Staged tree `74af573394c38ff8412447f0b9b6c560b08caec0` exported via `git archive --format=zip`, extracted to clean temp dir, installed into fresh `python -m venv` via `pip install ".[dev]"` (`ARCHIVE_PIP_EXIT=0`), `pytest -q` -> `249 passed, 2 skipped in 39.38s` (`ARCHIVE_PYTEST_EXIT=0`), `SKILL.md` = `71` lines (`<= 110`), `pixelsmith anim build examples\tree_enemy\anims\claw_reach_layered\spec.json --strict --require-lock` (`ARCHIVE_BUILD_EXIT=0`), `pixelsmith layers check-manifest ... --workspace-root ...` (`rgba diff=0px`, `ARCHIVE_MANIFEST_EXIT=0`).
   - After recording this result in `PROGRESS-anatomy-attachments.md`, the final `git write-tree` was re-verified via the same fresh-venv clean-archive gate prior to committing `M3` directly on `main`.
+
+---
+
+## M3 CI Follow-Up: POSIX Symlink Test Portability Fix
+- **GitHub Actions status observed on M3 commit `0295f6c1689036682efc456c00b8f2636fcd2144`**:
+  - `test (windows-latest, 3.12)`: `success`
+  - `test (ubuntu-latest, 3.12)`: `failure` (`250 passed, 1 failed` on `tests/test_export_m3.py::test_m3_isolated_export_root_security_and_standalone_manifest` at line 677, `Failed: DID NOT RAISE SpecError`)
+  - `test (macos-latest, 3.12)`: `failure` (`250 passed, 1 failed`, identical failure at line 677)
+- **Root cause & exact execution path**:
+  - **Test portability / mock-seam mismatch (NOT a production security defect).**
+  - On POSIX (`ubuntu-latest`, `macos-latest`), `open_isolated_export_session(out)` (`src/pixelsmith/export_layers.py:945`) takes `_use_posix_dir_fd() == True` (`L71–72`) and instantiates `_PosixPinnedExportSession` (`L521`), which runs `_check_posix_dir_fd_capabilities()` (`L386`), `_posix_normalize_components()` (`L400`), and `_posix_walk_or_create_dir()` (`L449`). Every ancestor and leaf component is opened from `"/"` using kernel `os.open(comp, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, dir_fd=cur_fd)` and maps `{ELOOP, EMLINK, ENOTDIR}` (`L57`) to `SpecError("path-escapes-trusted-root")`.
+  - `_PosixPinnedExportSession` intentionally does **not** call `Path.is_symlink()`; that mock seam belongs strictly to `_WindowsValidatedExportSession` (`is_symlink_or_junction()` at `L782`). Creating a real directory `mocked_parent` and monkeypatching `Path.is_symlink` only tested Windows fallback behavior and did not trigger kernel `O_NOFOLLOW` on Linux/macOS.
+- **Files modified (`2` files, zero changes to `src/pixelsmith/export_layers.py` or frozen corpora)**:
+  - `[MODIFY] tests/test_export_m3.py`: Kept deterministic mocked `Path.is_symlink`, mocked `os.path.isjunction`, and real NTFS junction checks scoped to `os.name == "nt"`, and updated the POSIX (`os.name != "nt"`) branch of `test_m3_isolated_export_root_security_and_standalone_manifest` (plus `test_m3_real_os_symlink_blocking` and `test_m3_real_posix_kernel_dir_fd_and_symlink_blocking`) to test real filesystem symlinks on leaf, parent, nested-ancestor, and broken/dangling ancestor paths through both `open_isolated_export_session()` and `anim_mod.build()`.
+  - `[MODIFY] docs/plans/PROGRESS-anatomy-attachments.md`: Recorded root cause, fix rationale, and local verification evidence.
+- **Verification evidence**:
+  - Windows local (`Python 3.14.2`): `$env:PYTHONPATH="src"; python -m pytest tests/test_export_m3.py -v` -> `7 passed, 2 skipped in 17.27s` (`M3_TESTS_EXIT=0`); `$env:PYTHONPATH="src"; python -m pytest -q` -> `249 passed, 2 skipped in 51.81s` (`FULL_SUITE_EXIT=0`; 2 skipped on unprivileged Windows: `test_m3_real_os_symlink_blocking`, `test_m3_real_posix_kernel_dir_fd_and_symlink_blocking`).
+  - Local WSL Ubuntu (`Python 3.12.3` kernel `O_NOFOLLOW` check with `open_isolated_export_session` and in-memory `PIL`/`numpy` stubs): confirmed `{os.open, os.mkdir, os.stat, os.unlink, os.rename} <= os.supports_dir_fd` (`os.replace in os.supports_dir_fd == False`) and `open_isolated_export_session` rejected real leaf, parent, nested-ancestor, and broken symlinks with `SpecError("path-escapes-trusted-root")` while writing cleanly to a normal directory.
+  - Preserved SHA-256 hashes verified unchanged (`anatomy_params_frozen.json`, `freeze_manifest.json`, `baseline_anatomy_v0_2_0.json`, `m1c_held_out_predictions.json`, `m1c_held_out_eval_report.json`).
+  - **Honesty status**: Full GitHub Actions runs on `ubuntu-latest` and `macos-latest` remain pending push to `origin/main`; CI is NOT claimed fixed until actual GitHub Actions runs pass on both platforms.
