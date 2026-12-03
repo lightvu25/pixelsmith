@@ -1158,14 +1158,47 @@ def write_anatomy_lock(
     anatomy_path: str,
     out_lock_path: Optional[str] = None,
     workspace_root: Optional[Path | str] = None,
+    layers_path: Optional[str] = None,
 ) -> Path:
     anat = load_anatomy(anatomy_path, workspace_root=workspace_root)
     lock_path = Path(out_lock_path) if out_lock_path else (anat.path.parent / "anatomy.lock.json")
     entries = _lock_file_entries(anat)
+    mode = "m1"
+    if layers_path is not None:
+        from .layers import LayerError, load_layers
+
+        try:
+            lspec = load_layers(
+                layers_path,
+                workspace_root=workspace_root,
+                bound_root=anat.path.parent.resolve(strict=True),
+                anatomy_spec=anat,
+            )
+        except LayerError as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
+        if lspec.anatomy_spec.path.resolve(strict=True) != anat.path.resolve(strict=True):
+            raise LockError("lock-invalidated: layers.json does not reference the given anatomy.json")
+        mode = "m2"
+        anat_dir = anat.path.parent.resolve(strict=True)
+        extra_paths: List[Path] = [lspec.path]
+        if lspec.segments_grid_path is not None:
+            extra_paths.append(lspec.segments_grid_path)
+        for uc in lspec.contracts:
+            extra_paths.append(uc.expected_coverage_mask_path)
+            extra_paths.append(uc.underpaint_grid_path)
+            if uc.underpaint_segments_path is not None:
+                extra_paths.append(uc.underpaint_segments_path)
+        for ep in extra_paths:
+            try:
+                rel = ep.resolve(strict=True).relative_to(anat_dir).as_posix()
+            except ValueError as exc:
+                raise LockError(f"lock-invalidated: {ep} escapes {anat_dir}") from exc
+            validate_rel_posix_syntax(rel, max_leading_up=0, err_cls=LockError)
+            entries[rel] = ep
     files_map = {rel: canonical_sha256(p) for rel, p in sorted(entries.items())}
     payload = {
         "schema": "pixelsmith-rig-lock/1",
-        "mode": "m1",
+        "mode": mode,
         "canonicalization": {"text": "utf8-lf", "json": "utf8-sorted-keys-compact"},
         "files": files_map,
     }
@@ -1207,8 +1240,11 @@ def verify_anatomy_lock(
         raise LockError("lock-invalidated: bad schema")
     if lraw["canonicalization"] != {"text": "utf8-lf", "json": "utf8-sorted-keys-compact"}:
         raise LockError("lock-invalidated: bad canonicalization")
-    if lraw["mode"] != "m1" or raw.get("layers") is not None:
-        raise LockError("lock-invalidated: lock mode mismatch")
+    lock_mode = lraw["mode"]
+    if lock_mode not in ("m1", "m2"):
+        raise LockError(f"lock-invalidated: unsupported lock mode {lock_mode!r}")
+    if raw.get("layers") is not None and lock_mode != "m2":
+        raise LockError("lock-invalidated: lock mode mismatch (m1 lock cannot satisfy M2 spec)")
     try:
         anat_raw = json.loads(anat_p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -1223,15 +1259,62 @@ def verify_anatomy_lock(
         rel = p.relative_to(anat_dir).as_posix()
         validate_rel_posix_syntax(rel, max_leading_up=0, err_cls=LockError)
         expected_entries[rel] = p
+
     files_map = lraw["files"]
-    if not isinstance(files_map, dict) or set(files_map.keys()) != set(expected_entries.keys()):
+    if not isinstance(files_map, dict):
+        raise LockError("lock-invalidated: files must be an object")
+
+    layers_p: Optional[Path] = None
+    if lock_mode == "m2":
+        if raw.get("layers") is not None:
+            layers_p = resolve_contained_file(res_sp_dir, raw["layers"], sprite_root, w_root, max_leading_up=2, err_cls=LockError)
+            if not layers_p.is_relative_to(anat_dir):
+                raise LockError("lock-invalidated: layers.json escapes anatomy directory")
+        else:
+            anat_rel = anat_p.relative_to(anat_dir).as_posix()
+            json_cands = [k for k in files_map.keys() if isinstance(k, str) and k.endswith(".json") and k != anat_rel]
+            if len(json_cands) != 1:
+                raise LockError("lock-invalidated: m2 lock missing unique layers JSON entry")
+            layers_p = resolve_contained_file(anat_dir, json_cands[0], anat_dir, w_root, max_leading_up=0, err_cls=LockError)
+        try:
+            lay_raw = json.loads(layers_p.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise LockError(f"lock-invalidated: unreadable layers.json ({exc})") from exc
+        if not isinstance(lay_raw, dict):
+            raise LockError("lock-invalidated: malformed layers.json")
+        lay_dir = layers_p.parent.resolve(strict=True)
+        extra_files: List[Path] = [layers_p]
+        if lay_raw.get("segments_grid") is not None:
+            extra_files.append(resolve_contained_file(lay_dir, lay_raw["segments_grid"], anat_dir, w_root, max_leading_up=0, err_cls=LockError))
+        uc_list = lay_raw.get("underpaint_contracts")
+        if isinstance(uc_list, list):
+            for uc in uc_list:
+                if not isinstance(uc, dict):
+                    continue
+                for fk in ("expected_coverage_mask", "underpaint_grid", "underpaint_segments"):
+                    fval = uc.get(fk)
+                    if fval is not None:
+                        extra_files.append(resolve_contained_file(lay_dir, fval, anat_dir, w_root, max_leading_up=0, err_cls=LockError))
+        for ep in extra_files:
+            rel = ep.relative_to(anat_dir).as_posix()
+            validate_rel_posix_syntax(rel, max_leading_up=0, err_cls=LockError)
+            expected_entries[rel] = ep
+
+    if set(files_map.keys()) != set(expected_entries.keys()):
         raise LockError(
-            f"lock-invalidated: file set mismatch (expected {sorted(expected_entries)}, got {sorted(files_map) if isinstance(files_map, dict) else type(files_map)})"
+            f"lock-invalidated: file set mismatch (expected {sorted(expected_entries)}, got {sorted(files_map)})"
         )
     for rel, expected_p in expected_entries.items():
         if canonical_sha256(expected_p) != files_map[rel]:
             raise LockError(f"lock-invalidated: canonical SHA-256 mismatch on {rel}")
-    load_anatomy(str(anat_p), workspace_root=w_root, bound_root=sprite_root)
+    anat = load_anatomy(str(anat_p), workspace_root=w_root, bound_root=sprite_root)
+    if layers_p is not None:
+        from .layers import LayerError, load_layers
+
+        try:
+            load_layers(str(layers_p), workspace_root=w_root, bound_root=sprite_root, anatomy_spec=anat)
+        except LayerError as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -2921,7 +3004,11 @@ def lint_anatomy_frames(
     spec: Any,  # AnimSpec
     frames: Sequence[Any],  # List[ResolvedFrame]
 ) -> List[Dict[str, Any]]:
-    """Run full M1 validation across resolved animation frames."""
+    """Run full M1 or M2 validation across resolved animation frames."""
+    if getattr(spec, "layers_spec", None) is not None:
+        from .layers import lint_m2_frames
+
+        return lint_m2_frames(spec, frames)
     anat: AnatomySpec = spec.anatomy_spec
     assert anat is not None
     findings: List[Dict[str, Any]] = []

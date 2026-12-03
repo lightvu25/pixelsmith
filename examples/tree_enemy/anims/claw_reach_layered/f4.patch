@@ -1,0 +1,3 @@
+# Frame 4: claw follow-through as forearm begins recoil
+move_part right_forearm by -2,0 --with-children
+move_part right_claw_outer by -1,0 --self-only

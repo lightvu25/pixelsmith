@@ -206,7 +206,7 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
         if _RE_ANAT_ONLY.match(cmd):
             op = cmd.split()[0]
             raise PatchError(
-                f"line {lineno}: {op!r} requires an anatomy spec (`spec.json` with 'anatomy'); "
+                f"line {lineno}: {op!r} requires an anatomy/layers spec (`spec.json` with 'anatomy' or 'layers'); "
                 "use `pixelsmith anim build` or `pixelsmith anim lint` instead of standalone `pixelsmith patch`.",
                 code="invalid-patch-syntax",
             )

@@ -1,13 +1,19 @@
 {
   "schema": "pixelsmith-rig-lock/1",
-  "mode": "m1",
+  "mode": "m2",
   "canonicalization": {
     "text": "utf8-lf",
     "json": "utf8-sorted-keys-compact"
   },
   "files": {
     "anatomy.json": "d9eb5c6155ec285d7168d9cad1d1b3f6649f0069929a9624ece0bea6241a01de",
+    "layers.json": "ae4f79fb4e5bdb286cf4e6de4056886983c8acb18fef6fedccb968beb4581ac1",
     "master.parts": "376ce151e4d6f0bc84b18af7ec8cccc34e3b95a91610395a16e765b9d4f9eea1",
-    "master.pgrid": "71b362e357da717cd891b4f8e9551dfb30feacbb2648027e93c3d6db8b4bd8fa"
+    "master.pgrid": "71b362e357da717cd891b4f8e9551dfb30feacbb2648027e93c3d6db8b4bd8fa",
+    "master.segments": "74ccb1d4f94dc19f8fa9590a99aa777ecc9d5fcf258bc3608a31e5589d701f52",
+    "underpaint/body.pgrid": "eb0955234279db1b806e99e4837b7efcda000de761d3f5d8ae1231121f988e3d",
+    "underpaint/body.segments": "ff1948b33dc7c718805eaec5a148c42cdce062ed53af15b8fc9da91b73d9f818",
+    "underpaint/body_root_right_expected.mask": "c5c38658a97eac58e8f09b02fb03d5b7249ed2b7ff94ee17a935e805bd4d4147",
+    "underpaint/body_trunk_expected.mask": "75af48c5168fd55e606fba1866d71318354bedf5cb5addffc65f859c2c119ad0"
   }
 }

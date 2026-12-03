@@ -87,3 +87,42 @@
   - `evals/corpus/anatomy_held_out/freeze_manifest.json`: `740D59D39880C2380748CC7AC4F0231F69BEDEC7AB3159F76529B1AB978FC7DF`
   - `evals/corpus/baseline_anatomy_v0_2_0.json`: `BB156AE5E30847C9E57A8E92A881C9B10C88D343DF6CB1349079FBCE34F2E8BF`
 - **Deviations / Notes**: Initial `claw_reach/spec.json` draft used `"ms"` instead of AnimSpec's `"duration_ms"`, causing `load_spec` to default all 6 frames to `100ms` (`600ms`); corrected to `"duration_ms"` (`750ms` total slow-in/peak/follow-through) before re-running all CLI builds, `pytest -q`, and committing `M1c`. On `f1`–`f3`, M1 Flat Mode (`expose`) intentionally exposes transparent pixels where `right_hand`/`right_claw_*` lifted off overlapping `trunk`/`root_right` cells (underpainted layers are deferred to `M2`). `master_x4.png`, `examples/player/`, and all `docs/plans/PLAN-*` remain untracked/untouched. **STOPPED for owner review before `M2`.**
+
+---
+
+## Commit `M2`: Render Layers & Underpainting
+- **History**: Direct on `main` over `M1c` (`8a07a58d5834dbec88824ec09ae0303359a053a9`).
+- **Pre-fix failing-first TDD run**:
+  - Added stub `test_m2_layers_module_import` in `tests/test_layers_m2.py`; `$env:PYTHONPATH="src"; python -m pytest tests/test_layers_m2.py -q` failed cleanly with exit `1` (`ImportError: cannot import name 'layers' from 'pixelsmith'`).
+- **Intermediate issues & fixes disclosed**:
+  1. **Shared underpaint grid bug (`src/pixelsmith/layers.py`)**: On layers with multiple `underpaint_contracts` sharing one `underpaint_grid` (e.g., `seg_trunk` and `seg_root_right` both in `examples/tree_enemy/underpaint/body.pgrid`), merging Contract 1 into `layer_colors['body']` before Contract 2 checked `ug_op & (layer_colors['body'] >= 0)` caused a false `underpaint-overwrites-visible` error. Fixed by capturing `f0_visible_mask = layer_colors[lid] >= 0` before any contract merge on that layer.
+  2. **`layers preview` Panel 3 display bug (`src/pixelsmith/layers.py`)**: Reading `lspec.f0_layer_segments[uc.layer] == uc.segment_idx` after underpaint merge included already-visible trunk/root pixels, causing Panel 3 diff highlighting (`extra = up_union & ~ecov_union`) to shade the visible trunk orange. Fixed Panel 3 to read strictly from `uc.underpaint_grid_path` / `uc.underpaint_segments_path`.
+  3. **Initial `claw_reach_layered` patch polish**: Initial multi-joint `-1,-1` moves on `f1`–`f3` overlapped `right_forearm`/`left_forearm` causing `topology-change`/`new-part-hole`/`flicker` warnings; replaced with clean progressive outward `move_part right_forearm` (`-1,0` -> `-2,0` -> `-3,0`) + peak `right_claw_outer -1,0` (`0` warnings across all checks).
+  4. **Test offset/setup fixes (`tests/test_layers_m2.py`)**: Corrected `CE-R55-B` stationary coordinate setup in `test_m2_r55_14_ce_r55_b_depth_unshielded_g_k`, separated anchored/unanchored components in `R55-16j`, kept `'left_arm'` mapped in `R55-20a`, corrected `wrong-contact-zone` move offset `-2,1` -> `-3,1`, and isolated the multi-contract mask fixture in `test_m2_additional_contract_seam_zone_and_patch_errors`.
+- **Files added/modified**:
+  - `[NEW] src/pixelsmith/layers.py`: Closed `pixelsmith-layers/1` schema loader, verbatim `.segments` (`pixelsmith-segments v1`) & `.mask` (`pixelsmith-mask v1`, `'1'`/`.` only) parsers/writers, Frame-0 4-part `flip_reserve` validation, multi-contract underpaint validation & merge, `CompositeStack` (`Stack_F`/`Top_F`/`NextBelow_F`), depth-unshielded graph $G_k(u, c_u)$ (`R55-F2`), two-endpoint `pair_contact_unshielded` (`Amendment 1 Finding C`), 5-condition `rigid_F[V]` & 12-op atomic `apply_m2_patch` (`R55-F3`, `Amendment 2 Findings A1/E`), `propose_layers`, 5-panel `preview_layers`, `lint_m2_frames`, and all-frame `verify_isolated_layer_replay`.
+  - `[MODIFY] src/pixelsmith/{anatomy,patch,anim,cli}.py`: `write_anatomy_lock`/`verify_anatomy_lock` `mode: "m2"` supporting both M1 & M2 specs under `examples/tree_enemy/anatomy.lock.json` while rejecting `mode: "m1"` on M2 specs; `load_spec`/`_resolve_frames_m2`/repeatable `--hide-layer`; `pixelsmith layers propose|check|preview` CLI commands; untouched Legacy `v0.2.0` & M1 paths.
+  - `[NEW] tests/test_layers_m2.py`: Full M2 regression suite (`R55-01`, `R55-02`, `R55-05`, `R55-09`, `R55-14`, `R55-16a..m`, `R55-18` all 11 rows, `R55-20a,c,d,f`, `CE-6`, contracts, `segment-seam-gap`, `mode: "m2"` locks, CLI, and `--hide-layer` frame-`k >= 1` mismatch).
+  - `[NEW] examples/tree_enemy/layers.json` (verbatim `R5.2` Sec 8 `28`-segment schema), `examples/tree_enemy/master.segments` (`6,655` px), `examples/tree_enemy/underpaint/{body.pgrid,body.segments,body_trunk_expected.mask,body_root_right_expected.mask}` (`26px` `seg_trunk` shoulder + claw-inner bark underpaint; `5px` `seg_root_right` underpaint), `[MODIFY] examples/tree_enemy/anatomy.lock.json` (`mode: "m2"`), `[NEW] examples/tree_enemy/anims/claw_reach_layered/{spec.json,f1.patch..f5.patch}` (`6` frames, `750ms`, `0` warnings).
+- **Verification commands & exit codes**:
+  - `$env:PYTHONPATH="src"; python -m pytest -q`: `242 passed in 23.16s` (exit `0`)
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anatomy check examples/tree_enemy/anatomy.json --strict`: exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli layers check examples/tree_enemy/layers.json --strict`: `layers 128x128: 5 layers, 28 segments, 2 contracts`, `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli layers preview examples/tree_enemy/layers.json`: `comp diff=0px`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/tree_enemy/anims/claw_reach_layered/spec.json --strict`: `6 frames, 750ms total`, `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/tree_enemy/anims/claw_reach_layered/spec.json --hide-layer front_arms --strict`: `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/tree_enemy/anims/claw_reach_layered/spec.json --hide-layer front_details --strict`: `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/tree_enemy/anims/claw_reach_layered/spec.json --hide-layer back_limbs --strict`: `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim build examples/tree_enemy/anims/claw_reach_layered/spec.json -o $env:TEMP\ps_m2_claw_reach_layered --hide-layer front_arms --strict --require-lock`: `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim build examples/tree_enemy/anims/claw_reach/spec.json -o $env:TEMP\ps_m1c_recheck --strict --require-lock`: `OK`, exit `0`
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/slime/anims/idle/spec.json --strict`: `OK`, exit `0`
+- **Generated human-review preview artifacts**:
+  - `examples/tree_enemy/out/layers_preview/layers_preview_5panel.png` & `panel_4_layer_occlusion_hidden.png` (copied to artifact dir)
+  - `examples/tree_enemy/anims/claw_reach_layered/out/claw_reach_layered.gif`, `claw_reach_layered_contact.png`, `hidden_front_arms/claw_reach_layered.gif`, `hidden_front_arms/claw_reach_layered_contact.png` (copied to artifact dir)
+- **Preserved hashes verified unchanged (SHA-256)**:
+  - `evals/corpus/anatomy_params_frozen.json`: `63B5720DF75F8E3112162FBE2ADD3BC65689C75652704245683C5730B150765E`
+  - `evals/corpus/anatomy_held_out/freeze_manifest.json`: `740D59D39880C2380748CC7AC4F0231F69BEDEC7AB3159F76529B1AB978FC7DF`
+  - `evals/corpus/baseline_anatomy_v0_2_0.json`: `BB156AE5E30847C9E57A8E92A881C9B10C88D343DF6CB1349079FBCE34F2E8BF`
+  - `evals/corpus/m1c_held_out_predictions.json`: `17EE3C455F8CAA69C44634E1C32A7B553E1342060B3CBC2CA1D79FE2E4FA77B2`
+  - `evals/corpus/m1c_held_out_eval_report.json`: `CE81DD4A2BCE9A5301D8DB91648911D36227694AA4081A08B5D5BFBA14831AAB`
+- **Scope note**: `MIN-03` (`M3` `dir_fd`/`renameat` export) remains deferred to `M3`. `examples/tree_enemy/master_x4.png`, `examples/player/`, `**/out/`, and `docs/plans/PLAN-*` remain untracked/untouched. **STOPPED for owner 5-panel + `claw_reach_layered.gif` review before `M3`.**

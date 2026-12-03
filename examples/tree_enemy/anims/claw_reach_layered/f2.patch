@@ -1,0 +1,2 @@
+# Frame 2: full forearm/hand extension outward over front_arms layer (zero expose needed!)
+move_part right_forearm by -2,0 --with-children

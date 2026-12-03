@@ -26,6 +26,13 @@ from .anim import SpecError, build, keys_only, load_spec, resolve_frames
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
 from .grid import Grid, GridError, load_grid
+from .layers import (
+    LayerError,
+    check_layers_f0,
+    preview_layers,
+    propose_layers,
+    verify_isolated_layer_replay,
+)
 from .lint import format_report, lint_grid
 from .palette import PRESETS, extract_palette, load_palette, to_hex
 from .patch import PatchError, apply_patch
@@ -327,6 +334,7 @@ def cmd_anim_retime(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_build(a: argparse.Namespace) -> int:
+    hide_layers = list(a.hide_layers) if getattr(a, "hide_layers", None) else None
     summary = build(
         a.spec,
         a.out,
@@ -335,6 +343,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         only_keys=a.keys_only,
         workspace_root=a.workspace_root,
         require_lock=a.require_lock,
+        hide_layers=hide_layers,
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
@@ -346,15 +355,26 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
                 else ""
             )
             _print(f"  {k}: {summary['files'][k]}{extra}")
+    if summary.get("hidden_out_dir"):
+        _print(f"  hidden: {summary['hidden_out_dir']}")
     if a.lint:
         spec = load_spec(a.spec, workspace_root=a.workspace_root)
         resolved = resolve_frames(spec)
         lint_frames = keys_only(resolved) if a.keys_only else resolved
         lint_spec = dataclasses.replace(spec, style="sketch") if a.keys_only else spec
-        rep = _drop_ignored(lint_animation(lint_spec, lint_frames), a.ignore)
+        rep = lint_animation(lint_spec, lint_frames)
+        if summary.get("replay_findings"):
+            rep["findings"].extend(summary["replay_findings"])
+        rep = _drop_ignored(rep, a.ignore)
         _print(format_anim_report(rep))
         warns = [f for f in rep["findings"] if f["level"] == "warn"]
         return 1 if (a.strict and warns) else 0
+    if summary.get("replay_findings"):
+        rwarns = [f for f in summary["replay_findings"] if f["level"] == "warn"]
+        for f in rwarns:
+            _print(f"WARN [{f['code']}] {f['message']}")
+        if a.strict and rwarns:
+            return 1
     return 0
 
 
@@ -362,7 +382,14 @@ def cmd_anim_lint(a: argparse.Namespace) -> int:
     if a.require_lock:
         verify_anatomy_lock(a.spec, workspace_root=a.workspace_root)
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
-    rep = _drop_ignored(lint_animation(spec, resolve_frames(spec)), a.ignore)
+    resolved = resolve_frames(spec)
+    rep = lint_animation(spec, resolved)
+    if getattr(a, "hide_layers", None):
+        if spec.layers_spec is None:
+            raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
+        _iso, replay_findings = verify_isolated_layer_replay(spec, resolved, a.hide_layers)
+        rep["findings"].extend(replay_findings)
+    rep = _drop_ignored(rep, a.ignore)
     _print(json.dumps(rep, indent=2) if a.json else format_anim_report(rep))
     warns = [f for f in rep["findings"] if f["level"] == "warn"]
     return 1 if (a.strict and warns) else 0
@@ -391,10 +418,47 @@ def cmd_anatomy_preview(a: argparse.Namespace) -> int:
 
 
 def cmd_anatomy_lock(a: argparse.Namespace) -> int:
-    if a.layers:
-        raise AnatomyError("--layers lock support is scheduled for Milestone M2", code="invalid-spec-field")
-    lp = write_anatomy_lock(a.anatomy, out_lock_path=a.out, workspace_root=a.workspace_root)
+    lp = write_anatomy_lock(
+        a.anatomy,
+        out_lock_path=a.out,
+        workspace_root=a.workspace_root,
+        layers_path=a.layers,
+    )
     _print(f"locked {lp}")
+    return 0
+
+
+def cmd_layers_propose(a: argparse.Namespace) -> int:
+    payload = propose_layers(a.anatomy, out_path=a.out, workspace_root=a.workspace_root)
+    if a.out:
+        _print(f"proposed layers ({len(payload['layers'])} layers, {len(payload['segments'])} segments) -> {a.out}")
+    else:
+        _print(json.dumps(payload, indent=2))
+    return 0
+
+
+def cmd_layers_check(a: argparse.Namespace) -> int:
+    rep = check_layers_f0(a.layers, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        w, h = rep["size"]
+        _print(f"layers {w}x{h}: {rep['layers']} layers, {rep['segments']} segments, {rep['contracts']} contracts")
+        warns = [f for f in rep["findings"] if f["level"] == "warn"]
+        if not warns:
+            _print("OK: Frame-0 layers & underpainting checks passed")
+        for f in warns:
+            _print(f"WARN [{f['code']}] {f['message']}")
+    warns = [f for f in rep["findings"] if f["level"] == "warn"]
+    return 1 if (a.strict and warns) else 0
+
+
+def cmd_layers_preview(a: argparse.Namespace) -> int:
+    meta = preview_layers(a.layers, out_dir=a.out, scale=a.scale, workspace_root=a.workspace_root)
+    _print(
+        f"layers preview {meta['size'][0]}x{meta['size'][1]} x{meta['scale']} "
+        f"(comp diff={meta['composite_diff_px']}px) -> {meta['panels']['overview_5panel']}"
+    )
     return 0
 
 
@@ -643,6 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true", help="exit 1 on lint warnings")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
@@ -662,6 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify all-frame isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.set_defaults(func=cmd_anim_lint)
     x = asub.add_parser("lint-frames", help="check loose PNG frames or a GIF (any tool or agent) for consistency")
@@ -697,6 +763,26 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("-o", "--out", help="output lock file path")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_anatomy_lock)
+
+    s = sub.add_parser("layers", help="M2 render layers, segments, and underpainting checks/previews")
+    ls = s.add_subparsers(dest="lcmd", required=True)
+    x = ls.add_parser("propose", help="propose starter layers.json from anatomy.json")
+    x.add_argument("anatomy")
+    x.add_argument("-o", "--out", help="output layers.json path (prints JSON if omitted)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_layers_propose)
+    x = ls.add_parser("check", help="validate layers.json, .segments, underpaint contracts, and Frame-0 contacts")
+    x.add_argument("layers")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_layers_check)
+    x = ls.add_parser("preview", help="render 5-panel M2 layer & underpainting preview PNGs")
+    x.add_argument("layers")
+    x.add_argument("-o", "--out", help="output directory (default: <layers dir>/out/layers_preview)")
+    x.add_argument("--scale", type=int, default=4)
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_layers_preview)
     return p
 
 

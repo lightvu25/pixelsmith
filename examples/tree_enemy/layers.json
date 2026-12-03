@@ -1,0 +1,63 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "in_place_same_layer",
+  "segments_grid": "master.segments",
+  "layers": [
+    {"id": "back_roots",    "name": "Back Roots",    "z": 10, "visible": true, "opacity": 255},
+    {"id": "back_limbs",    "name": "Back Limbs",    "z": 20, "visible": true, "opacity": 255},
+    {"id": "body",          "name": "Body / Trunk",  "z": 30, "visible": true, "opacity": 255},
+    {"id": "front_arms",    "name": "Front Arms",    "z": 40, "visible": true, "opacity": 255},
+    {"id": "front_details", "name": "Front Details", "z": 50, "visible": true, "opacity": 255}
+  ],
+  "segments": {
+    "seg_root_back":              {"part": "root_back",         "layer": "back_roots",    "mirror_segment": null},
+    "seg_left_forearm_back":      {"part": "left_forearm",      "layer": "back_limbs",    "mirror_segment": "seg_right_forearm_back"},
+    "seg_right_forearm_back":     {"part": "right_forearm",     "layer": "back_limbs",    "mirror_segment": "seg_left_forearm_back",     "flip_reserve": true},
+    "seg_left_hand_back":         {"part": "left_hand",         "layer": "back_limbs",    "mirror_segment": "seg_right_hand_back"},
+    "seg_right_hand_back":        {"part": "right_hand",        "layer": "back_limbs",    "mirror_segment": "seg_left_hand_back",        "flip_reserve": true},
+    "seg_left_claw_inner_back":   {"part": "left_claw_inner",   "layer": "back_limbs",    "mirror_segment": "seg_right_claw_inner_back"},
+    "seg_right_claw_inner_back":  {"part": "right_claw_inner",  "layer": "back_limbs",    "mirror_segment": "seg_left_claw_inner_back",  "flip_reserve": true},
+    "seg_left_claw_middle_back":  {"part": "left_claw_middle",  "layer": "back_limbs",    "mirror_segment": "seg_right_claw_middle_back"},
+    "seg_right_claw_middle_back": {"part": "right_claw_middle", "layer": "back_limbs",    "mirror_segment": "seg_left_claw_middle_back", "flip_reserve": true},
+    "seg_left_claw_outer_back":   {"part": "left_claw_outer",   "layer": "back_limbs",    "mirror_segment": "seg_right_claw_outer_back"},
+    "seg_right_claw_outer_back":  {"part": "right_claw_outer",  "layer": "back_limbs",    "mirror_segment": "seg_left_claw_outer_back",  "flip_reserve": true},
+    "seg_trunk":                  {"part": "trunk",             "layer": "body",          "mirror_segment": null},
+    "seg_head_face":              {"part": "head_face",         "layer": "body",          "mirror_segment": null},
+    "seg_canopy":                 {"part": "canopy",            "layer": "body",          "mirror_segment": null},
+    "seg_root_right":             {"part": "root_right",        "layer": "body",          "mirror_segment": "seg_root_left"},
+    "seg_root_center":            {"part": "root_center",       "layer": "body",          "mirror_segment": null},
+    "seg_root_left":              {"part": "root_left",         "layer": "body",          "mirror_segment": "seg_root_right"},
+    "seg_right_forearm_front":    {"part": "right_forearm",     "layer": "front_arms",    "mirror_segment": "seg_left_forearm_front"},
+    "seg_left_forearm_front":     {"part": "left_forearm",      "layer": "front_arms",    "mirror_segment": "seg_right_forearm_front",   "flip_reserve": true},
+    "seg_right_hand_front":       {"part": "right_hand",        "layer": "front_arms",    "mirror_segment": "seg_left_hand_front"},
+    "seg_left_hand_front":        {"part": "left_hand",         "layer": "front_arms",    "mirror_segment": "seg_right_hand_front",      "flip_reserve": true},
+    "seg_right_claw_outer_front": {"part": "right_claw_outer",  "layer": "front_arms",    "mirror_segment": "seg_left_claw_outer_front"},
+    "seg_left_claw_outer_front":  {"part": "left_claw_outer",   "layer": "front_arms",    "mirror_segment": "seg_right_claw_outer_front","flip_reserve": true},
+    "seg_right_claw_middle_front":{"part": "right_claw_middle", "layer": "front_arms",    "mirror_segment": "seg_left_claw_middle_front"},
+    "seg_left_claw_middle_front": {"part": "left_claw_middle",  "layer": "front_arms",    "mirror_segment": "seg_right_claw_middle_front","flip_reserve": true},
+    "seg_right_claw_inner_front": {"part": "right_claw_inner",  "layer": "front_arms",    "mirror_segment": "seg_left_claw_inner_front"},
+    "seg_left_claw_inner_front":  {"part": "left_claw_inner",   "layer": "front_arms",    "mirror_segment": "seg_right_claw_inner_front","flip_reserve": true},
+    "seg_hanging_vines":          {"part": "hanging_vines",     "layer": "front_details", "mirror_segment": null}
+  },
+  "underpaint_contracts": [
+    {
+      "layer": "body",
+      "segment": "seg_trunk",
+      "underpaint_grid": "underpaint/body.pgrid",
+      "underpaint_segments": "underpaint/body.segments",
+      "allowed_occluders": ["seg_right_forearm_front", "seg_right_hand_front", "seg_right_claw_inner_front", "seg_hanging_vines"],
+      "candidate_regions": [[42, 64, 12, 20], [45, 91, 6, 6], [40, 40, 24, 19]],
+      "expected_coverage_mask": "underpaint/body_trunk_expected.mask"
+    },
+    {
+      "layer": "body",
+      "segment": "seg_root_right",
+      "underpaint_grid": "underpaint/body.pgrid",
+      "underpaint_segments": "underpaint/body.segments",
+      "allowed_occluders": ["seg_right_claw_middle_front", "seg_right_claw_outer_front"],
+      "candidate_regions": [[30, 100, 13, 7]],
+      "expected_coverage_mask": "underpaint/body_root_right_expected.mask"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+# Frame 1: shoulder & arm disengage outward-left, cleanly revealing body shoulder & root_right underpaint
+move_part right_forearm by -1,0 --with-children

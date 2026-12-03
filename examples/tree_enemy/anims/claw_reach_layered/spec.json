@@ -1,0 +1,20 @@
+{
+  "name": "claw_reach_layered",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "loop": true,
+  "direction": "forward",
+  "anchor": "bottom",
+  "ppu": 16,
+  "pivot": "bottom",
+  "style": "smooth",
+  "frames": [
+    {"id": "f0", "base": "master", "duration_ms": 140, "kind": "key"},
+    {"id": "f1", "base": "f0", "patch": "f1.patch", "duration_ms": 110, "kind": "inbetween", "between": ["f0", "f2"]},
+    {"id": "f2", "base": "f0", "patch": "f2.patch", "duration_ms": 120, "kind": "key"},
+    {"id": "f3", "base": "f0", "patch": "f3.patch", "duration_ms": 160, "kind": "key", "events": ["claw_peak"]},
+    {"id": "f4", "base": "f0", "patch": "f4.patch", "duration_ms": 110, "kind": "inbetween", "between": ["f3", "f5"]},
+    {"id": "f5", "base": "f0", "patch": "f5.patch", "duration_ms": 110, "kind": "key"}
+  ]
+}

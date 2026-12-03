@@ -10,7 +10,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -39,6 +39,13 @@ from .anatomy import (
     verify_entry_contained,
 )
 from .grid import Grid, GridError, load_grid
+from .layers import (
+    apply_m2_patch,
+    inherit_m2_state,
+    init_m2_frame0,
+    load_layers,
+    verify_isolated_layer_replay,
+)
 from .palette import to_hex
 from .patch import apply_patch
 
@@ -104,6 +111,7 @@ class AnimSpec:
     layers: Optional[str] = None
     workspace_root: Optional[Path] = None
     anatomy_spec: Optional[AnatomySpec] = None
+    layers_spec: Optional[object] = None
     sprite_root: Optional[Path] = None
 
     @property
@@ -130,6 +138,7 @@ class ResolvedFrame:
     changed_vs_base: int
     empty_patch: bool  # frame has a patch file with no commands (an unfilled stub)
     m1_state: Optional[object] = None
+    m2_state: Optional[object] = None
 
 
 def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy: bool = False) -> AnimSpec:
@@ -156,8 +165,6 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
     layers_rel = None if ignore_anatomy else raw.get("layers")
     if layers_rel is not None and anat_rel is None:
         raise SpecError("layers-requires-anatomy: 'layers' requires 'anatomy' in spec.json", code="layers-requires-anatomy")
-    if layers_rel is not None:
-        raise SpecError("layers.json multi-layer mode is scheduled for Milestone M2", code="invalid-spec-field")
 
     anatomy_mode = anat_rel is not None or layers_rel is not None
     if anatomy_mode:
@@ -265,6 +272,29 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             valid_frame_ids={fs.id for fs in frames},
             bound_root=sprite_root,
         )
+        if layers_rel is not None:
+            for k_f, fs in enumerate(frames):
+                if k_f >= 1 and fs.grid is not None:
+                    raise SpecError(
+                        f"frame {fs.id!r}: non-Frame-0 flat 'grid' is forbidden in M2 multi-layer mode",
+                        code="invalid-spec-field",
+                    )
+                if k_f >= 1 and fs.parts is not None:
+                    raise SpecError(
+                        f"frame {fs.id!r}: 'parts' requires flat full-grid frame (forbidden in M2 multi-layer mode)",
+                        code="invalid-spec-field",
+                    )
+            layers_p = resolve_contained_file(res_dir_early, layers_rel, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+            layers_spec = load_layers(
+                str(layers_p),
+                workspace_root=w_root,
+                valid_frame_ids={fs.id for fs in frames},
+                bound_root=sprite_root,
+                anatomy_spec=anat_spec,
+            )
+            if layers_spec.anatomy_spec.path.resolve(strict=True) != anat_p:
+                raise SpecError("invalid-spec-field: layers.json anatomy does not match spec.json anatomy", code="invalid-spec-field")
+            spec.layers_spec = layers_spec
         spec.workspace_root = w_root
         spec.anatomy_spec = anat_spec
         spec.sprite_root = sprite_root
@@ -272,6 +302,8 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
 
 
 def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
+    if spec.layers_spec is not None:
+        return _resolve_frames_m2(spec)
     if spec.anatomy_spec is not None:
         return _resolve_frames_m1(spec)
 
@@ -382,6 +414,50 @@ def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
                 changed = 0
         by_id[fs.id] = st
         out.append(ResolvedFrame(fs, st.grid, changed, empty, m1_state=st))
+    return out
+
+
+def _resolve_frames_m2(spec: AnimSpec) -> List[ResolvedFrame]:
+    lspec = spec.layers_spec
+    assert lspec is not None
+    anat = lspec.anatomy_spec
+    st0 = init_m2_frame0(lspec)
+    by_id = {"master": st0}
+    out: List[ResolvedFrame] = []
+
+    for idx_f, fs in enumerate(spec.frames):
+        empty = False
+        if fs.grid is not None:
+            if idx_f >= 1:
+                raise SpecError(f"frame {fs.id!r}: non-Frame-0 flat 'grid' is forbidden in M2", code="invalid-spec-field")
+            g = load_grid(str(spec.dir / fs.grid), anat.master_grid.palette)
+            if not bool((g.data == anat.master_grid.data).all()):
+                raise SpecError("frame 0 grid differs from master.pgrid in M2", code="invalid-spec-field")
+            st = init_m2_frame0(lspec)
+            changed = 0
+        else:
+            if fs.base not in by_id:
+                raise SpecError(
+                    f"frame {fs.id!r}: base {fs.base!r} is not 'master' or an earlier frame id (known: {', '.join(by_id)})"
+                )
+            base_st = by_id[fs.base]
+            if fs.patch:
+                patch_path = spec.dir / fs.patch
+                if not patch_path.exists():
+                    raise SpecError(f"frame {fs.id!r}: patch file not found: {fs.patch}")
+                try:
+                    m2_res = apply_m2_patch(base_st, patch_path.read_text(encoding="utf-8"), lspec, fs.id)
+                except PatchError as exc:
+                    raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
+                st = m2_res.state
+                st.base_id = fs.base
+                changed = m2_res.changed_pixels
+                empty = m2_res.commands == 0
+            else:
+                st = inherit_m2_state(base_st, fs.base, lspec)
+                changed = 0
+        by_id[fs.id] = st
+        out.append(ResolvedFrame(fs, st.grid, changed, empty, m2_state=st))
     return out
 
 
@@ -560,6 +636,7 @@ def build(
     only_keys: bool = False,
     workspace_root: Optional[str] = None,
     require_lock: bool = False,
+    hide_layers: Optional[Sequence[str]] = None,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -569,6 +646,8 @@ def build(
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
     frames = resolve_frames(spec)
+    replay_findings: List[dict] = []
+    hidden_out_dir: Optional[Path] = None
     out = Path(out_dir) if out_dir else spec.dir / "out"
     if only_keys:
         frames = keys_only(frames)
@@ -589,17 +668,44 @@ def build(
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
     diff_path = out / f"{spec.name}_diff.png"
     write_diff_sheet(frames, diff_path, sc)
+
+    if hide_layers:
+        if spec.layers_spec is None:
+            raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
+        if only_keys:
+            raise SpecError("--hide-layer cannot be combined with --keys-only", code="invalid-spec-field")
+        iso_states, replay_findings = verify_isolated_layer_replay(spec, frames, hide_layers)
+        hidden_slug = "_".join(hide_layers)
+        hidden_out_dir = out / f"hidden_{hidden_slug}"
+        (hidden_out_dir / "frames").mkdir(parents=True, exist_ok=True)
+        h_frames: List[ResolvedFrame] = []
+        for idx_h, (f_orig, st_iso) in enumerate(zip(frames, iso_states)):
+            rf_h = ResolvedFrame(f_orig.spec, st_iso.grid, 0 if idx_h == 0 else int((st_iso.grid.data != iso_states[idx_h - 1].grid.data).sum()), f_orig.empty_patch, m2_state=st_iso)
+            rf_h.grid.to_image(1).save(hidden_out_dir / "frames" / f"{spec.name}_{idx_h:02d}.png")
+            (hidden_out_dir / "frames" / f"{spec.name}_{idx_h:02d}.pgrid").write_text(rf_h.grid.to_text(), encoding="utf-8")
+            h_frames.append(rf_h)
+        h_sheet = hidden_out_dir / f"{spec.name}.png"
+        h_size = write_sheet(h_frames, h_sheet, columns)
+        (hidden_out_dir / f"{spec.name}.json").write_text(
+            json.dumps(sheet_json(spec, h_frames, h_sheet.name, h_size), indent=2), encoding="utf-8"
+        )
+        write_gif(h_frames, hidden_out_dir / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
+        write_contact_sheet(h_frames, hidden_out_dir / f"{spec.name}_contact.png", sc)
+        write_diff_sheet(h_frames, hidden_out_dir / f"{spec.name}_diff.png", sc)
+
     crops: List[Path] = []
     if spec.anatomy_spec is not None and not only_keys:
         from .animlint import lint_animation
 
         anat_rep = lint_animation(spec, frames)
-        crops = render_failure_crops(frames, anat_rep["findings"], out)
+        crops = render_failure_crops(frames, list(anat_rep["findings"]) + replay_findings, out)
     return {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
         "out_dir": str(out),
+        "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
+        "replay_findings": replay_findings,
         "files": {
             "sheet": str(sheet_png),
             "json": str(out / f"{spec.name}.json"),

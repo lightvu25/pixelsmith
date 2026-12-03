@@ -1,0 +1,2 @@
+# Frame 5: final recovery step back to Frame 0 rest
+move_part right_forearm by -1,0 --with-children
