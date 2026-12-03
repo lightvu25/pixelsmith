@@ -1,0 +1,331 @@
+{
+  "schema": "pixelsmith-m1c-eval-report/1",
+  "git_base_commit": "98255fd2416701cce821bf59c25dbf516a9447f5",
+  "command": "$env:PYTHONPATH=\"src\"; python C:\\Users\\VuQuang\\.gemini\\antigravity\\brain\\c91ed1b6-84b1-4ad6-8b88-d29ddb681c84\\scratch\\run_m1c_eval.py",
+  "exit_code": 0,
+  "hashes": {
+    "freeze_manifest_sha256": "740d59d39880c2380748cc7ac4f0231f69bedec7ab3159f76529b1ab978fc7df",
+    "frozen_params_sha256": "63b5720df75f8e3112162fbe2add3bc65689c75652704245683c5730b150765e",
+    "frozen_params_canonical_sha256": "a1e7acbe18c46c081b7e4c3e1383b09f8135bda0972e898216ae4834dd8904b8",
+    "predictions_file_sha256": "17ee3c455f8caa69c44634e1c32a7b553e1342060b3cbc2ca1d79fe2e4fa77b2",
+    "predictions_canonical_sha256": "a04b034815c3f86a8e184e9b8b60195b7557a7d7c851de9a2cb4599620c88a4e",
+    "baseline_v0_2_0_sha256": "bb156ae5e30847c9e57a8e92a881c9b10c88d343df6cb1349079fbce34f2e8bf"
+  },
+  "override_audit": {
+    "forbidden_spec_overrides": 0,
+    "runtime_param_overrides": 0,
+    "cli_ignore_flags": 0,
+    "cases_audited": [
+      "aho_01",
+      "aho_02",
+      "aho_03",
+      "aho_04",
+      "aho_05",
+      "aho_06",
+      "aho_07",
+      "aho_08"
+    ]
+  },
+  "provenance_limitation": "M1a earlier baseline reporting (evals/corpus/baseline_anatomy_v0_2_0.json) recorded case-level matched_expected in an earlier session, so complete project-wide blindness across all historical sessions is not claimed. This M1c evaluation ran in a fresh zero-context subagent session with no prior baseline case labels, verified frozen hashes and zero overrides before evaluation, and persisted and SHA-256-hashed m1c_held_out_predictions.json on disk before opening expected.json.",
+  "summary": {
+    "total": 8,
+    "exact_matches": 8,
+    "strict_set_equal_matches": 8,
+    "clean_false_positives": 0,
+    "defect_recall": 4,
+    "meets_m1_4_targets": true
+  },
+  "cases": [
+    {
+      "id": "aho_01",
+      "sprite": "ho_automaton",
+      "category": "defect",
+      "expect_warn": true,
+      "expected_codes": [
+        "forbidden-contact"
+      ],
+      "predicted_codes": [
+        "forbidden-contact"
+      ],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": [
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hips' makes forbidden contact with 'hand_l' at (np.int64(7), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              7,
+              14
+            ],
+            [
+              7,
+              15
+            ],
+            [
+              7,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hips' makes forbidden contact with 'hand_r' at (np.int64(12), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              12,
+              14
+            ],
+            [
+              12,
+              15
+            ],
+            [
+              12,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hand_l' makes forbidden contact with 'hips' at (np.int64(6), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              6,
+              14
+            ],
+            [
+              6,
+              15
+            ],
+            [
+              6,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hand_r' makes forbidden contact with 'hips' at (np.int64(13), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              13,
+              14
+            ],
+            [
+              13,
+              15
+            ],
+            [
+              13,
+              16
+            ]
+          ]
+        }
+      ],
+      "expected_frames": [
+        "f2"
+      ],
+      "frames_matched": true
+    },
+    {
+      "id": "aho_02",
+      "sprite": "ho_automaton",
+      "category": "clean_deformation",
+      "expect_warn": false,
+      "expected_codes": [],
+      "predicted_codes": [],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": []
+    },
+    {
+      "id": "aho_03",
+      "sprite": "ho_arachnid",
+      "category": "clean_deformation",
+      "expect_warn": false,
+      "expected_codes": [],
+      "predicted_codes": [],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": []
+    },
+    {
+      "id": "aho_04",
+      "sprite": "ho_gargoyle",
+      "category": "defect",
+      "expect_warn": true,
+      "expected_codes": [
+        "new-part-hole"
+      ],
+      "predicted_codes": [
+        "new-part-hole"
+      ],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": [
+        {
+          "level": "warn",
+          "code": "new-part-hole",
+          "message": "frame (f1): 'body' has 1 new/split enclosed hole(s) at (11, 10).",
+          "frame": "f1",
+          "coords_count": 4,
+          "coords_sample": [
+            [
+              11,
+              10
+            ],
+            [
+              11,
+              11
+            ],
+            [
+              12,
+              10
+            ],
+            [
+              12,
+              11
+            ]
+          ]
+        }
+      ],
+      "expected_frames": [
+        "f1"
+      ],
+      "frames_matched": true
+    },
+    {
+      "id": "aho_05",
+      "sprite": "ho_gargoyle",
+      "category": "clean_deformation",
+      "expect_warn": false,
+      "expected_codes": [],
+      "predicted_codes": [],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": []
+    },
+    {
+      "id": "aho_06",
+      "sprite": "ho_construct",
+      "category": "defect",
+      "expect_warn": true,
+      "expected_codes": [
+        "part-area-drift"
+      ],
+      "predicted_codes": [
+        "part-area-drift"
+      ],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": [
+        {
+          "level": "warn",
+          "code": "part-area-drift",
+          "message": "frame (f1): 'crown' area is 8px vs 16px at f0 (50% > tol 15%).",
+          "frame": "f1",
+          "coords_count": 8,
+          "coords_sample": [
+            [
+              8,
+              4
+            ],
+            [
+              9,
+              4
+            ],
+            [
+              10,
+              4
+            ],
+            [
+              11,
+              4
+            ],
+            [
+              8,
+              5
+            ]
+          ]
+        }
+      ],
+      "expected_frames": [
+        "f1"
+      ],
+      "frames_matched": true
+    },
+    {
+      "id": "aho_07",
+      "sprite": "ho_arachnid",
+      "category": "defect",
+      "expect_warn": true,
+      "expected_codes": [
+        "topology-change"
+      ],
+      "predicted_codes": [
+        "topology-change"
+      ],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": [
+        {
+          "level": "warn",
+          "code": "topology-change",
+          "message": "frame (f1): 'leg_bl' has 2 components (max 1).",
+          "frame": "f1",
+          "coords_count": 15,
+          "coords_sample": [
+            [
+              4,
+              4
+            ],
+            [
+              5,
+              4
+            ],
+            [
+              6,
+              4
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        }
+      ],
+      "expected_frames": [
+        "f1"
+      ],
+      "frames_matched": true
+    },
+    {
+      "id": "aho_08",
+      "sprite": "ho_construct",
+      "category": "clean_deformation",
+      "expect_warn": false,
+      "expected_codes": [],
+      "predicted_codes": [],
+      "exact_match": true,
+      "strict_set_equal": true,
+      "findings": []
+    }
+  ]
+}

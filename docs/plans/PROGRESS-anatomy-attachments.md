@@ -55,3 +55,35 @@
   - `evals/corpus/baseline_anatomy_v0_2_0.json`: `BB156AE5E30847C9E57A8E92A881C9B10C88D343DF6CB1349079FBCE34F2E8BF`
   - `docs/plans/PLAN-anatomy-attachments-R5.5*.md`: all 4 SHA-256 digests unchanged.
 - **Deviations**: None (`anatomy_held_out/` unread; `examples/tree_enemy/` untouched; `master_x4.png` untracked).
+
+---
+
+## Commit `M1c`: One-Shot `M1.4` Evaluation & Tree Enemy Human Review
+- **History**: Direct on `main` over `M1a` (`d5443011b44bc17626f2c2b710c7261370614c77`) and `M1b` (`98255fd2416701cce821bf59c25dbf516a9447f5`); `M1c` commit hash recorded via `git log -1` (reported verbatim in the M1c completion report).
+- **Files added/modified**:
+  - `[NEW] evals/corpus/m1c_held_out_predictions.json` (raw `SHA256: 17EE3C455F8CAA69C44634E1C32A7B553E1342060B3CBC2CA1D79FE2E4FA77B2`, canonical `a04b034815c3f86a8e184e9b8b60195b7557a7d7c851de9a2cb4599620c88a4e`)
+  - `[NEW] evals/corpus/m1c_held_out_eval_report.json` (raw `SHA256: CE81DD4A2BCE9A5301D8DB91648911D36227694AA4081A08B5D5BFBA14831AAB`)
+  - `[NEW] examples/tree_enemy/anatomy.json` (canonical `pixelsmith-anatomy/1`, 18 parts, 17 joints, 3 localized `overlaps[]`, Group-A symmetric mirror contracts, 0 blanket whitelisting)
+  - `[NEW] examples/tree_enemy/master.parts` (128x128 `pixelsmith-parts v1`, all 6,655 opaque pixels mapped cleanly across 18 parts with 0 `UNKNOWN` and 0 Frame-0 holes)
+  - `[NEW] examples/tree_enemy/anatomy.lock.json` (`pixelsmith anatomy lock`, `mode: "m1"`)
+  - `[NEW] examples/tree_enemy/anims/claw_reach/{spec.json, f1.patch, f2.patch, f3.patch, f4.patch, f5.patch}` (6-frame 750ms `claw_reach` loop exercising `move_part`, localized `overlaps[]` + `expose`, and `restore trunk from f0`)
+  - `[MODIFY] tests/test_evals.py` (`test_m1c_held_out_one_shot_and_tree_enemy_rig` gate incl. `R55-04(a)`/`R55-04(b)`)
+  - `[MODIFY] docs/plans/PROGRESS-anatomy-attachments.md`
+- **One-shot untuned `M1.4` held-out evaluation (`evals/corpus/anatomy_held_out/`)**:
+  - Executed in a fresh zero-context subagent (`c34b7997-e6e5-4e85-898e-17cea2e323b2`), command `$env:PYTHONPATH="src"; python ...\run_m1c_eval.py`, exit `0`.
+  - **Pre-label verification & ordering**: Verified raw SHA-256 of `freeze_manifest.json` (`740D59D39880C2380748CC7AC4F0231F69BEDEC7AB3159F76529B1AB978FC7DF`) + 51/51 canonical file hashes, verified all 10 Tier-3 constants against `anatomy_params_frozen.json`, audited `0` runtime/per-spec/`--ignore` overrides across `aho_01`..`aho_08`, persisted and hashed `m1c_held_out_predictions.json` strictly before opening `expected.json`.
+  - **Score**: `total: 8`, `exact_matches: 8` (`8/8` strict set-equal), `clean_false_positives: 0` (`0/4`), `defect_recall: 4` (`4/4`), `meets_m1_4_targets: true` (`>= 7/8` exact, `<= 1/4` clean FP).
+  - **Per-case predicted vs expected**: `aho_01`: `["forbidden-contact"]` == `["forbidden-contact"]`; `aho_02`: `[]` == `[]`; `aho_03`: `[]` == `[]`; `aho_04`: `["new-part-hole"]` == `["new-part-hole"]`; `aho_05`: `[]` == `[]`; `aho_06`: `["part-area-drift"]` == `["part-area-drift"]`; `aho_07`: `["topology-change"]` == `["topology-change"]`; `aho_08`: `[]` == `[]`.
+  - **Provenance limitation note**: `M1a`'s earlier `evals/corpus/baseline_anatomy_v0_2_0.json` recorded case-level `matched_expected` in a prior session, so complete project-wide blindness across all historical sessions is not claimed; `M1c` used a fresh zero-context subagent and froze `m1c_held_out_predictions.json` before reading `expected.json` to prevent further leakage or tuning.
+- **Verification commands & exit codes**:
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anatomy check examples/tree_enemy/anatomy.json --strict`: exit `0` (`anatomy 128x128: 18 parts, 17 joints`, 0 warnings)
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim lint examples/tree_enemy/anims/claw_reach/spec.json --strict`: exit `0` (`6 frames, 750ms total`, 0 warnings)
+  - `$env:PYTHONPATH="src"; python -m pixelsmith.cli anim build examples/tree_enemy/anims/claw_reach/spec.json -o $env:TEMP\ps_m1c_claw_reach --strict --require-lock`: exit `0`
+  - `$env:PYTHONPATH="src"; python -m pytest -q`: `233 passed in 17.45s`, exit `0`
+- **Generated human-review preview**:
+  - `C:\Users\VuQuang\AppData\Local\Temp\ps_m1c_claw_reach\claw_reach.gif` (37,063 bytes; copied to artifact directory `C:\Users\VuQuang\.gemini\antigravity\brain\c91ed1b6-84b1-4ad6-8b88-d29ddb681c84\claw_reach.gif`, plus `claw_reach_contact.png`).
+- **Preserved hashes verified unchanged (SHA-256)**:
+  - `evals/corpus/anatomy_params_frozen.json`: `63B5720DF75F8E3112162FBE2ADD3BC65689C75652704245683C5730B150765E`
+  - `evals/corpus/anatomy_held_out/freeze_manifest.json`: `740D59D39880C2380748CC7AC4F0231F69BEDEC7AB3159F76529B1AB978FC7DF`
+  - `evals/corpus/baseline_anatomy_v0_2_0.json`: `BB156AE5E30847C9E57A8E92A881C9B10C88D343DF6CB1349079FBCE34F2E8BF`
+- **Deviations / Notes**: Initial `claw_reach/spec.json` draft used `"ms"` instead of AnimSpec's `"duration_ms"`, causing `load_spec` to default all 6 frames to `100ms` (`600ms`); corrected to `"duration_ms"` (`750ms` total slow-in/peak/follow-through) before re-running all CLI builds, `pytest -q`, and committing `M1c`. On `f1`–`f3`, M1 Flat Mode (`expose`) intentionally exposes transparent pixels where `right_hand`/`right_claw_*` lifted off overlapping `trunk`/`root_right` cells (underpainted layers are deferred to `M2`). `master_x4.png`, `examples/player/`, and all `docs/plans/PLAN-*` remain untracked/untouched. **STOPPED for owner review before `M2`.**

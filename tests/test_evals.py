@@ -1208,5 +1208,108 @@ def test_m1b_frozen_params_runtime_parity_and_calibration(tmp_path):
     assert (exact, clean_fp, defect_recall) == (10, 0, 5), (exact, clean_fp, defect_recall)
 
 
+def test_m1c_held_out_one_shot_and_tree_enemy_rig(tmp_path):
+    """M1c gate: untuned one-shot held-out evaluation integrity + canonical Tree Enemy R55-04 & claw_reach."""
+    from pixelsmith import anatomy as anat
+
+    pred_path = CORPUS / "m1c_held_out_predictions.json"
+    rep_path = CORPUS / "m1c_held_out_eval_report.json"
+    params_path = CORPUS / "anatomy_params_frozen.json"
+    fm_path = CORPUS / "anatomy_held_out" / "freeze_manifest.json"
+    assert pred_path.exists(), f"missing {pred_path}"
+    assert rep_path.exists(), f"missing {rep_path}"
+
+    preds = json.loads(pred_path.read_text(encoding="utf-8"))
+    report = json.loads(rep_path.read_text(encoding="utf-8"))
+    _check_no_approval_keys(preds)
+    _check_no_approval_keys(report)
+
+    assert preds["schema"] == "pixelsmith-m1c-predictions/1"
+    assert report["schema"] == "pixelsmith-m1c-eval-report/1"
+    assert report["override_audit"] == {
+        "forbidden_spec_overrides": 0,
+        "runtime_param_overrides": 0,
+        "cli_ignore_flags": 0,
+        "cases_audited": [f"aho_0{i}" for i in range(1, 9)],
+    }
+
+    fm_raw_sha = hashlib.sha256(fm_path.read_bytes()).hexdigest()
+    params_raw_sha = hashlib.sha256(params_path.read_bytes()).hexdigest()
+    pred_raw_sha = hashlib.sha256(pred_path.read_bytes()).hexdigest()
+    assert preds["freeze_manifest_sha256"] == fm_raw_sha
+    assert preds["frozen_params_sha256"] == params_raw_sha
+    assert report["hashes"]["freeze_manifest_sha256"] == fm_raw_sha
+    assert report["hashes"]["frozen_params_sha256"] == params_raw_sha
+    assert report["hashes"]["predictions_file_sha256"] == pred_raw_sha
+    assert report["hashes"]["predictions_canonical_sha256"] == _canonical_sha256(pred_path)
+    assert "provenance_limitation" in report and "baseline_anatomy_v0_2_0.json" in report["provenance_limitation"]
+
+    # Live reproducibility against frozen M1 defaults
+    pred_by_id = {c["id"]: c for c in preds["cases"]}
+    entries = json.loads((CORPUS / "anatomy_held_out" / "expected.json").read_text(encoding="utf-8"))
+    assert len(entries) == 8
+    exact = clean_fp = defect_recall = 0
+    for item in entries:
+        cid = item["id"]
+        sp = load_spec(str(CORPUS / "anatomy_held_out" / cid / "spec.json"), workspace_root=str(ROOT))
+        rep = lint_animation(sp, resolve_frames(sp))
+        got = sorted({f["code"] for f in rep["findings"] if f["level"] == "warn"})
+        assert pred_by_id[cid]["predicted_codes"] == got
+        req = set(item["expect_codes"])
+        if item["expect_warn"]:
+            if req.issubset(got) and got:
+                defect_recall += 1
+                exact += 1
+        else:
+            if not got:
+                exact += 1
+            else:
+                clean_fp += 1
+    assert exact >= 7 and clean_fp <= 1, (exact, clean_fp, defect_recall)
+    assert report["summary"]["exact_matches"] == exact
+    assert report["summary"]["clean_false_positives"] == clean_fp
+    assert report["summary"]["defect_recall"] == defect_recall
+    assert report["summary"]["meets_m1_4_targets"] is True
+
+    # R55-04(a): canonical Tree Enemy anatomy check --strict passes with 0 warnings
+    tree_anat = ROOT / "examples" / "tree_enemy" / "anatomy.json"
+    f0_rep = anat.check_anatomy_f0(str(tree_anat), workspace_root=str(ROOT))
+    assert f0_rep["ok"] is True
+    assert f0_rep["parts"] == 18
+    assert f0_rep["joints"] == 17
+    assert [f for f in f0_rep["findings"] if f["level"] == "warn"] == []
+
+    # R55-04(b): 1 stray claw pixel touching trunk at (50, 92) outside ov_right_claw_inner_trunk [45,93,6,4] fails
+    ws_neg = tmp_path / "r55_04b"
+    ws_neg.mkdir()
+    (ws_neg / ".git").mkdir()
+    for fname in ("master.pgrid", "anatomy.json"):
+        (ws_neg / fname).write_bytes((ROOT / "examples" / "tree_enemy" / fname).read_bytes())
+    anat_loaded = anat.load_anatomy(str(tree_anat), workspace_root=str(ROOT))
+    bad_pg = anat_loaded.parts_grid.copy()
+    bad_pg[92, 50] = anat_loaded.part_to_idx["right_claw_inner"]
+    anat.save_parts_grid(str(ws_neg / "master.parts"), bad_pg, anat_loaded.part_names)
+    bad_rep = anat.check_anatomy_f0(str(ws_neg / "anatomy.json"), workspace_root=ws_neg)
+    assert bad_rep["ok"] is False
+    bad_codes = {f["code"] for f in bad_rep["findings"] if f["level"] == "warn"}
+    assert {"wrong-parent", "forbidden-contact"}.issubset(bad_codes), bad_codes
+
+    # Canonical Tree Enemy claw_reach: lock passes + 0 lint warnings + master_x4.png remains untracked
+    claw_spec_path = ROOT / "examples" / "tree_enemy" / "anims" / "claw_reach" / "spec.json"
+    anat.verify_anatomy_lock(str(claw_spec_path), workspace_root=str(ROOT))
+    sp_claw = load_spec(str(claw_spec_path), workspace_root=str(ROOT))
+    claw_rep = lint_animation(sp_claw, resolve_frames(sp_claw))
+    assert [f for f in claw_rep["findings"] if f["level"] == "warn"] == []
+    tracked_x4 = subprocess.run(
+        ["git", "ls-files", "examples/tree_enemy/master_x4.png"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert tracked_x4.stdout.strip() == ""
+
+
+
 
 

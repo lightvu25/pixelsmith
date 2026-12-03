@@ -1,0 +1,43 @@
+{
+  "name": "claw_reach",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "loop": true,
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 170
+    },
+    {
+      "id": "f1",
+      "base": "master",
+      "patch": "f1.patch",
+      "duration_ms": 100
+    },
+    {
+      "id": "f2",
+      "base": "master",
+      "patch": "f2.patch",
+      "duration_ms": 90
+    },
+    {
+      "id": "f3",
+      "base": "master",
+      "patch": "f3.patch",
+      "duration_ms": 180
+    },
+    {
+      "id": "f4",
+      "base": "f3",
+      "patch": "f4.patch",
+      "duration_ms": 110
+    },
+    {
+      "id": "f5",
+      "base": "master",
+      "patch": "f5.patch",
+      "duration_ms": 100
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# Recoil recovery toward idle
+move_part right_hand by -1,0 --with-children --over
+expose 45,93,6,4
+expose 36,100,7,7
+expose 30,103,5,4

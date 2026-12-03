@@ -1,0 +1,13 @@
+{
+  "schema": "pixelsmith-rig-lock/1",
+  "mode": "m1",
+  "canonicalization": {
+    "text": "utf8-lf",
+    "json": "utf8-sorted-keys-compact"
+  },
+  "files": {
+    "anatomy.json": "d9eb5c6155ec285d7168d9cad1d1b3f6649f0069929a9624ece0bea6241a01de",
+    "master.parts": "376ce151e4d6f0bc84b18af7ec8cccc34e3b95a91610395a16e765b9d4f9eea1",
+    "master.pgrid": "71b362e357da717cd891b4f8e9551dfb30feacbb2648027e93c3d6db8b4bd8fa"
+  }
+}

@@ -1,0 +1,7 @@
+# Peak claw reach: outer claw splays wide while head holds lunge
+move_part right_hand by -2,0 --with-children --over
+move_part right_claw_outer by -1,0 --self-only --over
+move_part head_face by -1,0 --self-only --over
+expose 45,93,6,4
+expose 36,100,7,7
+expose 30,103,5,4

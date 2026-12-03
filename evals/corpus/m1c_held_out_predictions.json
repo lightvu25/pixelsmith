@@ -1,0 +1,227 @@
+{
+  "schema": "pixelsmith-m1c-predictions/1",
+  "git_base_commit": "98255fd2416701cce821bf59c25dbf516a9447f5",
+  "freeze_manifest_sha256": "740d59d39880c2380748cc7ac4f0231f69bedec7ab3159f76529b1ab978fc7df",
+  "frozen_params_sha256": "63b5720df75f8e3112162fbe2add3bc65689c75652704245683c5730b150765e",
+  "cases": [
+    {
+      "id": "aho_01",
+      "predicted_codes": [
+        "forbidden-contact"
+      ],
+      "findings": [
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hips' makes forbidden contact with 'hand_l' at (np.int64(7), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              7,
+              14
+            ],
+            [
+              7,
+              15
+            ],
+            [
+              7,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hips' makes forbidden contact with 'hand_r' at (np.int64(12), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              12,
+              14
+            ],
+            [
+              12,
+              15
+            ],
+            [
+              12,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hand_l' makes forbidden contact with 'hips' at (np.int64(6), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              6,
+              14
+            ],
+            [
+              6,
+              15
+            ],
+            [
+              6,
+              16
+            ]
+          ]
+        },
+        {
+          "level": "warn",
+          "code": "forbidden-contact",
+          "message": "frame (f2): 'hand_r' makes forbidden contact with 'hips' at (np.int64(13), np.int64(14)).",
+          "frame": "f2",
+          "coords_count": 3,
+          "coords_sample": [
+            [
+              13,
+              14
+            ],
+            [
+              13,
+              15
+            ],
+            [
+              13,
+              16
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aho_02",
+      "predicted_codes": [],
+      "findings": []
+    },
+    {
+      "id": "aho_03",
+      "predicted_codes": [],
+      "findings": []
+    },
+    {
+      "id": "aho_04",
+      "predicted_codes": [
+        "new-part-hole"
+      ],
+      "findings": [
+        {
+          "level": "warn",
+          "code": "new-part-hole",
+          "message": "frame (f1): 'body' has 1 new/split enclosed hole(s) at (11, 10).",
+          "frame": "f1",
+          "coords_count": 4,
+          "coords_sample": [
+            [
+              11,
+              10
+            ],
+            [
+              11,
+              11
+            ],
+            [
+              12,
+              10
+            ],
+            [
+              12,
+              11
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aho_05",
+      "predicted_codes": [],
+      "findings": []
+    },
+    {
+      "id": "aho_06",
+      "predicted_codes": [
+        "part-area-drift"
+      ],
+      "findings": [
+        {
+          "level": "warn",
+          "code": "part-area-drift",
+          "message": "frame (f1): 'crown' area is 8px vs 16px at f0 (50% > tol 15%).",
+          "frame": "f1",
+          "coords_count": 8,
+          "coords_sample": [
+            [
+              8,
+              4
+            ],
+            [
+              9,
+              4
+            ],
+            [
+              10,
+              4
+            ],
+            [
+              11,
+              4
+            ],
+            [
+              8,
+              5
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aho_07",
+      "predicted_codes": [
+        "topology-change"
+      ],
+      "findings": [
+        {
+          "level": "warn",
+          "code": "topology-change",
+          "message": "frame (f1): 'leg_bl' has 2 components (max 1).",
+          "frame": "f1",
+          "coords_count": 15,
+          "coords_sample": [
+            [
+              4,
+              4
+            ],
+            [
+              5,
+              4
+            ],
+            [
+              6,
+              4
+            ],
+            [
+              4,
+              5
+            ],
+            [
+              5,
+              5
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aho_08",
+      "predicted_codes": [],
+      "findings": []
+    }
+  ]
+}
