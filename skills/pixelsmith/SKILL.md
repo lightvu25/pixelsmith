@@ -8,64 +8,65 @@ description: Make clean, palette-limited pixel art sprites and smooth, consisten
 LLM agents are bad at placing pixels by coordinate and good at deciding what should change.
 So scripts do the mechanical work, and you make the art decisions on a small text grid.
 
-**Rules that make this work**
-1. Work on `.pgrid` text grids (one character per pixel, `.` = transparent). A pixel can never be off-palette.
-2. Derive frames by **patching** a base frame. Never redraw a frame from scratch; that causes drift.
-3. After every step, run a lint command and fix only what it flags.
-4. Never invent colors or settings. They come from the user, `brief.json`, or `style.json`.
-5. **Visually inspect, test, and rework before showing the user.** Read every rendered PNG (`from-grid`, `*_contact.png`, `frames/*.png`) and check every pose yourself: verify silhouettes, proportions, and joint/attachment points stay consistent across rotation and motion (e.g., a hammer stays a symmetric hammer at every angle and never morphs into a hatchet). Rework flawed sprites or poses before publishing or asking for review.
+**Core rules**
+1. Work on `.pgrid` text grids (one character per pixel, `.` = transparent); pixels stay on-palette. Derive frames by **patching** a base frame (`references/patch-format.md`), never redrawing from scratch.
+2. Never invent colors or settings. They come from the user, `brief.json`, or `style.json`.
+3. **Strict PASS reuse & invalidation:** Reuse a PASS only if **zero relevant inputs, patches, specs, rigs, masks, configuration, and generated outputs have changed** since it. Any relevant edit—including 1px pixel edits or timing changes—invalidates affected checks and requires rerunning them.
+4. **No duplicate unchanged lints:** `pixelsmith anim build` runs animation lint by default. Do not run a duplicate `pixelsmith anim lint` after an unchanged successful build with equivalent inputs/options; use `anim lint` as a fast read-only check while iterating before rebuilding.
+5. **Text-grid diagnosis vs. full-resolution visual review:** Use `pixelsmith show GRID --region X,Y,W,H` for bounded **text-grid/coordinate** inspection (prefer it over dumping large `.pgrid` files). It is **not** a cropped PNG preview and never replaces rendered full-resolution PNG review.
+6. **Visually inspect, test, and rework before showing the user.** Review the master sprite at full resolution, every key pose at full resolution, all animation frames (never sample: inspect `*_contact.png`, `*_diff.png`, and individual `frames/*.png`), and the 5-panel `layers preview` for layered rigs. Verify silhouettes, proportions, and joint/attachment points stay consistent across rotation and motion (e.g., a hammer stays symmetric and never morphs into a hatchet). Rework flawed poses before publishing or asking for review.
+7. **Load only needed references once:** Use the routing table below to load only the minimum references for the active task; do not reread unchanged references within the same task.
 
 ## 0. Settings: ask, don't guess
 
-Run `pixelsmith --version` (if missing, `pip install .` in this repo). Then look for `brief.json`.
+Run `pixelsmith --version` once per session if CLI availability is unconfirmed (if missing, `pip install .` in this repo). Then look for `brief.json`.
 
 1. No brief yet: `pixelsmith brief init`.
-2. `pixelsmith brief ask` lists every unset field with its options and default. **Put these to the user in one batch**, offering the defaults. Required: description, size, palette. Everything else has a default the user can accept.
+2. `pixelsmith brief ask` lists every unset field with its options and default. **Put these to the user in one batch**, offering the defaults. Required: description, size, palette.
 3. Record answers with `pixelsmith brief set key=value ...` (for example `size=32x32 palette=sweetie16 outline=selective style=smooth`), then `pixelsmith brief check`.
-4. `pixelsmith brief show` prints the effective settings. Details: `references/brief.md`.
+4. `pixelsmith brief show` prints effective settings (details: `references/brief.md`).
 
-Palette advice to offer: `sweetie16` (16 colors, versatile), `pico8`, `gameboy` (4), or `extract:8` (colors taken from a reference). Fewer colors read as cleaner pixel art.
-
-For a whole project, `pixelsmith init <dir> --palette ... --size ... --ppu ...` writes `style.json`; the brief fills unset values from it.
+Palette advice to offer: `sweetie16` (16 colors, versatile), `pico8`, `gameboy` (4), or `extract:8` (from a reference). For a whole project, `pixelsmith init <dir> --palette ... --size ... --ppu ...` writes `style.json`; the brief fills unset values from it.
 
 ## 1. Master sprite
 
-- **User gave an image:** `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json` (if `init=PATH` is already set in `brief.json`, `IMG` may be omitted; add `--size WxH` if grid detection fails; pass `--no-remove-bg` to keep a background). Avoid `--despeckle`: it also erases intentional 1px details such as pupils and glints.
-- **Only a description, and you can generate images:** `pixelsmith brief prompt` composes the image prompt (more in `references/reference-prompts.md`); generate, then `clean`.
+- **User gave an image:** `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json` (omit `IMG` if `init=PATH` is set in `brief.json`; add `--size WxH` if grid detection fails; pass `--no-remove-bg` to keep a background). Add `--preview PATH --preview-scale 8` (e.g., `pixelsmith clean ... --preview /tmp/view.png --preview-scale 8`) for a one-step full-resolution master PNG preview; you must still visually inspect the rendered PNG. Avoid `--despeckle`: it erases intentional 1px details such as pupils and glints.
+- **Only a description, and you can generate images:** `pixelsmith brief prompt` composes the image prompt (`references/reference-prompts.md`); generate, then `clean`.
 - **Small sprite (up to about 32px), no image tool:** write the `.pgrid` directly, then check it.
 
-Verify: `pixelsmith from-grid GRID -o /tmp/view.png --scale 8` (view the image and check silhouette, proportions, shading, and outline), `pixelsmith lint GRID` (it lists isolated pixels with coordinates: keep details like pupils, remove real noise with `set X,Y C`). Read coordinates with `pixelsmith show GRID --region X,Y,W,H`. Debug and rework any visual flaws before showing the user.
+Verify: inspect the full-resolution master PNG (`from-grid GRID -o /tmp/view.png --scale 8` if not already rendered via `clean --preview`) for silhouette, proportions, shading, and outline, and run `pixelsmith lint GRID` (keep intentional 1px details like pupils; remove real noise with `set X,Y C`, using bounded `pixelsmith show GRID --region X,Y,W,H` to read coordinates). Rework visual flaws before showing the user.
 
 Get the user's approval of the master before animating. Every frame inherits its flaws.
 
 ## 2. Animation
 
-The brief's `animation.style` decides how it is built: **sketch** (rough key poses, relaxed checks), **limited** (few frames, retro), **smooth** (in-betweens, eased timing; the default), **snappy** (fast, long hit-stop, anticipation).
+The brief's `animation.style` decides how it is built: **sketch** (rough key poses, relaxed checks), **limited** (few frames, retro), **smooth** (in-betweens, eased timing; default), **snappy** (fast, long hit-stop, anticipation). Details, timings, and lint codes: `references/animation-principles.md`.
 
-1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME` (add `--style-file style.json` to inherit project `ppu`). This writes `spec.json` and one patch stub per frame, each with its intent in a comment. Keys are `f0, f1...`; in-betweens are `f1_1...`.
-2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only`. View `keys/*_contact.png` and inspect **every key pose** side-by-side: check that rotating/moving parts keep identical shape, volume, and attachment points across frames. Rework inconsistent poses before showing the user `keys/*_contact.png` or the GIF, and before spending effort on in-betweens.
-3. Fill the in-between patches (`references/animation-principles.md` has the techniques: overlap, easing, holds).
-4. `pixelsmith anim build anims/NAME/spec.json`. View `*_contact.png`, `*_diff.png` (magenta = new pixels, cyan = removed), and individual `frames/*.png`, and read the lint lines. Verify every frame's anatomy and arc before delivering.
-5. Fix warnings by editing patches or timing, then rebuild. Stop after 3 rounds and show the user what remains.
+1. `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME` (add `--style-file style.json` to inherit project `ppu`). Writes `spec.json` and patch stubs (`f0, f1...` keys; `f1_1...` in-betweens).
+2. **Sketch pass first.** Fill the *key* patches only, then `pixelsmith anim build anims/NAME/spec.json --keys-only`. Visually inspect `keys/*_contact.png` and every key pose at full resolution for consistent shape, volume, and attachment points; rework flawed poses before showing the user or writing in-betweens.
+3. Fill the in-between patches (`references/patch-format.md`, `references/animation-principles.md`).
+4. `pixelsmith anim build anims/NAME/spec.json` (runs animation lint by default; do not run a duplicate `anim lint` if nothing changed). Validate all frames: visually inspect `*_contact.png`, `*_diff.png` (magenta = new, cyan = removed), and individual `frames/*.png`, and read the lint lines. Verify every frame's anatomy and arc before delivering.
+5. **Evidence-driven repair:** Diagnose each warning or defect from its lint code and coordinates, `*_diff.png`, or bounded `show --region` output; make a targeted patch or timing edit; rerun affected checks (use read-only `pixelsmith anim lint SPEC` while iterating before rebuilding if helpful) plus the required final `anim build` and full-resolution PNG review. Stop after at most 3 distinct rounds—or sooner if no new evidence exists—and show the user what remains.
 
-Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` holds the frames where motion reverses; `--curve ease-in-out --from fA --to fB` eases a segment; `--fps 12` sets a constant rate.
-
-What makes it smooth (the linter checks these): enough frames for the style, motion that slows into its extremes, timing that varies, parts that lead or lag by a frame, feet that stay planted, a loop that closes without a snap.
+Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` holds reversals; `--curve ease-in-out --from fA --to fB` eases a segment; `--fps 12` sets a constant rate.
 
 ## 3. Deliver & Layered Export
 
 - **Flat build:** `anim build` writes `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with timings, tags, events), `frames/`.
-- **Anatomy & layered rigs:** For multi-part sprites with `anatomy.json` / `layers.json`, verify `pixelsmith anatomy check` and `pixelsmith layers check`, visually review `pixelsmith layers preview`, lock static assets with `pixelsmith anatomy lock`, then build with `pixelsmith anim build SPEC -o OUT --strict --require-lock` (use `--hide-layer ID` to inspect occluded layers and `pixelsmith layers check-manifest MANIFEST --workspace-root DIR` to verify standalone exports). Multi-layer builds add `manifest.json` (`pixelsmith-layer-manifest/1`) and `layers/<layer_id>/frame_NNN.png` verified for exact `0px` RGBA equivalence against `frames/`.
-- **Handoff:** Open `NAME.gif` in Aseprite (or `NAME.png` + `NAME.json` / `layers/` in Unity; see `references/unity-export.md`). If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
+- **Anatomy & layered rigs (`references/anatomy-and-layers.md`):** Keep M1 semantic anatomy and M2 render-layer checks distinct—verify both `pixelsmith anatomy check anatomy.json --strict` (M1 parts, joints, 1px attachment/pin checks) and `pixelsmith layers check layers.json --strict` (M2 segments, underpainting contracts), visually review the 5-panel `pixelsmith layers preview layers.json`, lock static assets with `pixelsmith anatomy lock anatomy.json --layers layers.json`, then build with `pixelsmith anim build SPEC -o OUT --strict --require-lock` (use `--hide-layer ID` to inspect occluded layers and `pixelsmith layers check-manifest MANIFEST --workspace-root DIR` to verify standalone exports). Multi-layer builds emit `manifest.json` (`pixelsmith-layer-manifest/1`) and `layers/<layer_id>/frame_NNN.png` verified for exact `0px` RGBA equivalence against `frames/`.
+- **Handoff:** Open `NAME.gif` in Aseprite (or `NAME.png` + `NAME.json` / `layers/` in Unity; `references/unity-export.md`). If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
 
 ## Be honest about limits
 
-Lint proves *consistency and structural invariants*, not that shapes or motion look right—always view rendered PNGs (`from-grid`, `*_contact.png`, `*_diff.png`, `frames/*.png`, and 5-panel `layers preview`) and rework flawed poses before showing the user. Let the user judge live `.gif` playback. External standalone strict artifacts require `--workspace-root DIR`. If the reference is poor, say so rather than polishing a bad base.
+Lint proves *consistency and structural invariants*, not artistic quality—always inspect the rendered full-resolution PNGs (`from-grid` / `clean --preview`, `*_contact.png`, `*_diff.png`, individual `frames/*.png`, and 5-panel `layers preview`) and rework flawed poses before showing the user. Let the user judge live `.gif` playback. External standalone strict artifacts require `--workspace-root DIR` (preserving workspace trust boundaries). If the reference is poor, say so rather than polishing a bad base.
 
-## References (read only when needed)
-- `references/brief.md`: the settings file and the ask protocol
-- `references/patch-format.md`: every patch command with examples
-- `references/animation-principles.md`: styles, smoothness techniques, timings, lint codes
-- `references/anatomy-and-layers.md`: M1/M2/M3 anatomy, segments, underpainting, manifest, security
-- `references/reference-prompts.md`: getting a usable reference image
-- `references/unity-export.md`: importing into Unity, pivots, events
+## Reference routing (load only what the task needs; read once per task)
+
+| Task / trigger | Load reference |
+|---|---|
+| Brief setup (`brief.json`) or ask protocol | `references/brief.md` |
+| Image generation prompts or fixing `clean` issues | `references/reference-prompts.md` |
+| Static sprite / `.patch` commands or coordinate edits | `references/patch-format.md` |
+| Animation motion, timing, or resolving lint codes | `references/animation-principles.md` |
+| Multi-part `anatomy.json` / `layers.json`, locks, manifests, security | `references/anatomy-and-layers.md` |
+| Unity import (PPU, pivots, events) or Aseprite handoff | `references/unity-export.md` |

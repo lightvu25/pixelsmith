@@ -110,3 +110,30 @@ def test_skill_and_readme_stay_lean_and_accurate():
     assert "Windows" in readme and "blind_pack.py" in readme
     assert "pingpong" in changelog
 
+
+def missing_skill_references(skill_text, skill_dir):
+    """Return sorted `references/<file>` paths mentioned in SKILL.md that do not exist."""
+    refs = sorted(set(re.findall(r"references/[\w.\-]+", skill_text)))
+    return [ref for ref in refs if not (skill_dir / ref).is_file()]
+
+
+def test_skill_reference_checker_catches_missing_path_and_bad_command():
+    skill_dir = ROOT / "skills" / "pixelsmith"
+    assert missing_skill_references("see `references/missing-doc.md`", skill_dir) == [
+        "references/missing-doc.md"
+    ]
+    assert bad_commands("run `pixelsmith layers explode x`") == ["pixelsmith layers explode"]
+    assert bad_commands("run `pixelsmith bogus-cmd x`") == ["pixelsmith bogus-cmd"]
+
+
+def test_skill_references_exist_and_use_valid_cli_commands():
+    skill_dir = ROOT / "skills" / "pixelsmith"
+    skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    refs = sorted(set(re.findall(r"references/[\w.\-]+", skill)))
+    assert refs, "SKILL.md must reference its reference documents"
+    assert missing_skill_references(skill, skill_dir) == []
+    ref_files = sorted((skill_dir / "references").glob("*.md"))
+    assert ref_files
+    for ref_file in ref_files:
+        assert bad_commands(ref_file.read_text(encoding="utf-8")) == [], ref_file.name
+

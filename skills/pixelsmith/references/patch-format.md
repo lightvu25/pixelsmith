@@ -33,14 +33,17 @@ at 1,15
 - Any palette character (`0-9a-zA-Z`) writes that color.
 - Put a **blank line after each block** (a following line containing spaces or commas also ends it).
 
-## Reading coordinates
+## Reading coordinates (text-grid inspection vs. PNG review)
 
 ```
 pixelsmith show sprites/hero.pgrid --region 4,6,12,10
 ```
 
-prints the palette legend and a window with column and row rulers. Read a small window,
-not the whole sprite, when the sprite is large.
+prints the palette legend and a bounded **text-grid/coordinate** window with column and row rulers.
+Prefer a small `--region` window over dumping the whole `.pgrid` when the sprite is large.
+`show --region` is text-grid coordinate output only—it is **not** a cropped PNG preview and never replaces
+full-resolution rendered PNG review (`from-grid` / `clean --preview`, `*_contact.png`, `*_diff.png`,
+individual `frames/*.png`, or 5-panel `layers preview`).
 
 ## Worked example: raise the head one pixel and refill the gap
 
