@@ -57,7 +57,66 @@ def test_skill_zip_structure_references_and_exclusions(tmp_path: Path):
     info = mod.verify_skill_zip(z1, ROOT)
     assert "pixelsmith/SKILL.md" in info["files"]
     assert "pixelsmith/INSTALL.txt" in info["files"]
+    assert "pixelsmith/references/visual-discipline.md" in info["files"]
+    assert "pixelsmith/references/visual-index.md" in info["files"]
     assert "references/anatomy-and-layers.md" in info["referenced_files"]
+    assert "references/visual-discipline.md" in info["referenced_files"]
+    assert "references/visual-index.md" in info["referenced_files"]
+
+
+def test_skill_zip_supports_visual_references_and_keeps_assets_forbidden(tmp_path: Path):
+    import shutil
+
+    mod = _load_release_mod()
+    assert "visual" not in mod.FORBIDDEN_SKILL_SEGMENTS
+    assert "assets" in mod.FORBIDDEN_SKILL_SEGMENTS
+    assert "unity" in mod.FORBIDDEN_SKILL_SEGMENTS
+
+    version = mod.read_project_version(ROOT)
+    ignore_visual = shutil.ignore_patterns("visual")
+    repo_ok = tmp_path / "repo_ok"
+    shutil.copytree(ROOT / "skills" / "pixelsmith", repo_ok / "skills" / "pixelsmith", ignore=ignore_visual)
+    sample_rel_paths = [
+        "UI/VR-001.png",
+        "Background/VR-002.png",
+        "Tilemap/VR-003.png",
+        "ColorPalette/VR-004.png",
+        "Material Rendering/VR-005.png",
+        "Pixel Clusters Shading/VR-006.png",
+        "Animation Principles/VR-007.gif",
+        "VFX/VR-008.png",
+    ]
+    for rel in sample_rel_paths:
+        dst = repo_ok / "skills" / "pixelsmith" / "references" / "visual" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"GIF89a" if rel.endswith(".gif") else b"\x89PNG\r\n\x1a\nvisual-ref-test")
+
+    z1 = mod.build_skill_zip(repo_ok, tmp_path / "out1", version)
+    z2 = mod.build_skill_zip(repo_ok, tmp_path / "out2", version)
+    assert z1.read_bytes() == z2.read_bytes()
+    info = mod.verify_skill_zip(z1, repo_ok)
+    assert "pixelsmith/references/visual-index.md" in info["files"]
+    for rel in sample_rel_paths:
+        assert f"pixelsmith/references/visual/{rel}" in info["files"]
+    assert "references/visual-index.md" in info["referenced_files"]
+
+    repo_bad = tmp_path / "repo_bad"
+    shutil.copytree(ROOT / "skills" / "pixelsmith", repo_bad / "skills" / "pixelsmith", ignore=ignore_visual)
+    bad_img = repo_bad / "skills" / "pixelsmith" / "references" / "visual" / "assets" / "bad.png"
+    bad_img.parent.mkdir(parents=True, exist_ok=True)
+    bad_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    z_bad = mod.build_skill_zip(repo_bad, tmp_path / "out_bad", version)
+    with pytest.raises(ValueError, match="forbidden dev path 'assets'"):
+        mod.verify_skill_zip(z_bad, repo_bad)
+
+    repo_bad_unity = tmp_path / "repo_bad_unity"
+    shutil.copytree(ROOT / "skills" / "pixelsmith", repo_bad_unity / "skills" / "pixelsmith", ignore=ignore_visual)
+    bad_unity = repo_bad_unity / "skills" / "pixelsmith" / "references" / "visual" / "VFX" / "pack" / "unity" / "bad.cs"
+    bad_unity.parent.mkdir(parents=True, exist_ok=True)
+    bad_unity.write_text("// bad", encoding="utf-8")
+    z_bad_u = mod.build_skill_zip(repo_bad_unity, tmp_path / "out_bad_u", version)
+    with pytest.raises(ValueError, match="forbidden dev path 'unity'"):
+        mod.verify_skill_zip(z_bad_u, repo_bad_unity)
 
 
 def test_unity_experimental_zip_structure_and_status(tmp_path: Path):

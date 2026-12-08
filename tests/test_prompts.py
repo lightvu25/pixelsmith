@@ -1,6 +1,8 @@
 """The agent prompts describe this repo; they must not drift from it."""
 import importlib.util
+from pathlib import Path, PurePosixPath
 import re
+from urllib.parse import urlparse
 
 import pytest
 
@@ -137,3 +139,234 @@ def test_skill_references_exist_and_use_valid_cli_commands():
     for ref_file in ref_files:
         assert bad_commands(ref_file.read_text(encoding="utf-8")) == [], ref_file.name
 
+
+VISUAL_CATEGORIES = frozenset({
+    "UI", "Background", "Tilemap", "ColorPalette", "Material Rendering",
+    "Pixel Clusters Shading", "Silhouette and Shape Language",
+    "Animation Principles", "VFX",
+})
+VISUAL_FIELDS = (
+    "ID", "Image", "Category", "Visual lessons", "Applicable tasks",
+    "Cautions", "Source / Creator", "License", "Redistribution", "Permission Evidence",
+)
+SUPPORTED_VISUAL_SUFFIXES = frozenset({".png", ".gif"})
+IMAGE_SUFFIXES = SUPPORTED_VISUAL_SUFFIXES | frozenset(
+    {".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".svg"}
+)
+PLACEHOLDER_VALUES = frozenset({"", "-", "--", "none", "n/a", "na", "tbd", "todo", "unknown", "?"})
+
+
+def _parse_catalog(text: str) -> list[list[str]] | None:
+    m = re.search(r"^## Catalog\s*$", text, flags=re.M)
+    if not m:
+        return None
+    rest = text[m.end():]
+    nxt = re.search(r"^## ", rest, flags=re.M)
+    table = [ln.strip() for ln in (rest[: nxt.start()] if nxt else rest).splitlines() if ln.strip().startswith("|")]
+    if len(table) < 2 or not re.fullmatch(r"\|(?:\s*:?-{3,}:?\s*\|)+", table[1]):
+        return None
+    split = lambda ln: [c.strip().replace(r"\|", "|") for c in re.split(r"(?<!\\)\|", ln.strip("|"))]
+    return [split(ln) for ln in table[2:]] if tuple(split(table[0])) == VISUAL_FIELDS else None
+
+
+def _extract_cell_ref(cell: str) -> str:
+    md = re.fullmatch(r"\[[^\]]*\]\(([^)]+)\)", cell.strip())
+    return (md.group(1) if md else cell).strip("` ")
+
+
+def _is_http_url(text: str) -> bool:
+    u = urlparse(text)
+    return u.scheme in ("http", "https") and bool(u.netloc) and not any(c.isspace() for c in text)
+
+
+def _valid_permission_evidence(cell: str, *, allow_structured: bool) -> bool:
+    val = _extract_cell_ref(cell)
+    if _is_http_url(val):
+        return True
+    if allow_structured:
+        m = re.fullmatch(r"(?i)(owner-original|written-permission|license-doc):\s*(.+)", val)
+        return bool(m and m.group(2).strip("` ").lower() not in PLACEHOLDER_VALUES)
+    return False
+
+
+def _posix_visual_path(cell: str) -> PurePosixPath | None:
+    rel = _extract_cell_ref(cell)
+    if not rel or "\\" in rel or re.match(r"^[A-Za-z]:", rel):
+        return None
+    p, parts = PurePosixPath(rel), rel.split("/")
+    return None if p.is_absolute() or len(parts) < 2 or parts[0] != "visual" or any(x in ("", ".", "..") for x in parts) else p
+
+
+def validate_visual_reference_library(skill_dir: Path) -> list[str]:
+    """Syntactic check of visual-index.md metadata, evidence format, POSIX paths, and Skill images (not legal clearance)."""
+    refs_dir = skill_dir / "references"
+    index_path = refs_dir / "visual-index.md"
+    if not index_path.is_file():
+        return ["missing references/visual-index.md"]
+    rows = _parse_catalog(index_path.read_text(encoding="utf-8"))
+    if rows is None:
+        return ["visual-index.md missing ## Catalog table with expected headers"]
+
+    errors: list[str] = []
+    visual_dir = refs_dir / "visual"
+    visual_root = visual_dir.resolve() if visual_dir.exists() and not visual_dir.is_symlink() else None
+    if visual_dir.is_symlink() or (visual_root and not visual_root.is_relative_to(refs_dir.resolve())):
+        errors.append("references/visual/ must not be a symlink or escape references/")
+        visual_root = None
+
+    def _resolve_in_visual(path: Path, label: str) -> bool:
+        try:
+            res = path.resolve(strict=True)
+        except OSError:
+            errors.append(f"missing or invalid target: {label}")
+            return False
+        if not res.is_file() or not visual_root or not res.is_relative_to(visual_root):
+            errors.append(f"path escapes references/visual/: {label}")
+            return False
+        return True
+
+    indexed, seen_ids = set(), set()
+    for i, cells in enumerate(rows, start=1):
+        if len(cells) != len(VISUAL_FIELDS):
+            errors.append(f"catalog row {i}: expected {len(VISUAL_FIELDS)} columns")
+            continue
+        ref_id, image_cell, cat_cell, *meta, redist, evidence = cells
+        if not re.fullmatch(r"VR-\d{3}", ref_id) or ref_id in seen_ids:
+            errors.append(f"catalog row {i}: invalid or duplicate ID {ref_id!r}")
+        seen_ids.add(ref_id)
+        for name, val in zip(VISUAL_FIELDS[3:8], meta):
+            if val.strip("` ").lower() in PLACEHOLDER_VALUES:
+                errors.append(f"{ref_id}: missing or placeholder {name}")
+        cats = [c.strip() for c in re.split(r"[,;]", cat_cell) if c.strip()]
+        if not cats or any(c not in VISUAL_CATEGORIES for c in cats):
+            errors.append(f"{ref_id}: invalid category list {cat_cell!r}")
+
+        status = redist.strip("` ").lower()
+        if status == "inspiration only":
+            if _extract_cell_ref(image_cell).lower() != "none":
+                errors.append(f"{ref_id}: INSPIRATION ONLY entry must set Image to 'none' (no bundled file)")
+            if not _valid_permission_evidence(evidence, allow_structured=False):
+                errors.append(f"{ref_id}: INSPIRATION ONLY entry requires external http(s) source URL in Permission Evidence")
+            continue
+        if status != "explicitly confirmed":
+            errors.append(f"{ref_id}: Redistribution must be 'Explicitly confirmed' or 'INSPIRATION ONLY' (got {redist!r})")
+            continue
+        if not _valid_permission_evidence(evidence, allow_structured=True):
+            errors.append(f"{ref_id}: Explicitly confirmed entry requires traceable Permission Evidence (URL or structured record)")
+
+        rel_p = _posix_visual_path(image_cell)
+        if rel_p is None:
+            errors.append(f"{ref_id}: invalid POSIX visual path {image_cell!r}")
+            continue
+        rel, suffix = rel_p.as_posix(), rel_p.suffix.lower()
+        if rel in indexed:
+            errors.append(f"{ref_id}: duplicate indexed image {rel}")
+        indexed.add(rel)
+        if suffix not in SUPPORTED_VISUAL_SUFFIXES:
+            errors.append(f"{ref_id}: unsupported image format {suffix!r}")
+        elif suffix == ".gif" and "Animation Principles" not in cats:
+            errors.append(f"{ref_id}: GIF references require Animation Principles")
+        _resolve_in_visual(refs_dir.joinpath(*rel_p.parts), f"{ref_id} ({rel})")
+
+    disk_visual: set[str] = set()
+    for p in sorted(skill_dir.rglob("*")):
+        if p.is_dir() and not p.is_symlink():
+            continue
+        parts = p.relative_to(skill_dir).parts
+        if len(parts) > 2 and parts[:2] == ("references", "visual"):
+            rel_vis = f"visual/{p.relative_to(visual_dir).as_posix()}"
+            if _resolve_in_visual(p, rel_vis):
+                disk_visual.add(rel_vis)
+        elif p.suffix.lower() in IMAGE_SUFFIXES:
+            errors.append(f"stray image outside references/visual/: {'/'.join(parts)}")
+    errors.extend(f"unindexed file in references/visual/: {x}" for x in sorted(disk_visual - indexed))
+    return errors
+
+
+def test_visual_reference_and_discipline_integrity():
+    skill_dir = ROOT / "skills" / "pixelsmith"
+    skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    for ref in ("references/visual-index.md", "references/visual-discipline.md"):
+        assert ref in skill_text and (skill_dir / ref).is_file()
+    assert validate_visual_reference_library(skill_dir) == []
+
+
+def _visual_skill(tmp_path: Path, rows: str = "", files: tuple[str, ...] = ()) -> Path:
+    skill_dir = tmp_path / "pixelsmith"
+    refs_dir = skill_dir / "references"
+    refs_dir.mkdir(parents=True)
+    hdr = "| " + " | ".join(VISUAL_FIELDS) + " |\n|" + "---|" * len(VISUAL_FIELDS) + "\n"
+    (refs_dir / "visual-index.md").write_text(f"# Index\n\n## Catalog\n\n{hdr}{rows}", encoding="utf-8")
+    for rel in files:
+        dst = skill_dir / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"GIF89a" if rel.endswith(".gif") else b"\x89PNG\r\n\x1a\n")
+    return skill_dir
+
+
+def _vrow(
+    id_="VR-001", img="`visual/VR-001.png`", cat="ColorPalette",
+    lessons="Hue-shifted ramps", tasks="Palette setup", cautions="Keep project palette",
+    source="Owner (original study)", lic="CC0 1.0", redist="Explicitly confirmed",
+    evidence="https://creativecommons.org/publicdomain/zero/1.0/",
+) -> str:
+    return f"| {id_} | {img} | {cat} | {lessons} | {tasks} | {cautions} | {source} | {lic} | {redist} | {evidence} |\n"
+
+
+@pytest.mark.parametrize("rows,files", [
+    (_vrow(), ("references/visual/VR-001.png",)),
+    (_vrow("VR-001", "`visual/UI/VR-001.png`", "UI, ColorPalette"), ("references/visual/UI/VR-001.png",)),
+    (_vrow("VR-002", "`visual/Background/VR-002.png`", "Background, ColorPalette, Material Rendering"), ("references/visual/Background/VR-002.png",)),
+    (_vrow("VR-003", "`visual/Tilemap/VR-003.png`", "Tilemap, Pixel Clusters Shading, ColorPalette"), ("references/visual/Tilemap/VR-003.png",)),
+    (_vrow("VR-004", "`visual/Pixel Clusters Shading/VR-004.png`", "Pixel Clusters Shading", evidence="owner-original: created by repo owner 2026-04-01"), ("references/visual/Pixel Clusters Shading/VR-004.png",)),
+    (_vrow("VR-005", "`visual/Animation Principles/VR-005.gif`", "VFX, Animation Principles", evidence="written-permission: creator email 2026-04-01"), ("references/visual/Animation Principles/VR-005.gif",)),
+    (_vrow("VR-006", "none", "UI, ColorPalette", lic="All rights reserved", redist="INSPIRATION ONLY", evidence="https://example.org/art/study"), ()),
+])
+def test_visual_reference_accepts_valid_entries(tmp_path: Path, rows: str, files):
+    assert validate_visual_reference_library(_visual_skill(tmp_path, rows, files)) == []
+
+
+@pytest.mark.parametrize("rows,files,expected", [
+    (_vrow(), (), "missing or invalid target"),
+    ("", ("references/visual/stray.png",), "unindexed file"),
+    ("", ("references/stray.webp",), "stray image outside"),
+    (_vrow(evidence=""), ("references/visual/VR-001.png",), "Permission Evidence"),
+    (_vrow(evidence="found online"), ("references/visual/VR-001.png",), "Permission Evidence"),
+    (_vrow(img="`visual/VR-001.png`", redist="INSPIRATION ONLY"), ("references/visual/VR-001.png",), "must set Image to 'none'"),
+    (_vrow(img="none", redist="INSPIRATION ONLY", evidence="owner-original: local note"), (), "external http(s) source URL"),
+    (_vrow(img="none", redist="INSPIRATION ONLY", evidence="https://example.org/art/study"), ("references/visual/VR-001.png",), "unindexed file"),
+    (_vrow(img="none", lic="unknown", redist="INSPIRATION ONLY", evidence="https://example.org/art/study"), (), "License"),
+    (_vrow(redist="Unknown"), ("references/visual/VR-001.png",), "Explicitly confirmed"),
+    (_vrow(redist="Restricted"), ("references/visual/VR-001.png",), "Explicitly confirmed"),
+    (_vrow(source=""), ("references/visual/VR-001.png",), "Source / Creator"),
+    (_vrow(source="unknown"), ("references/visual/VR-001.png",), "Source / Creator"),
+    (_vrow(lic=""), ("references/visual/VR-001.png",), "License"),
+    (_vrow(lic="n/a"), ("references/visual/VR-001.png",), "License"),
+    (_vrow(lessons=""), ("references/visual/VR-001.png",), "Visual lessons"),
+    (_vrow(img=r"`visual\VR-001.png`"), ("references/visual/VR-001.png",), "invalid POSIX"),
+    (_vrow(img="`visual/../brief.md`"), ("references/brief.md",), "invalid POSIX"),
+    (_vrow(img="`/visual/VR-001.png`"), (), "invalid POSIX"),
+    (_vrow(img="`C:/visual/VR-001.png`"), (), "invalid POSIX"),
+    (_vrow(img="`visual/./VR-001.png`"), ("references/visual/VR-001.png",), "invalid POSIX"),
+    (_vrow(img="`visual/VR-001.jpg`"), ("references/visual/VR-001.jpg",), "unsupported image format"),
+    (_vrow(img="`visual/VR-001.gif`", cat="Material Rendering"), ("references/visual/VR-001.gif",), "GIF references"),
+    (_vrow() + _vrow("VR-002"), ("references/visual/VR-001.png",), "duplicate indexed image"),
+])
+def test_visual_reference_rejects_invalid_entries(tmp_path: Path, rows: str, files, expected: str):
+    errs = validate_visual_reference_library(_visual_skill(tmp_path, rows, files))
+    assert any(expected in e for e in errs), errs
+
+
+def test_visual_reference_rejects_escaping_symlink(tmp_path: Path, monkeypatch):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(b"\x89PNG\r\n\x1a\n")
+    skill_dir = _visual_skill(tmp_path, _vrow())
+    target = skill_dir / "references" / "visual" / "VR-001.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        target.symlink_to(outside)
+    except OSError:
+        target.write_bytes(b"\x89PNG\r\n\x1a\n")
+        orig = Path.resolve
+        monkeypatch.setattr(Path, "resolve", lambda self, strict=False: outside if self == target else orig(self, strict=strict))
+    assert any("escapes references/visual/" in e for e in validate_visual_reference_library(skill_dir))
