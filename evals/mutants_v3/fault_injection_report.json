@@ -1,0 +1,149 @@
+{
+  "schema": "pixelsmith-fault-injection-report/1",
+  "seeds": {
+    "dev": 20261208,
+    "held_out": 20269999
+  },
+  "splits": {
+    "dev": {
+      "clean_controls": 10,
+      "clean_false_positives": 0,
+      "clean_fp_rate": 0.0,
+      "total_mutants": 100,
+      "total_detected": 100,
+      "overall_recall": 1.0,
+      "by_class": {
+        "stray_1px_other_part": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "underpaint_seam_orphan": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "ownership_swap": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "material_color_leak": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "layer_order_composite_error": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "inplace_recolor_stationary": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "stationary_erase": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "weapon_grip_detached_1_2px": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "displaced_hiding_painted": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "downstream_base_leak": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        }
+      }
+    },
+    "held_out": {
+      "clean_controls": 10,
+      "clean_false_positives": 0,
+      "clean_fp_rate": 0.0,
+      "total_mutants": 100,
+      "total_detected": 100,
+      "overall_recall": 1.0,
+      "by_class": {
+        "stray_1px_other_part": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "underpaint_seam_orphan": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "ownership_swap": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "material_color_leak": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "layer_order_composite_error": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "inplace_recolor_stationary": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "stationary_erase": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "weapon_grip_detached_1_2px": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "displaced_hiding_painted": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        },
+        "downstream_base_leak": {
+          "count": 10,
+          "detected": 10,
+          "recall": 1.0,
+          "missed_cases": []
+        }
+      }
+    }
+  }
+}

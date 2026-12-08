@@ -1,0 +1,68 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {},
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "tail": {
+      "parent": "torso",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "leg_fl": {
+      "parent": "torso",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    },
+    "leg_bl": {
+      "parent": "torso",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_tail": {
+      "child": "tail",
+      "connectivity": 8,
+      "min_contact_edges": 2
+    },
+    "j_fl": {
+      "child": "leg_fl",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_bl": {
+      "child": "leg_bl",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

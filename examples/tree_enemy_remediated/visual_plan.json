@@ -1,0 +1,204 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "remediated ancient tree enemy boss sprite",
+    "role": "enemy_boss_sprite",
+    "viewing_scale": "1x",
+    "canvas": [
+      128,
+      128
+    ],
+    "hard_constraints": [
+      "palette-locked-sweetie16",
+      "bark-strictly-warm-ramp-no-cool-foliage-bleed",
+      "preserve-4-intentional-eye-glints"
+    ],
+    "acceptance_criteria": [
+      "0 cool blue/teal pixels inside warm bark/root parts",
+      "0 accidental yellow speck orphans on trunk",
+      "clean canopy vs bark silhouette separation"
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "layers_ref": "layers.json",
+    "depth_order": [
+      "bg_limbs",
+      "body",
+      "fg_limbs",
+      "canopy"
+    ]
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "anatomy_ref": "anatomy.json",
+    "parts_summary": [
+      "trunk",
+      "head_face",
+      "canopy",
+      "hanging_vines",
+      "root_back",
+      "root_right",
+      "root_center",
+      "root_left",
+      "right_forearm",
+      "right_hand",
+      "right_claw_outer",
+      "right_claw_middle",
+      "right_claw_inner",
+      "left_forearm",
+      "left_hand",
+      "left_claw_inner",
+      "left_claw_middle",
+      "left_claw_outer"
+    ],
+    "attachment_notes": "roots pinned to ground plane; forearms attach cleanly at shoulder anchor boxes with complete body underpainting behind moving limbs"
+  },
+  "shape": {
+    "silhouette_goal": "imposing gnarled tree guardian with leafy crown, glowing face, wide clawed arms, and anchored roots",
+    "proportion_notes": "canopy ~35% height, trunk & limbs ~45%, grounded root base ~20%",
+    "negative_space_cues": [
+      "clear air gaps between forearms and trunk",
+      "distinct claw fingers"
+    ],
+    "key_readability_features": [
+      "glowing amber face eyes",
+      "leafy canopy crown",
+      "three-clawed forearms"
+    ]
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [
+      "cylindrical gnarled trunk",
+      "rounded foliage canopy clusters",
+      "tapered forearm logs"
+    ],
+    "plane_breaks": [
+      "canopy overhang cast shadow onto upper trunk",
+      "bark vertical ridge furrows"
+    ]
+  },
+  "materials": {
+    "bark": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4"
+      ],
+      "surface_class": "bark",
+      "assigned_parts": [
+        "trunk",
+        "right_forearm",
+        "right_hand",
+        "left_forearm",
+        "left_hand",
+        "root_back",
+        "root_right",
+        "root_center",
+        "root_left"
+      ],
+      "notes": "warm brown/crimson/orange bark ramp only; cool blues/teals (7, 8, 9, a, b, f) forbidden on bark"
+    },
+    "claws": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "c",
+        "d"
+      ],
+      "surface_class": "bone",
+      "assigned_parts": [
+        "right_claw_outer",
+        "right_claw_middle",
+        "right_claw_inner",
+        "left_claw_inner",
+        "left_claw_middle",
+        "left_claw_outer"
+      ]
+    },
+    "foliage": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "5",
+        "6",
+        "7",
+        "8",
+        "f"
+      ],
+      "surface_class": "foliage",
+      "assigned_parts": [
+        "canopy",
+        "hanging_vines"
+      ]
+    },
+    "glowing_face": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "c"
+      ],
+      "surface_class": "emissive",
+      "assigned_parts": [
+        "head_face"
+      ]
+    }
+  },
+  "palette_light": {
+    "palette_source": "sweetie16",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "0 dark contour -> 1/2 bark core & shadow -> 3 lit bark -> 4 eye glow & upper ridge highlights; 7/8/f foliage shadow -> 6 mid -> 5 sunlit crown",
+    "hue_shift_notes": "warm bark shifts toward plum 1 in shadow; green canopy shifts toward teal 7 and navy 8 in shadow"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "vertical furrowed bark clusters and broad rounded leaf clusters; zero stray single-pixel speckles",
+    "dither_policy": "none",
+    "intentional_1px": [
+      {
+        "label": "face_eye_glints",
+        "part": "head_face",
+        "coords": [
+          [
+            70,
+            61
+          ],
+          [
+            80,
+            61
+          ],
+          [
+            81,
+            61
+          ],
+          [
+            80,
+            62
+          ]
+        ],
+        "reason": "intentional glowing eye specular highlights inside head_face"
+      }
+    ],
+    "contour_rules": "crisp selective dark outline with clean bark/foliage boundary"
+  },
+  "motion": {
+    "mode": "animated",
+    "action_intent": "claw strike, reach, and idle sway with pinned roots and complete shoulder underpainting",
+    "anticipated_clearance_parts": [
+      "right_forearm",
+      "left_forearm",
+      "trunk",
+      "canopy"
+    ]
+  }
+}

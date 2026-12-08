@@ -1,0 +1,12 @@
+{
+  "id": "B13",
+  "pilot_id": "P05",
+  "split": "dev",
+  "track": "T3_edit_repair",
+  "source_spec": "examples/tree_enemy/anims/claw_reach_layered/spec.json",
+  "expected_defects_baseline": [
+    "DEF-02",
+    "DEF-04"
+  ],
+  "description": "Bounded repair of (45,71) underpaint-reveal orphan on claw_reach_layered"
+}

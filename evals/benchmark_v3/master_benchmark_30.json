@@ -1,0 +1,65 @@
+{
+  "schema": "pixelsmith-benchmark/1",
+  "version": "3.0.0",
+  "description": "30-task Pixelsmith Master Benchmark with an embedded 12-task Pilot subset (P subset of M). Strict Dev / Validation / Held-Out separation.",
+  "splits": {
+    "dev": 10,
+    "val": 10,
+    "held_out": 10
+  },
+  "pilot_count": 12,
+  "preserved_corpora": [
+    "evals/corpus/anatomy_held_out/freeze_manifest.json",
+    "evals/corpus/anatomy_params_frozen.json",
+    "evals/corpus/held_out/expected.json",
+    "evals/corpus/baseline_v0_2_0.json",
+    "evals/corpus/m1c_held_out_eval_report.json"
+  ],
+  "scorecard_axes": [
+    "visual_quality",
+    "silhouette_recognizability",
+    "anatomy_attachment",
+    "pixel_cleanliness",
+    "editability_provenance",
+    "repair_safety",
+    "animation_readability",
+    "regression_fault_rates",
+    "reproducibility"
+  ],
+  "tasks": [
+    {"id": "B01", "pilot_id": "P01", "track": "T1_static_creation", "split": "dev", "canvas": [16, 16], "rig_mode": "flat", "workflow": "direct_pixel", "title": "Potion bottle icon (glass + liquid + cork, sweetie16, selective outline)", "task_dir": "pilot_12/B01"},
+    {"id": "B02", "pilot_id": null,  "track": "T1_static_creation", "split": "dev", "canvas": [32, 32], "rig_mode": "flat", "workflow": "direct_pixel", "title": "Medieval shield and sword crest (metal + wood + gem, top-left light)", "task_dir": null},
+    {"id": "B03", "pilot_id": "P02", "track": "T1_static_creation", "split": "val", "canvas": [32, 32], "rig_mode": "flat", "workflow": "direct_pixel", "title": "Top-down fantasy mage (hat, robe, wooden staff, glowing orb)", "task_dir": "pilot_12/B03"},
+    {"id": "B04", "pilot_id": null,  "track": "T1_static_creation", "split": "val", "canvas": [48, 48], "rig_mode": "m1",   "workflow": "direct_pixel", "title": "Armored beetle warrior (shell, 6 legs, mandibles, pico8)", "task_dir": null},
+    {"id": "B05", "pilot_id": "P03", "track": "T1_static_creation", "split": "held_out", "canvas": [32, 32], "rig_mode": "flat", "workflow": "direct_pixel", "title": "Retro sci-fi drone (metal hull, glass visor, thruster glow, 8 colors)", "task_dir": "pilot_12/B05"},
+    {"id": "B06", "pilot_id": null,  "track": "T1_static_creation", "split": "held_out", "canvas": [64, 64], "rig_mode": "m2",   "workflow": "reference_assisted", "title": "Winged gargoyle boss (stone body, layered wings, horns)", "task_dir": null},
+
+    {"id": "B07", "pilot_id": null,  "track": "T2_reference_clean", "split": "dev", "canvas": [32, 32], "rig_mode": "flat", "workflow": "reference_assisted", "title": "Clean blurry anti-aliased AI slime PNG preserving 1px pupil", "task_dir": null},
+    {"id": "B08", "pilot_id": "P04", "track": "T2_reference_clean", "split": "dev", "canvas": [128, 128], "rig_mode": "m2", "workflow": "reference_assisted", "title": "Remediate tree_enemy master (15 blue bark leaks + 6 trunk specks + underpaint seam)", "task_dir": "pilot_12/B08"},
+    {"id": "B09", "pilot_id": null,  "track": "T2_reference_clean", "split": "val", "canvas": [64, 64], "rig_mode": "m2",   "workflow": "reference_assisted", "title": "Clean noisy humanoid reference and segment into parts/segments", "task_dir": null},
+    {"id": "B10", "pilot_id": null,  "track": "T2_reference_clean", "split": "val", "canvas": [48, 48], "rig_mode": "flat", "workflow": "reference_assisted", "title": "Clean busy-background prop reference with background controls", "task_dir": null},
+    {"id": "B11", "pilot_id": null,  "track": "T2_reference_clean", "split": "held_out", "canvas": [64, 64], "rig_mode": "m1", "workflow": "reference_assisted", "title": "Held-out quadruped wolf reference clean and semantic segmentation", "task_dir": null},
+    {"id": "B12", "pilot_id": null,  "track": "T2_reference_clean", "split": "held_out", "canvas": [32, 32], "rig_mode": "flat", "workflow": "reference_assisted", "title": "Held-out dark dungeon chest reference quantized to 4-color gameboy", "task_dir": null},
+
+    {"id": "B13", "pilot_id": "P05", "track": "T3_edit_repair", "split": "dev", "canvas": [128, 128], "rig_mode": "m2",   "workflow": "repair", "title": "Bounded repair of claw_reach_layered (45,71) underpaint orphan with Level-1/2 scope lock", "task_dir": "pilot_12/B13"},
+    {"id": "B14", "pilot_id": "P06", "track": "T3_edit_repair", "split": "val", "canvas": [64, 64],   "rig_mode": "flat", "workflow": "repair", "title": "Restore vanished cyan sword glow (#73eff7) on player/anims/idle f1 without body drift", "task_dir": "pilot_12/B14"},
+    {"id": "B15", "pilot_id": null,  "track": "T3_edit_repair", "split": "dev", "canvas": [64, 64],   "rig_mode": "m2",   "workflow": "repair", "title": "Repair chained f0->f1->f2->f3 patch and validate Level-2 downstream base DAG rebuild", "task_dir": null},
+    {"id": "B16", "pilot_id": "P07", "track": "T3_edit_repair", "split": "val", "canvas": [48, 48],   "rig_mode": "m2",   "workflow": "repair", "title": "Material-scoped recolor of armor trim across 6 frames preserving shading and underpaint", "task_dir": "pilot_12/B16"},
+    {"id": "B17", "pilot_id": "P08", "track": "T3_edit_repair", "split": "held_out", "canvas": [32, 32], "rig_mode": "m2", "workflow": "repair", "title": "Held-out stray-pixel and ownership fault diagnosis and bounded repair", "task_dir": "pilot_12/B17"},
+    {"id": "B18", "pilot_id": null,  "track": "T3_edit_repair", "split": "held_out", "canvas": [32, 32], "rig_mode": "m1", "workflow": "repair", "title": "Held-out weapon swap on rigged walk cycle preserving non-weapon invariance", "task_dir": null},
+
+    {"id": "B19", "pilot_id": "P09", "track": "T4_animation", "split": "dev", "canvas": [128, 128], "rig_mode": "m2", "workflow": "animation", "title": "Remediated tree_enemy/anims/claw_strike_vslice (Choreography V1, Gate Q)", "task_dir": "pilot_12/B19"},
+    {"id": "B20", "pilot_id": "P10", "track": "T4_animation", "split": "dev", "canvas": [64, 64],   "rig_mode": "m2", "workflow": "animation", "title": "Remediated player_rigged/anims/sword_slash (Choreography V1, Gate Q)", "task_dir": "pilot_12/B20"},
+    {"id": "B21", "pilot_id": "P11", "track": "T4_animation", "split": "val", "canvas": [64, 64],   "rig_mode": "m2", "workflow": "animation", "title": "Remediated player_rigged/anims/idle_breathe (Choreography V1, Gate Q)", "task_dir": "pilot_12/B21"},
+    {"id": "B22", "pilot_id": null,  "track": "T4_animation", "split": "val", "canvas": [48, 48],   "rig_mode": "m2", "workflow": "animation", "title": "Shield-bearer linear spear thrust (non-arc action-specific motion contract)", "task_dir": null},
+    {"id": "B23", "pilot_id": "P12", "track": "T4_animation", "split": "held_out", "canvas": [32, 32], "rig_mode": "m1", "workflow": "animation", "title": "Held-out quadruped 6-frame trot cycle (cross-rig generalization)", "task_dir": "pilot_12/B23"},
+    {"id": "B24", "pilot_id": null,  "track": "T4_animation", "split": "held_out", "canvas": [32, 32], "rig_mode": "m1", "workflow": "animation", "title": "Held-out stoic mage spell-cast (minimal torso participation + VFX layer)", "task_dir": null},
+
+    {"id": "B25", "pilot_id": null, "track": "T5_production", "split": "dev", "canvas": [64, 64],   "rig_mode": "m2",   "workflow": "export", "title": "Native .aseprite layered export and round-trip verification", "task_dir": null},
+    {"id": "B26", "pilot_id": null, "track": "T5_production", "split": "dev", "canvas": [64, 64],   "rig_mode": "m2",   "workflow": "export", "title": "Unity layered manifest.json import verification in batch mode", "task_dir": null},
+    {"id": "B27", "pilot_id": null, "track": "T5_production", "split": "val", "canvas": [16, 16],   "rig_mode": "tile", "workflow": "direct_pixel", "title": "16-tile dungeon terrain tileset with inner/outer corners and adjacency check", "task_dir": null},
+    {"id": "B28", "pilot_id": null, "track": "T5_production", "split": "val", "canvas": [32, 32],   "rig_mode": "ui",   "workflow": "direct_pixel", "title": "9-slice RPG dialog panel and 4 button visual states", "task_dir": null},
+    {"id": "B29", "pilot_id": null, "track": "T5_production", "split": "held_out", "canvas": [64, 64], "rig_mode": "vfx", "workflow": "animation", "title": "6-frame fire-burst impact VFX (emissive glow hierarchy, loop=false)", "task_dir": null},
+    {"id": "B30", "pilot_id": null, "track": "T5_production", "split": "held_out", "canvas": [256, 128], "rig_mode": "bg", "workflow": "reference_assisted", "title": "3-plane parallax forest backdrop with seamless horizontal wrap", "task_dir": null}
+  ]
+}

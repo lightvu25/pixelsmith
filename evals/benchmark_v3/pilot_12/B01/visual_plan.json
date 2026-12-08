@@ -1,0 +1,61 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "health potion bottle icon",
+    "role": "inventory_icon",
+    "viewing_scale": "1x",
+    "canvas": [16, 16],
+    "hard_constraints": ["palette-locked", "pixel-crisp-no-aa", "single-silhouette-read-1x"],
+    "acceptance_criteria": ["readable cork, glass neck, and glowing crimson liquid at 1x"]
+  },
+  "planes": {
+    "mode": "flat",
+    "reason": "16x16 static inventory icon requires no multi-plane depth stack"
+  },
+  "anatomy": {
+    "mode": "none",
+    "reason": "static single-body prop without articulated joints"
+  },
+  "shape": {
+    "silhouette_goal": "compact round-bellied flask with narrow neck and square cork readable at 16x16",
+    "proportion_notes": "cork 25% height, narrow neck collar, wide crimson belly",
+    "negative_space_cues": ["symmetric shoulder indent below bottle neck"],
+    "key_readability_features": ["bright glass specular stripe on left shoulder", "cork highlight"]
+  },
+  "form": {
+    "mode": "flat_cel",
+    "primary_masses": ["cylindrical cork", "spherical glass belly"],
+    "plane_breaks": ["neck collar rim", "liquid meniscus line"]
+  },
+  "materials": {
+    "cork": {
+      "palette_chars": ["0", "3", "4"],
+      "surface_class": "wood"
+    },
+    "glass": {
+      "palette_chars": ["0", "c", "d"],
+      "surface_class": "glass"
+    },
+    "crimson_liquid": {
+      "palette_chars": ["1", "2", "3", "4"],
+      "surface_class": "liquid"
+    }
+  },
+  "palette_light": {
+    "palette_source": "sweetie16",
+    "light_dir": "top-left",
+    "outline_mode": "single_color",
+    "value_hierarchy": "dark 0 outline -> 1 shadow base -> 2 mid liquid -> 3/4 warm highlight -> c specular",
+    "hue_shift_notes": "plum shadow 1 under crimson 2 shifting to coral 3 and gold 4"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "clean curved clusters inside 16x16 silhouette; zero stray noise",
+    "dither_policy": "none",
+    "intentional_1px": [],
+    "contour_rules": "1px outer outline without muddy inner double-corners"
+  },
+  "motion": {
+    "mode": "none",
+    "reason": "static UI icon"
+  }
+}

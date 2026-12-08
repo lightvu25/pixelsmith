@@ -668,6 +668,55 @@ class _PosixPinnedExportSession:
 
         return "/".join([*rel_dir_parts, dst_name]) if rel_dir_parts else dst_name
 
+    def prune_stale_files(self, rel_dir_parts: Sequence[str], keep_names: Set[str], suffix: str = ".png") -> List[str]:
+        """Remove stale regular files matching suffix inside an existing pinned subdirectory."""
+        rel_key = tuple(rel_dir_parts)
+        cur_fd = self._dir_fds[()]
+        opened: List[int] = []
+        removed: List[str] = []
+        o_step = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            if rel_key in self._dir_fds:
+                target_fd = self._dir_fds[rel_key]
+            else:
+                for comp in rel_key:
+                    if not comp or comp in (".", "..") or "/" in comp or "\x00" in comp:
+                        raise SpecError(f"invalid-relative-path: bad directory component {comp!r}", code="invalid-relative-path")
+                    try:
+                        nxt = os.open(comp, o_step, dir_fd=cur_fd)
+                    except FileNotFoundError:
+                        return []
+                    except OSError as exc:
+                        if exc.errno in _POSIX_ESCAPE_ERRNOS:
+                            raise SpecError(f"path-escapes-trusted-root: symlink/non-dir at {comp!r}", code="path-escapes-trusted-root") from exc
+                        raise
+                    opened.append(nxt)
+                    cur_fd = nxt
+                target_fd = cur_fd
+            if not hasattr(os, "listdir"):
+                return []
+            try:
+                entries = os.listdir(target_fd)
+            except (OSError, TypeError, NotImplementedError):
+                return []
+            for name in sorted(entries):
+                if name in keep_names or (suffix and not name.endswith(suffix)):
+                    continue
+                try:
+                    st = os.stat(name, dir_fd=target_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                    os.unlink(name, dir_fd=target_fd)
+                    removed.append(name)
+            return removed
+        finally:
+            for fd in reversed(opened):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
     def _read_rel_bytes(self, rel_posix: str) -> bytes:
         segs = validate_rel_posix_syntax(rel_posix, max_leading_up=0, err_cls=SpecError)
         cur_fd = self._dir_fds[()]
@@ -909,6 +958,38 @@ class _WindowsValidatedExportSession:
 
         return "/".join([*rel_dir_parts, dst_name]) if rel_dir_parts else dst_name
 
+    def prune_stale_files(self, rel_dir_parts: Sequence[str], keep_names: Set[str], suffix: str = ".png") -> List[str]:
+        """Remove stale regular files matching suffix inside an existing validated subdirectory."""
+        cur = self._out_abs
+        for seg in rel_dir_parts:
+            if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+                raise SpecError(f"invalid-relative-path: bad subdir component {seg!r}", code="invalid-relative-path")
+            cur = cur / seg
+            if is_symlink_or_junction(cur):
+                raise SpecError(f"path-escapes-trusted-root: unsafe export subdir {cur}", code="path-escapes-trusted-root")
+            if not cur.exists():
+                return []
+            if not cur.is_dir():
+                raise SpecError(f"path-escapes-trusted-root: {cur} is not a directory", code="path-escapes-trusted-root")
+            if not cur.resolve(strict=True).is_relative_to(self._root):
+                raise SpecError(f"path-escapes-trusted-root: {cur} escapes isolated_export_root", code="path-escapes-trusted-root")
+        removed: List[str] = []
+        for entry in sorted(cur.iterdir()):
+            name = entry.name
+            if name in keep_names or (suffix and not name.endswith(suffix)):
+                continue
+            if is_symlink_or_junction(entry):
+                raise SpecError(f"path-escapes-trusted-root: symlink/junction target {entry}", code="path-escapes-trusted-root")
+            if entry.is_file() and entry.resolve(strict=True).is_relative_to(self._root):
+                os.unlink(str(entry))
+                removed.append(name)
+        try:
+            if not any(cur.iterdir()):
+                cur.rmdir()
+        except OSError:
+            pass
+        return removed
+
     def _read_rel_bytes(self, rel_posix: str) -> bytes:
         segs = validate_rel_posix_syntax(rel_posix, max_leading_up=0, err_cls=SpecError)
         cur = self._out_abs
@@ -1042,6 +1123,8 @@ def write_failure_crops_in_session(
         fname = f"{fid}_{code}.png"
         session.write_atomic_bytes(("anatomy",), fname, png_bytes(crop))
         written.append(out_dir / "anatomy" / fname)
+    if hasattr(session, "prune_stale_files"):
+        session.prune_stale_files(("anatomy",), {p.name for p in written}, suffix=".png")
     return written
 
 

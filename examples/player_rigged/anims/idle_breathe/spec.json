@@ -1,0 +1,73 @@
+{
+  "name": "idle_breathe",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "choreography": "choreography.json",
+  "loop": true,
+  "anchor": "bottom",
+  "ppu": 32,
+  "pivot": "bottom",
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 180,
+      "kind": "key",
+      "note": "neutral breath"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 130,
+      "kind": "inbetween",
+      "between": [
+        "f0",
+        "f2"
+      ],
+      "note": "inhale start"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 220,
+      "kind": "key",
+      "note": "inhale peak hold"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 130,
+      "kind": "inbetween",
+      "between": [
+        "f2",
+        "f4"
+      ],
+      "note": "exhale begin"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 220,
+      "kind": "key",
+      "note": "exhale settle hold"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 140,
+      "kind": "inbetween",
+      "between": [
+        "f4",
+        "f0"
+      ],
+      "note": "recovery lag"
+    }
+  ]
+}

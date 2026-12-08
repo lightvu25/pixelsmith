@@ -1,0 +1,14 @@
+{
+  "id": "B08",
+  "pilot_id": "P04",
+  "split": "dev",
+  "track": "T2_reference_clean",
+  "source_grid": "examples/tree_enemy/master.pgrid",
+  "anatomy": "examples/tree_enemy/anatomy.json",
+  "layers": "examples/tree_enemy/layers.json",
+  "expected_defects_baseline": [
+    "DEF-01",
+    "DEF-03"
+  ],
+  "description": "Tree enemy master material contamination (15 blue/teal px) & 6 yellow trunk specks"
+}

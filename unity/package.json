@@ -1,9 +1,12 @@
 {
   "name": "com.pixelsmith.unity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Pixelsmith Importer",
-  "description": "Applies pixel-art import settings and slices sprite sheets produced by the pixelsmith CLI.",
-  "unity": "2021.3",
-  "keywords": ["pixel art", "sprite", "aseprite", "2d"],
-  "author": { "name": "pixelsmith contributors" }
+  "description": "Applies pixel-art import settings, ISpriteEditorDataProvider slicing, layered manifest import, and AnimationClip generation for pixelsmith CLI exports.",
+  "unity": "2022.3",
+  "keywords": ["pixel art", "sprite", "aseprite", "2d", "layers", "animation"],
+  "author": { "name": "pixelsmith contributors" },
+  "dependencies": {
+    "com.unity.2d.sprite": "1.0.0"
+  }
 }

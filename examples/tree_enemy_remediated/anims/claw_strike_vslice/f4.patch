@@ -1,0 +1,4 @@
+move_part right_forearm by -3,3 --with-children
+move_part right_hand by -1,0 --with-children --over
+move_part left_forearm by -2,2 --with-children
+move_part hanging_vines by -1,0 --self-only

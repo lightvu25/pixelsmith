@@ -1,0 +1,170 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "claw_strike_vslice",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 1
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 6,
+    "indeterminate_count": 0
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 1 (f1): 1 isolated pixel(s) flip and revert: (34,90).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 2 (f2): 2 isolated pixel(s) flip and revert: (37,61), (47,61).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 3 (f3): 1 isolated pixel(s) flip and revert: (101,84).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "new-orphans",
+      "message": "frame 2 (f2) has 7 isolated pixels (frame 0 has 4).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1",
+      "coords": [
+        [
+          39,
+          101
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f1): 1 new 1px orphan pixel(s) not present in master (e.g. [(39, 101)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          41,
+          80
+        ],
+        [
+          47,
+          81
+        ],
+        [
+          42,
+          98
+        ]
+      ],
+      "count": 3,
+      "message": "frame (f2): 3 new 1px orphan pixel(s) not present in master (e.g. [(41, 80), (47, 81), (42, 98)])."
+    }
+  ],
+  "metrics": {
+    "frames": 7,
+    "legacy_metrics": {
+      "frames": 7,
+      "total_ms": 755,
+      "changed_ratio": [
+        0.129,
+        0.097,
+        0.132,
+        0.123,
+        0.092,
+        0.105
+      ],
+      "areas": [
+        6655,
+        6635,
+        6574,
+        6656,
+        6640,
+        6646,
+        6657
+      ],
+      "baselines": [
+        121,
+        121,
+        121,
+        121,
+        121,
+        121,
+        121
+      ],
+      "centroid_x": [
+        64.05,
+        64.11,
+        64.36,
+        63.7,
+        63.62,
+        63.78,
+        63.86
+      ],
+      "loop_seam": null,
+      "durations": [
+        110,
+        90,
+        130,
+        65,
+        150,
+        100,
+        110
+      ],
+      "reversals": [
+        2,
+        3,
+        4
+      ],
+      "active_channels": [
+        "cy",
+        "span_x",
+        "span_y",
+        "c3_x",
+        "c3_y",
+        "c2_x",
+        "c2_y",
+        "c1_x",
+        "c1_y"
+      ]
+    },
+    "master_clusters": {
+      "opaque_px": 6655,
+      "lone_px": 0,
+      "lone_ratio": 0.0,
+      "checker_2x2": 155,
+      "fill_ratio": 0.612,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

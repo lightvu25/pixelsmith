@@ -55,6 +55,7 @@ from .export_layers import (
 )
 from .palette import to_hex
 from .patch import apply_patch
+from .provenance import BuildOpTable, PixelLineageLayer, save_trace_bundle, write_mc_diff_sheet
 
 DEFAULT_CHECKS = {
     "max_changed_ratio": 0.45,  # changed pixels / opaque area between neighbouring frames
@@ -116,6 +117,7 @@ class AnimSpec:
     style: Optional[str] = None
     anatomy: Optional[str] = None
     layers: Optional[str] = None
+    choreography: Optional[str] = None
     workspace_root: Optional[Path] = None
     anatomy_spec: Optional[AnatomySpec] = None
     layers_spec: Optional[object] = None
@@ -146,6 +148,7 @@ class ResolvedFrame:
     empty_patch: bool  # frame has a patch file with no commands (an unfilled stub)
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
+    lineage: Optional[object] = None
 
 
 def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy: bool = False) -> AnimSpec:
@@ -248,6 +251,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         style=raw.get("style"),
         anatomy=anat_rel,
         layers=layers_rel,
+        choreography=raw.get("choreography"),
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
@@ -305,14 +309,34 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         spec.workspace_root = w_root
         spec.anatomy_spec = anat_spec
         spec.sprite_root = sprite_root
+        if spec.choreography is not None:
+            resolve_contained_file(res_dir_early, spec.choreography, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
     return spec
 
 
-def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
+def _make_op_table(spec: AnimSpec) -> BuildOpTable:
+    base_dag = {fs.id: fs.base for fs in spec.frames}
+    return BuildOpTable(spec.name, base_dag=base_dag)
+
+
+def resolve_frames_with_trace(spec: AnimSpec) -> Tuple[List[ResolvedFrame], BuildOpTable]:
+    op_table = _make_op_table(spec)
+    frames = resolve_frames(spec, trace_enabled=True, op_table=op_table)
+    return frames, op_table
+
+
+def resolve_frames(
+    spec: AnimSpec,
+    *,
+    trace_enabled: bool = False,
+    op_table: Optional[BuildOpTable] = None,
+) -> List[ResolvedFrame]:
+    if trace_enabled and op_table is None:
+        op_table = _make_op_table(spec)
     if spec.layers_spec is not None:
-        return _resolve_frames_m2(spec)
+        return _resolve_frames_m2(spec, op_table=op_table if trace_enabled else None)
     if spec.anatomy_spec is not None:
-        return _resolve_frames_m1(spec)
+        return _resolve_frames_m1(spec, op_table=op_table if trace_enabled else None)
 
     master_path = (spec.dir / spec.master).resolve()
     try:
@@ -320,9 +344,13 @@ def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
     except GridError as exc:
         raise SpecError(f"master {spec.master!r}: {exc}") from exc
     by_id: Dict[str, Grid] = {"master": master}
+    lin_by_id: Dict[str, Optional[PixelLineageLayer]] = {
+        "master": PixelLineageLayer.init_master(master.data) if (trace_enabled and op_table is not None) else None
+    }
     out: List[ResolvedFrame] = []
     for fs in spec.frames:
         empty = False
+        cur_lin: Optional[PixelLineageLayer] = None
         if fs.grid:
             try:
                 grid = load_grid(str(spec.dir / fs.grid), master.palette)
@@ -336,6 +364,16 @@ def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
                 raise SpecError(f"frame {fs.id!r}: palette differs from the master's; frames must share one palette")
             base_grid = by_id.get(fs.base, master) if fs.base else master
             changed = int((grid.data != base_grid.data).sum())
+            if trace_enabled and op_table is not None:
+                if bool((grid.data == master.data).all()):
+                    cur_lin = PixelLineageLayer.init_master(grid.data)
+                else:
+                    oid = op_table.record(
+                        frame_id=fs.id, source_file=fs.grid, line_no=0,
+                        op_kind="direct_grid", canonical_cmd=f"load {fs.grid}",
+                        affected_px=int((grid.data >= 0).sum()),
+                    )
+                    cur_lin = PixelLineageLayer.init_direct_grid(grid.data, op_id=oid)
         else:
             if fs.base not in by_id:
                 raise SpecError(
@@ -343,28 +381,42 @@ def resolve_frames(spec: AnimSpec) -> List[ResolvedFrame]:
                     f"(known: {', '.join(by_id)})"
                 )
             base_grid = by_id[fs.base]
+            base_lin = lin_by_id.get(fs.base)
             if fs.patch:
                 patch_path = spec.dir / fs.patch
                 if not patch_path.exists():
                     raise SpecError(f"frame {fs.id!r}: patch file not found: {fs.patch}")
                 try:
-                    res = apply_patch(base_grid, patch_path.read_text(encoding="utf-8"))
+                    res = apply_patch(
+                        base_grid,
+                        patch_path.read_text(encoding="utf-8"),
+                        base_lineage=base_lin if trace_enabled else None,
+                        op_table=op_table if trace_enabled else None,
+                        frame_id=fs.id,
+                        source_file=fs.patch,
+                    )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
-                grid, changed = res.grid, res.changed_pixels
+                grid, changed, cur_lin = res.grid, res.changed_pixels, res.lineage
                 empty = res.commands == 0
             else:
                 grid, changed = base_grid.copy(), 0
+                if trace_enabled and base_lin is not None:
+                    cur_lin = base_lin.copy() if fs.base == "master" else base_lin.inherit()
+                else:
+                    cur_lin = None
         by_id[fs.id] = grid
-        out.append(ResolvedFrame(fs, grid, changed, empty))
+        lin_by_id[fs.id] = cur_lin
+        out.append(ResolvedFrame(fs, grid, changed, empty, lineage=cur_lin))
     return out
 
 
-def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
+def _resolve_frames_m1(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = None) -> List[ResolvedFrame]:
     anat = spec.anatomy_spec
     assert anat is not None
     master = anat.master_grid
-    st0 = init_m1_frame0(anat)
+    trace_on = op_table is not None
+    st0 = init_m1_frame0(anat, trace_enabled=trace_on)
     m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
     by_id = {"master": st0}
     out: List[ResolvedFrame] = []
@@ -387,9 +439,13 @@ def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
                     raise SpecError("grid-dimension-mismatch", code="grid-dimension-mismatch")
             base_st = by_id.get(fs.base, st0) if fs.base else st0
             if idx_f == 0:
-                st = init_m1_frame0(anat) if bool((grid.data == master.data).all()) and fs.parts is None else init_m1_direct_grid(grid, p_arr, anat, fs.id)
+                st = (
+                    init_m1_frame0(anat, trace_enabled=trace_on)
+                    if bool((grid.data == master.data).all()) and fs.parts is None
+                    else init_m1_direct_grid(grid, p_arr, anat, fs.id, op_table=op_table, source_file=fs.grid)
+                )
             else:
-                st = init_m1_direct_grid(grid, p_arr, anat, fs.id)
+                st = init_m1_direct_grid(grid, p_arr, anat, fs.id, op_table=op_table, source_file=fs.grid)
             changed = int((st.grid.data != base_st.grid.data).sum())
         else:
             if fs.base not in by_id:
@@ -409,6 +465,8 @@ def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
                         by_id,
                         fs.id,
                         m0_masks=m0_masks,
+                        op_table=op_table,
+                        source_file=fs.patch,
                     )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
@@ -420,15 +478,15 @@ def _resolve_frames_m1(spec: AnimSpec) -> List[ResolvedFrame]:
                 st = inherit_m1_state(base_st, fs.base)
                 changed = 0
         by_id[fs.id] = st
-        out.append(ResolvedFrame(fs, st.grid, changed, empty, m1_state=st))
+        out.append(ResolvedFrame(fs, st.grid, changed, empty, m1_state=st, lineage=st.lineage))
     return out
 
 
-def _resolve_frames_m2(spec: AnimSpec) -> List[ResolvedFrame]:
+def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = None) -> List[ResolvedFrame]:
     lspec = spec.layers_spec
     assert lspec is not None
     anat = lspec.anatomy_spec
-    st0 = init_m2_frame0(lspec)
+    st0 = init_m2_frame0(lspec, op_table=op_table)
     by_id = {"master": st0}
     out: List[ResolvedFrame] = []
 
@@ -440,7 +498,7 @@ def _resolve_frames_m2(spec: AnimSpec) -> List[ResolvedFrame]:
             g = load_grid(str(spec.dir / fs.grid), anat.master_grid.palette)
             if not bool((g.data == anat.master_grid.data).all()):
                 raise SpecError("frame 0 grid differs from master.pgrid in M2", code="invalid-spec-field")
-            st = init_m2_frame0(lspec)
+            st = init_m2_frame0(lspec, op_table=op_table)
             changed = 0
         else:
             if fs.base not in by_id:
@@ -453,7 +511,15 @@ def _resolve_frames_m2(spec: AnimSpec) -> List[ResolvedFrame]:
                 if not patch_path.exists():
                     raise SpecError(f"frame {fs.id!r}: patch file not found: {fs.patch}")
                 try:
-                    m2_res = apply_m2_patch(base_st, patch_path.read_text(encoding="utf-8"), lspec, fs.id)
+                    m2_res = apply_m2_patch(
+                        base_st,
+                        patch_path.read_text(encoding="utf-8"),
+                        lspec,
+                        fs.id,
+                        op_table=op_table,
+                        source_file=fs.patch,
+                        f0_state=st0,
+                    )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
                 st = m2_res.state
@@ -464,7 +530,7 @@ def _resolve_frames_m2(spec: AnimSpec) -> List[ResolvedFrame]:
                 st = inherit_m2_state(base_st, fs.base, lspec)
                 changed = 0
         by_id[fs.id] = st
-        out.append(ResolvedFrame(fs, st.grid, changed, empty, m2_state=st))
+        out.append(ResolvedFrame(fs, st.grid, changed, empty, m2_state=st, lineage=st.lineage))
     return out
 
 
@@ -482,6 +548,7 @@ def keys_only(frames: List[ResolvedFrame]) -> List[ResolvedFrame]:
                     f.empty_patch,
                     m1_state=f.m1_state,
                     m2_state=f.m2_state,
+                    lineage=f.lineage,
                 )
             )
         elif out:
@@ -644,7 +711,7 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
     }
 
 
-def build(
+def build_with_resolved(
     spec_path: str,
     out_dir: Optional[str] = None,
     scale: Optional[int] = None,
@@ -653,16 +720,20 @@ def build(
     workspace_root: Optional[str] = None,
     require_lock: bool = False,
     hide_layers: Optional[Sequence[str]] = None,
-) -> dict:
-    """Resolve frames and write all outputs. Returns a summary with paths.
-
-    With only_keys=True, builds the rough "sketch" pass (key poses only) into a ``keys/`` subfolder.
-    """
+    trace_enabled: bool = False,
+    aseprite: bool = False,
+) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
+    """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report)."""
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
-    frames = resolve_frames(spec)
+    op_table: Optional[BuildOpTable] = None
+    if trace_enabled:
+        frames, op_table = resolve_frames_with_trace(spec)
+    else:
+        frames = resolve_frames(spec)
     replay_findings: List[dict] = []
+    cached_lint_report: Optional[dict] = None
     hidden_out_dir: Optional[Path] = None
     out = Path(out_dir) if out_dir else spec.dir / "out"
     if only_keys:
@@ -690,6 +761,12 @@ def build(
             write_diff_sheet(frames, diff_buf, sc)
             diff_bytes = diff_buf.getvalue()
 
+        ase_path: Optional[Path] = (out / f"{spec.name}.aseprite") if aseprite else None
+        ase_bytes: Optional[bytes] = None
+        if aseprite:
+            from .aseprite_io import encode_aseprite_bytes
+            ase_bytes = encode_aseprite_bytes(spec, frames)
+
         with open_isolated_export_session(out) as session:
             write_layered_bundle_in_session(
                 session,
@@ -701,6 +778,8 @@ def build(
                 contact_bytes=contact_buf.getvalue(),
                 diff_bytes=diff_bytes,
             )
+            if ase_bytes is not None:
+                session.write_atomic_bytes((), f"{spec.name}.aseprite", ase_bytes)
 
             if hide_layers:
                 iso_states, replay_findings = verify_isolated_layer_replay(spec, frames, hide_layers)
@@ -750,32 +829,46 @@ def build(
             if not only_keys:
                 from .animlint import lint_animation
 
-                anat_rep = lint_animation(spec, frames)
+                cached_lint_report = lint_animation(spec, frames)
                 crops = write_failure_crops_in_session(
-                    session, frames, list(anat_rep["findings"]) + replay_findings, out
+                    session, frames, list(cached_lint_report["findings"]) + replay_findings, out
                 )
 
             session.verify_isolated_export()
 
-        return {
+        trace_info = None
+        mc_diff_path: Optional[Path] = None
+        if trace_enabled and op_table is not None:
+            trace_info = save_trace_bundle(out, spec, frames, op_table)
+            if len(frames) >= 2:
+                mc_diff_path = out / f"{spec.name}_mcdiff.png"
+                write_mc_diff_sheet(frames, mc_diff_path, sc)
+
+        summary = {
             "name": spec.name,
             "frames": len(frames),
             "gif_frames": gif_frames,
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
+            "op_table": op_table.to_dict() if op_table is not None else None,
             "files": {
                 "sheet": str(sheet_png),
                 "json": str(out / f"{spec.name}.json"),
                 "gif": str(out / f"{spec.name}.gif"),
                 "contact": str(out / f"{spec.name}_contact.png"),
                 "diff": str(diff_path) if len(frames) >= 2 else None,
+                "mc_diff": str(mc_diff_path) if mc_diff_path else None,
+                "trace_ops": trace_info["op_table"] if trace_info else None,
+                "trace_frames": trace_info["frames"] if trace_info else None,
                 "frames_dir": str(out / "frames"),
                 "manifest": str(out / "manifest.json"),
                 "layers_dir": str(out / "layers"),
+                "aseprite": str(ase_path) if ase_path else None,
                 "anatomy_crops": [str(c) for c in crops],
             },
         }
+        return summary, spec, frames, cached_lint_report
 
     if hide_layers:
         raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
@@ -783,7 +876,11 @@ def build(
     (out / "frames").mkdir(parents=True, exist_ok=True)
     for i, f in enumerate(frames):
         f.grid.to_image(1).save(out / "frames" / f"{spec.name}_{i:02d}.png")
-        (out / "frames" / f"{spec.name}_{i:02d}.pgrid").write_text(f.grid.to_text(), encoding="utf-8")
+        pgrid_txt = f.grid.to_text()
+        if trace_enabled:
+            # Comment-safe header reference ignored by Grid.from_text
+            pgrid_txt = pgrid_txt.replace("---\n", f"# trace-ref: trace/{spec.name}_{i:02d}.ptrace.npz\n---\n", 1)
+        (out / "frames" / f"{spec.name}_{i:02d}.pgrid").write_text(pgrid_txt, encoding="utf-8")
     size = write_sheet(frames, sheet_png, columns)
     (out / f"{spec.name}.json").write_text(
         json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2), encoding="utf-8"
@@ -791,29 +888,78 @@ def build(
     gif_frames = write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
     write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
     write_diff_sheet(frames, diff_path, sc)
+    ase_flat_path: Optional[Path] = None
+    if aseprite:
+        from .aseprite_io import write_aseprite
+        ase_flat_path = write_aseprite(spec, frames, out / f"{spec.name}.aseprite")
+
+    trace_info = None
+    mc_diff_path = None
+    if trace_enabled and op_table is not None:
+        trace_info = save_trace_bundle(out, spec, frames, op_table)
+        if len(frames) >= 2:
+            mc_diff_path = out / f"{spec.name}_mcdiff.png"
+            write_mc_diff_sheet(frames, mc_diff_path, sc)
 
     crops = []
     if spec.anatomy_spec is not None and not only_keys:
         from .animlint import lint_animation
 
-        anat_rep = lint_animation(spec, frames)
-        crops = render_failure_crops(frames, list(anat_rep["findings"]), out)
-    return {
+        cached_lint_report = lint_animation(spec, frames)
+        crops = render_failure_crops(frames, list(cached_lint_report["findings"]), out)
+    summary = {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
+        "op_table": op_table.to_dict() if op_table is not None else None,
         "files": {
             "sheet": str(sheet_png),
             "json": str(out / f"{spec.name}.json"),
             "gif": str(out / f"{spec.name}.gif"),
             "contact": str(out / f"{spec.name}_contact.png"),
             "diff": str(diff_path) if len(frames) >= 2 else None,
+            "mc_diff": str(mc_diff_path) if mc_diff_path else None,
+            "trace_ops": trace_info["op_table"] if trace_info else None,
+            "trace_frames": trace_info["frames"] if trace_info else None,
             "frames_dir": str(out / "frames"),
             "manifest": None,
             "layers_dir": None,
+            "aseprite": str(ase_flat_path) if ase_flat_path else None,
             "anatomy_crops": [str(c) for c in crops],
         },
     }
+    return summary, spec, frames, cached_lint_report
+
+
+def build(
+    spec_path: str,
+    out_dir: Optional[str] = None,
+    scale: Optional[int] = None,
+    columns: Optional[int] = None,
+    only_keys: bool = False,
+    workspace_root: Optional[str] = None,
+    require_lock: bool = False,
+    hide_layers: Optional[Sequence[str]] = None,
+    trace_enabled: bool = False,
+    aseprite: bool = False,
+) -> dict:
+    """Resolve frames and write all outputs. Returns a summary with paths.
+
+    With only_keys=True, builds the rough "sketch" pass (key poses only) into a ``keys/`` subfolder.
+    """
+    summary, _spec, _frames, _rep = build_with_resolved(
+        spec_path,
+        out_dir=out_dir,
+        scale=scale,
+        columns=columns,
+        only_keys=only_keys,
+        workspace_root=workspace_root,
+        require_lock=require_lock,
+        hide_layers=hide_layers,
+        trace_enabled=trace_enabled,
+        aseprite=aseprite,
+    )
+    return summary

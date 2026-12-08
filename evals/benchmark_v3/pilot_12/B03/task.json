@@ -1,0 +1,8 @@
+{
+  "id": "B03",
+  "pilot_id": "P02",
+  "split": "val",
+  "track": "T1_static_creation",
+  "source_grid": "evals/corpus/masters/mage_32.pgrid",
+  "description": "32x32 fantasy mage static readability and material separation"
+}

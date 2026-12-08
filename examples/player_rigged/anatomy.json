@@ -1,0 +1,147 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {
+    "weapon_arm": {
+      "members": [
+        "front_arm",
+        "sword"
+      ]
+    },
+    "upper_body": {
+      "members": [
+        "torso",
+        "head"
+      ]
+    },
+    "legs": {
+      "members": [
+        "leg_left",
+        "leg_right"
+      ]
+    }
+  },
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "scarf": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.3,
+      "allowed_contacts": [
+        "back_arm"
+      ]
+    },
+    "back_arm": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25,
+      "allowed_contacts": [
+        "scarf"
+      ]
+    },
+    "front_arm": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.3
+    },
+    "sword": {
+      "parent": "front_arm",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.35
+    },
+    "leg_left": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25,
+      "is_attachment_unit": true
+    },
+    "leg_right": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25,
+      "is_attachment_unit": true
+    }
+  },
+  "joints": {
+    "j_neck": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_scarf": {
+      "child": "scarf",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_back_shld": {
+      "child": "back_arm",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_front_shld": {
+      "child": "front_arm",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_sword_grip": {
+      "child": "sword",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_hip_left": {
+      "child": "leg_left",
+      "connectivity": 4,
+      "min_contact_edges": 3,
+      "pin_policy": {
+        "mode": "tip_contact",
+        "frames": "all",
+        "anchor_region": [
+          14,
+          57,
+          8,
+          5
+        ],
+        "coordinate_space": "world_master"
+      }
+    },
+    "j_hip_right": {
+      "child": "leg_right",
+      "connectivity": 4,
+      "min_contact_edges": 3,
+      "pin_policy": {
+        "mode": "tip_contact",
+        "frames": "all",
+        "anchor_region": [
+          34,
+          55,
+          14,
+          5
+        ],
+        "coordinate_space": "world_master"
+      }
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

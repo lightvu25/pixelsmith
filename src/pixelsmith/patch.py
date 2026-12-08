@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 
 from .anatomy import PatchError, SpecError  # noqa: F401
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
+from .provenance import BuildOpTable, PixelLineageLayer
 
 _INT = r"(-?\d+)"
 _SEP = r"\s*,\s*"
@@ -50,6 +51,7 @@ class PatchResult:
     grid: Grid
     changed_pixels: int
     commands: int
+    lineage: Optional[PixelLineageLayer] = None
 
 
 def _color(ch: str, palette_size: int, lineno: int, allow_keep: bool = False) -> int:
@@ -88,8 +90,19 @@ def _paste(
     region[write] = block[write]
 
 
-def apply_patch(base: Grid, text: str) -> PatchResult:
+def apply_patch(
+    base: Grid,
+    text: str,
+    *,
+    base_lineage: Optional[PixelLineageLayer] = None,
+    op_table: Optional[BuildOpTable] = None,
+    frame_id: str = "f0",
+    source_file: str = "patch",
+) -> PatchResult:
     g = base.copy()
+    lin: Optional[PixelLineageLayer] = None
+    if op_table is not None:
+        lin = base_lineage.inherit() if base_lineage is not None else PixelLineageLayer.init_master(base.data)
     n = len(g.palette)
     lines = text.split("\n")
     i = 0
@@ -130,7 +143,21 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
                 [[_color(ch, n, lineno + 1 + k, allow_keep=True) for ch in row] for k, row in enumerate(rows)],
                 dtype=np.int16,
             )
+            pre_op = g.data[y : y + len(rows), x : x + width].copy() >= 0 if lin is not None and 0 <= x and 0 <= y and x + width <= g.width and y + len(rows) <= g.height else None
             _paste(g, block, x, y, lineno, "pasted block")
+            if lin is not None and op_table is not None:
+                writes = []
+                for dy_r in range(len(rows)):
+                    for dx_r in range(width):
+                        bv = int(block[dy_r, dx_r])
+                        if bv >= 0:
+                            was_op = bool(pre_op[dy_r, dx_r]) if pre_op is not None else False
+                            writes.append((x + dx_r, y + dy_r, bv, -1, was_op))
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="at", canonical_cmd=cmd, affected_px=len(writes),
+                )
+                lin.apply_paint_cells(writes, oid)
             commands += 1
             continue
 
@@ -142,6 +169,14 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
             block = g.data[y : y + h, x : x + w].copy()
             g.data[y : y + h, x : x + w] = TRANSPARENT
             _paste(g, block, x + dx, y + dy, lineno, "move destination", code="move-out-of-bounds")
+            if lin is not None and op_table is not None:
+                ys, xs = np.nonzero(block >= 0)
+                lifted = [(int(x + sx), int(y + sy)) for sy, sx in zip(ys.tolist(), xs.tolist())]
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move", canonical_cmd=cmd, dx=dx, dy=dy, affected_px=len(lifted),
+                )
+                lin.apply_move_cells(lifted, dx, dy, oid)
             commands += 1
             continue
 
@@ -152,6 +187,14 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
             _check_rect(g, x2, y2, w, h, lineno, "copy destination", code="move-out-of-bounds")
             block = g.data[y : y + h, x : x + w].copy()
             _paste(g, block, x2, y2, lineno, "copy destination", code="move-out-of-bounds")
+            if lin is not None and op_table is not None:
+                ys, xs = np.nonzero(block >= 0)
+                pairs = [(int(x + sx), int(y + sy), int(x2 + sx), int(y2 + sy), -1) for sy, sx in zip(ys.tolist(), xs.tolist())]
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="copy", canonical_cmd=cmd, affected_px=len(pairs),
+                )
+                lin.apply_copy_cells(pairs, oid)
             commands += 1
             continue
 
@@ -160,7 +203,8 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
             dx, dy = int(m.group(1)), int(m.group(2))
             h, w = g.data.shape
             shifted = np.full_like(g.data, TRANSPARENT)
-            ys, xs = np.nonzero(g.data >= 0)
+            op_pre = g.data >= 0
+            ys, xs = np.nonzero(op_pre)
             nys, nxs = ys + dy, xs + dx
             ok = (nys >= 0) & (nys < h) & (nxs >= 0) & (nxs < w)
             if not ok.all():
@@ -169,6 +213,12 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
                 )
             shifted[nys, nxs] = g.data[ys, xs]
             g.data = shifted
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="shift", canonical_cmd=cmd, dx=dx, dy=dy, affected_px=int(len(ys)),
+                )
+                lin.apply_shift(dx, dy, oid, op_pre)
             commands += 1
             continue
 
@@ -176,7 +226,15 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
         if m:
             x, y = int(m.group(1)), int(m.group(2))
             _check_rect(g, x, y, 1, 1, lineno, "set")
-            g.data[y, x] = _color(m.group(3), n, lineno)
+            was_op = int(g.data[y, x]) >= 0
+            col = _color(m.group(3), n, lineno)
+            g.data[y, x] = col
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="set", canonical_cmd=cmd, affected_px=1,
+                )
+                lin.apply_paint_cells([(x, y, col, -1, was_op and col >= 0)], oid)
             commands += 1
             continue
 
@@ -184,7 +242,19 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
         if m:
             x, y, w, h = (int(v) for v in m.groups()[:4])
             _check_rect(g, x, y, w, h, lineno, "fill")
-            g.data[y : y + h, x : x + w] = _color(m.group(5), n, lineno)
+            pre_sub = g.data[y : y + h, x : x + w].copy() >= 0 if lin is not None else None
+            col = _color(m.group(5), n, lineno)
+            g.data[y : y + h, x : x + w] = col
+            if lin is not None and op_table is not None:
+                writes = [
+                    (x + dx_r, y + dy_r, col, -1, bool(pre_sub[dy_r, dx_r]) and col >= 0)
+                    for dy_r in range(h) for dx_r in range(w)
+                ]
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="fill", canonical_cmd=cmd, affected_px=len(writes),
+                )
+                lin.apply_paint_cells(writes, oid)
             commands += 1
             continue
 
@@ -194,12 +264,25 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
             b = _color(m.group(2), n, lineno)
             if a == TRANSPARENT:
                 raise PatchError(f"line {lineno}: replace cannot take '.' as the source color")
-            g.data[g.data == a] = b
+            rmask = g.data == a
+            g.data[rmask] = b
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="replace", canonical_cmd=cmd, affected_px=int(rmask.sum()),
+                )
+                lin.apply_replace_mask(rmask, to_transparent=(b == TRANSPARENT), op_id=oid)
             commands += 1
             continue
 
         if _RE_FLIP.match(cmd):
             g.data = g.data[:, ::-1].copy()
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="flip_x", canonical_cmd=cmd, affected_px=int((g.data >= 0).sum()),
+                )
+                lin.apply_flip_x(oid, g.data >= 0)
             commands += 1
             continue
 
@@ -217,4 +300,4 @@ def apply_patch(base: Grid, text: str) -> PatchResult:
         )
 
     changed = int((g.data != base.data).sum())
-    return PatchResult(g, changed, commands)
+    return PatchResult(g, changed, commands, lineage=lin)

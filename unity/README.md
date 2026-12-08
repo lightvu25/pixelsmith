@@ -1,24 +1,27 @@
-# Pixelsmith Unity importer (experimental)
+# Pixelsmith Unity Importer (`com.pixelsmith.unity`)
 
-A tiny editor script. When a PNG has a sidecar `NAME.json` produced by `pixelsmith anim build`,
-it sets pixel-art import settings and slices the sheet, one sprite per frame (`NAME_0`, `NAME_1`, ...).
+Unity Editor importer package supporting both **flat sprite sheets** (`NAME.png` + `NAME.json`) and **M2 layered animation bundles** (`manifest.json` `pixelsmith-layer-manifest/1` + `frames/` + `layers/<layer_id>/`).
 
-Applied on import:
-- Texture Type Sprite, Sprite Mode Multiple, Pixels Per Unit from the JSON
-- Filter Mode Point, Compression None, Mip Maps off, Clamp
-- Pivot bottom-center (or center), slicing from the frame rectangles
+## Capabilities
 
-## Install
+- **Flat Sprite Sheet Importer (`Editor/PixelsmithPostprocessor.cs`):**
+  - Configures `TextureImporterType.Sprite`, `SpriteImportMode.Multiple`, exact `spritePixelsPerUnit` (`ppu`), `FilterMode.Point`, `TextureImporterCompression.Uncompressed`, `mipmapEnabled = false`, `TextureWrapMode.Clamp`.
+  - Slices sprite rects via modern `ISpriteEditorDataProvider` (`com.unity.2d.sprite`, zero obsolete `TextureImporter.spritesheet` calls) and preserves deterministic sub-asset Sprite GUIDs via `ISpriteNameFileIdDataProvider` (`{name}_0`, `{name}_1`, ...) across re-imports.
+- **Layered Manifest Importer (`Editor/PixelsmithLayeredImporter.cs`):**
+  - Strictly validates `manifest.json` (`pixelsmith-layer-manifest/1`), ascending `z` order, `opacity == 255`, and referenced PNG dimensions. Fails loudly via `Debug.LogError("[Pixelsmith] ...")` on any contract violation.
+  - Automatically applies `Point`, `Uncompressed`, exact `ppu`, and `pivot_norm_unity` to every PNG inside `frames/` and `layers/<layer_id>/`.
+- **AnimationClip & Layered Prefab Builder (`Editor/PixelsmithClipBuilder.cs`):**
+  - Right-click any `manifest.json` → **Assets → Pixelsmith → Build Layered Clips & Prefab from manifest.json**.
+  - Generates `{name}.anim` (flattened), `{name}_layered.anim` (per-layer child bindings), and `{name}_layered.prefab` (ascending `z` → Unity `SortingOrder`), expanding `pingpong` keyframes and attaching exact `AnimationEvent` callbacks (`swing`, `hit`, `land`).
 
-**Most reliable:** copy `Editor/PixelsmithPostprocessor.cs` into any `Editor/` folder of your project.
+## Requirements
 
-**Package Manager (experimental):** Window > Package Manager > + > Add package from git URL:
-`https://github.com/lightvu25/pixelsmith.git?path=/unity`
+- Unity `2022.3 LTS` or Unity `6` (`6000.x`)
+- `com.unity.2d.sprite` (`1.0.0`)
 
-## Status
+## Verification Status
 
-Written without a Unity install and **not compiled or tested in CI**. It uses
-`TextureImporter.spritesheet`, which newer Unity versions mark obsolete but still support.
-If it does not compile or import correctly on your version, please open an issue with your Unity version.
-
-To opt a texture out, delete its sidecar `.json`. Settings are re-applied each time the texture is imported.
+- **Local Unity Verification:** Verified locally on **Windows 11**, **2026-12-08**, **Unity 6000.3.28f1** (`-batchmode -nographics -runTests -testPlatform EditMode`) against exported `sword_slash` (3 layers) and `claw_strike_vslice` (5 layers) bundles:
+  - **0 C# compiler errors, 0 C# compiler warnings** in `Pixelsmith.Editor` and `Pixelsmith.Editor.Tests`.
+  - **4/4 EditMode tests passed** (`Test_FlatSheetImport_ISpriteEditorDataProvider_AndGuidStability`, `Test_LayeredManifestImport_SwordSlash_And_ClawStrike`, `Test_MalformedManifest_FailsLoudly`, `Test_PingPongPlaybackExpansion`).
+- **Cloud CI Status:** Python-side contract tests (`tests/test_unity_contract.py`) run in CI; Unity Editor C# compilation and EditMode tests are **not compiled or tested in CI** (no Unity runner configured in GitHub Actions).

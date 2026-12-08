@@ -1,0 +1,28 @@
+{
+  "schema": "pixelsmith-corpus-freeze/1",
+  "canonicalization": {
+    "text": "utf8-lf",
+    "json": "utf8-sorted-keys-compact"
+  },
+  "files": {
+    "pilot_12/B05/master.pgrid": "cfa9f279de8c3146490996e9918a9f83f01f11a8f162c990e4f546cab5060635",
+    "pilot_12/B05/task.json": "3150a0f793747434211033cc50761c28c3261b021ebae8662ee7ec42c803815f",
+    "pilot_12/B17/anatomy.json": "c7011cd8a2e61f452eaed106c7e04c93531123a7ed953f3733230a25645b3346",
+    "pilot_12/B17/f1.patch": "2ba4ec133ffe660c509e5eb1f2165b71808aaf4ef6bf86348eeaa0a857db4189",
+    "pilot_12/B17/layers.json": "46c764c02dd8c805243eec7c7612ccae5860105b10855ca84f6b70d5e072902f",
+    "pilot_12/B17/master.parts": "d7b80da3277b432a6881df7155e134c78646527ed0e8422224667e515c430bb6",
+    "pilot_12/B17/master.pgrid": "0dc494d09cea05ea20e00f24d8eaf88f1bb71b2042d655fe209b9b572ae91c6c",
+    "pilot_12/B17/master.segments": "a714a389d25855b6fad87379c34e3404c2af3774dc71faef7c587f1f30411303",
+    "pilot_12/B17/spec.json": "8d102f6527125def772f58115b50f8ff5cc64a93988d2c383cd22660e32a6d7c",
+    "pilot_12/B17/task.json": "95088cf17d2570348e37a97496fa85ae45680cd4c3b16210975ed2b5ed18db1b",
+    "pilot_12/B17/underpaint_body.mask": "69000ad125110da3f51f37737f9a9e562fe18c9d8d666b869827dfe72c4749b7",
+    "pilot_12/B17/underpaint_body.pgrid": "f49d028e4bda115ed8d211ab9b72cd3c0bd04c82c14c7ca4293bd1df20bec6e6",
+    "pilot_12/B23/anatomy.json": "77e6b0facdb79f5e8eeb2fbfb6978f86f1ca07df0854bbdf4167c2003dbd3380",
+    "pilot_12/B23/f1.patch": "ad40236178e4f21ed4b793a269abc5b36aea5d6c9d7911e03cb78ece46ced728",
+    "pilot_12/B23/f2.patch": "cb88fce2348c2a1c25c6172405e9c44c86b0196ef3ef991ac618651c6a54804c",
+    "pilot_12/B23/master.parts": "eb3514c86ebf0f24d487674f81ea0c718a38953f9860e1764df32869815e0b4f",
+    "pilot_12/B23/master.pgrid": "9370892507241fa3544450f56c03c3d77a46c086b9407bed8c28c3992596a0d0",
+    "pilot_12/B23/spec.json": "25827c177ec907cf720e4642f61454fc7e15f0c15b8b7451b5579582431d682e",
+    "pilot_12/B23/task.json": "ac64ec19e91b77e9a16987c3cc24ed48fe273ee192e0f5b5f8a6eea9c57ffa8c"
+  }
+}

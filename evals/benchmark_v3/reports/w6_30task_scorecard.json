@@ -1,0 +1,943 @@
+{
+  "schema": "pixelsmith-benchmark-report/1",
+  "wave": "W6_MASTER_30",
+  "registry": {
+    "ok": true,
+    "master_count": 30,
+    "pilot_count": 12,
+    "splits": {
+      "dev": 10,
+      "val": 10,
+      "held_out": 10
+    },
+    "pilot_splits": {
+      "dev": 5,
+      "val": 4,
+      "held_out": 3
+    }
+  },
+  "freeze": {
+    "ok": true,
+    "frozen_files": 19,
+    "held_out_pilot_tasks": 3
+  },
+  "fault_injection": {
+    "dev_recall": 1.0,
+    "held_out_recall": 1.0,
+    "clean_fp_rate": 0.0,
+    "total_mutants": 200
+  },
+  "blind_human_rating_status": "PENDING_HUMAN_RATERS (>=3 independent raters required for competitive claims)",
+  "formal_c2_status": "DEFERRED_PENDING_HUMAN_EVALUATION (strictly separate from exploratory Gate Q review packs)",
+  "local_tool_verification": {
+    "aseprite": "verified locally on Windows 11, 2026-12-08, Aseprite 1.3.16.1-dev (0px RGBA composite & split-layer diff across slime/idle, claw_strike_vslice, sword_slash)",
+    "unity": "verified locally on Windows 11, 2026-12-08, Unity 6000.3.28f1 batch-mode EditMode (0 CS errors, 0 CS warnings, 4/4 EditMode tests passed); unverified in cloud CI"
+  },
+  "axis_summary": {
+    "visual_quality": {
+      "PENDING_HUMAN_REVIEW": 30
+    },
+    "silhouette_recognizability": {
+      "PASS": 11,
+      "INDETERMINATE": 19
+    },
+    "anatomy_attachment": {
+      "INDETERMINATE": 24,
+      "PASS": 6
+    },
+    "pixel_cleanliness": {
+      "INDETERMINATE": 18,
+      "PASS": 12
+    },
+    "editability_provenance": {
+      "PASS": 25,
+      "INDETERMINATE": 5
+    },
+    "repair_safety": {
+      "INDETERMINATE": 21,
+      "PASS": 9
+    },
+    "animation_readability": {
+      "INDETERMINATE": 23,
+      "PENDING_HUMAN_REVIEW": 7
+    },
+    "regression_fault_rates": {
+      "PASS": 30
+    },
+    "reproducibility": {
+      "PASS": 30
+    }
+  },
+  "tasks": [
+    {
+      "id": "B01",
+      "pilot_id": "P01",
+      "track": "T1_static_creation",
+      "split": "dev",
+      "rig_mode": "flat",
+      "workflow": "direct_pixel",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "opaque_px": 112,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": []
+    },
+    {
+      "id": "B02",
+      "pilot_id": null,
+      "track": "T1_static_creation",
+      "split": "dev",
+      "rig_mode": "flat",
+      "workflow": "direct_pixel",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "quick",
+        "active_domains": 4
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B03",
+      "pilot_id": "P02",
+      "track": "T1_static_creation",
+      "split": "val",
+      "rig_mode": "flat",
+      "workflow": "direct_pixel",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "opaque_px": 350,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": []
+    },
+    {
+      "id": "B04",
+      "pilot_id": null,
+      "track": "T1_static_creation",
+      "split": "val",
+      "rig_mode": "m1",
+      "workflow": "direct_pixel",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "standard",
+        "active_domains": 7
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B05",
+      "pilot_id": "P03",
+      "track": "T1_static_creation",
+      "split": "held_out",
+      "rig_mode": "flat",
+      "workflow": "direct_pixel",
+      "eval_mode": "frozen_held_out",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "opaque_px": 222,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": []
+    },
+    {
+      "id": "B06",
+      "pilot_id": null,
+      "track": "T1_static_creation",
+      "split": "held_out",
+      "rig_mode": "m2",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "standard",
+        "active_domains": 8
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B07",
+      "pilot_id": null,
+      "track": "T2_reference_clean",
+      "split": "dev",
+      "rig_mode": "flat",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "low_conf_px": 66,
+        "ramps": 3,
+        "parts": 2
+      },
+      "notes": [
+        "Wave 5 ref_intel confidence-gated pipeline exercised; full custom art asset pending human creation"
+      ]
+    },
+    {
+      "id": "B08",
+      "pilot_id": "P04",
+      "track": "T2_reference_clean",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "reference_assisted",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE",
+        "qa_t3_warns": 1
+      },
+      "notes": []
+    },
+    {
+      "id": "B09",
+      "pilot_id": null,
+      "track": "T2_reference_clean",
+      "split": "val",
+      "rig_mode": "m2",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "low_conf_px": 66,
+        "ramps": 3,
+        "parts": 2
+      },
+      "notes": [
+        "Wave 5 ref_intel confidence-gated pipeline exercised; full custom art asset pending human creation"
+      ]
+    },
+    {
+      "id": "B10",
+      "pilot_id": null,
+      "track": "T2_reference_clean",
+      "split": "val",
+      "rig_mode": "flat",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "low_conf_px": 66,
+        "ramps": 3,
+        "parts": 2
+      },
+      "notes": [
+        "Wave 5 ref_intel confidence-gated pipeline exercised; full custom art asset pending human creation"
+      ]
+    },
+    {
+      "id": "B11",
+      "pilot_id": null,
+      "track": "T2_reference_clean",
+      "split": "held_out",
+      "rig_mode": "m1",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "low_conf_px": 66,
+        "ramps": 3,
+        "parts": 2
+      },
+      "notes": [
+        "Wave 5 ref_intel confidence-gated pipeline exercised; full custom art asset pending human creation"
+      ]
+    },
+    {
+      "id": "B12",
+      "pilot_id": null,
+      "track": "T2_reference_clean",
+      "split": "held_out",
+      "rig_mode": "flat",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "low_conf_px": 66,
+        "ramps": 3,
+        "parts": 2
+      },
+      "notes": [
+        "Wave 5 ref_intel confidence-gated pipeline exercised; full custom art asset pending human creation"
+      ]
+    },
+    {
+      "id": "B13",
+      "pilot_id": "P05",
+      "track": "T3_edit_repair",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "repair",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 6,
+        "trace_ops": 10,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": [
+        "defect_diagnosis_codes=['underpaint-boundary-orphan']"
+      ]
+    },
+    {
+      "id": "B14",
+      "pilot_id": "P06",
+      "track": "T3_edit_repair",
+      "split": "val",
+      "rig_mode": "flat",
+      "workflow": "repair",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 8,
+        "trace_ops": 463,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": [
+        "defect_diagnosis_codes=['material-color-conservation', 'part-local-orphan']"
+      ]
+    },
+    {
+      "id": "B15",
+      "pilot_id": null,
+      "track": "T3_edit_repair",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "repair",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "advanced",
+        "active_domains": 8
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B16",
+      "pilot_id": "P07",
+      "track": "T3_edit_repair",
+      "split": "val",
+      "rig_mode": "m2",
+      "workflow": "repair",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "advanced",
+        "active_domains": 8
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B17",
+      "pilot_id": "P08",
+      "track": "T3_edit_repair",
+      "split": "held_out",
+      "rig_mode": "m2",
+      "workflow": "repair",
+      "eval_mode": "frozen_held_out",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 2,
+        "trace_ops": 3,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": []
+    },
+    {
+      "id": "B18",
+      "pilot_id": null,
+      "track": "T3_edit_repair",
+      "split": "held_out",
+      "rig_mode": "m1",
+      "workflow": "repair",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "advanced",
+        "active_domains": 7
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B19",
+      "pilot_id": "P09",
+      "track": "T4_animation",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "animation",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 7,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE",
+        "qa_t3_warns": 6,
+        "choreo_t2": "PASS",
+        "choreo_t3": "PASS",
+        "trace_ops": 23
+      },
+      "notes": []
+    },
+    {
+      "id": "B20",
+      "pilot_id": "P10",
+      "track": "T4_animation",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "animation",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 6,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE",
+        "qa_t3_warns": 9,
+        "choreo_t2": "PASS",
+        "choreo_t3": "PASS",
+        "trace_ops": 25
+      },
+      "notes": []
+    },
+    {
+      "id": "B21",
+      "pilot_id": "P11",
+      "track": "T4_animation",
+      "split": "val",
+      "rig_mode": "m2",
+      "workflow": "animation",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "PASS",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 6,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE",
+        "qa_t3_warns": 6,
+        "choreo_t2": "PASS",
+        "choreo_t3": "PASS",
+        "trace_ops": 12
+      },
+      "notes": []
+    },
+    {
+      "id": "B22",
+      "pilot_id": null,
+      "track": "T4_animation",
+      "split": "val",
+      "rig_mode": "m2",
+      "workflow": "animation",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "standard",
+        "active_domains": 9
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B23",
+      "pilot_id": "P12",
+      "track": "T4_animation",
+      "split": "held_out",
+      "rig_mode": "m1",
+      "workflow": "animation",
+      "eval_mode": "frozen_held_out",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 3,
+        "trace_ops": 5,
+        "qa_t1": "PASS",
+        "qa_t2": "INDETERMINATE"
+      },
+      "notes": []
+    },
+    {
+      "id": "B24",
+      "pilot_id": null,
+      "track": "T4_animation",
+      "split": "held_out",
+      "rig_mode": "m1",
+      "workflow": "animation",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "routed_profile": "standard",
+        "active_domains": 8
+      },
+      "notes": [
+        "Routing & Visual Contract verified; dedicated custom artwork pending gallery authoring"
+      ]
+    },
+    {
+      "id": "B25",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "export",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "round_trip_exact": true,
+        "layers": 3,
+        "frames": 6
+      },
+      "notes": [
+        "verified locally on Windows 11, 2026-12-08, Aseprite 1.3.16.1-dev (0px RGBA composite & split-layer diff across slime/idle, claw_strike_vslice, sword_slash)"
+      ]
+    },
+    {
+      "id": "B26",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "dev",
+      "rig_mode": "m2",
+      "workflow": "export",
+      "eval_mode": "repo_artifact",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "PASS",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "manifest_valid": true,
+        "layers": 3
+      },
+      "notes": [
+        "verified locally on Windows 11, 2026-12-08, Unity 6000.3.28f1 batch-mode EditMode (0 CS errors, 0 CS warnings, 4/4 EditMode tests passed); unverified in cloud CI"
+      ]
+    },
+    {
+      "id": "B27",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "val",
+      "rig_mode": "tile",
+      "workflow": "direct_pixel",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "tile_size": [
+          16,
+          16
+        ],
+        "grid_cells": [
+          1,
+          1
+        ],
+        "non_empty_tiles": 1,
+        "duplicate_tiles": 0,
+        "max_horiz_seam_delta_e": 0.0,
+        "max_vert_seam_delta_e": 0.0
+      },
+      "notes": []
+    },
+    {
+      "id": "B28",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "val",
+      "rig_mode": "ui",
+      "workflow": "direct_pixel",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "size": [
+          16,
+          12
+        ],
+        "colors_used": 4,
+        "contrast_ratio": 15.32,
+        "states_checked": 0
+      },
+      "notes": []
+    },
+    {
+      "id": "B29",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "held_out",
+      "rig_mode": "vfx",
+      "workflow": "animation",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "frames": 3,
+        "peak_luma_lab": 96.19,
+        "core_falloff_span_lab": 31.46,
+        "peak_area_px": 100,
+        "final_area_px": 8,
+        "loop": false
+      },
+      "notes": []
+    },
+    {
+      "id": "B30",
+      "pilot_id": null,
+      "track": "T5_production",
+      "split": "held_out",
+      "rig_mode": "bg",
+      "workflow": "reference_assisted",
+      "eval_mode": "capability_fixture",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "PASS",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "PASS",
+        "reproducibility": "PASS"
+      },
+      "metrics": {
+        "planes": [
+          {
+            "layer": "bg",
+            "size": [
+              32,
+              16
+            ],
+            "mean_l": 70.34,
+            "contrast_std_l": 0.0,
+            "mean_chroma": 13.52,
+            "seam_delta_e": 0.0
+          },
+          {
+            "layer": "mg",
+            "size": [
+              32,
+              16
+            ],
+            "mean_l": 43.63,
+            "contrast_std_l": 0.0,
+            "mean_chroma": 22.98,
+            "seam_delta_e": 0.0
+          },
+          {
+            "layer": "fg",
+            "size": [
+              32,
+              16
+            ],
+            "mean_l": 10.79,
+            "contrast_std_l": 0.0,
+            "mean_chroma": 11.73,
+            "seam_delta_e": 0.0
+          }
+        ],
+        "min_plane_separation": 27.52
+      },
+      "notes": []
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "schema": "pixelsmith-defect-catalog/1",
+  "version": "1.0.0",
+  "defects": [
+    {
+      "id": "DEF-01",
+      "name": "isolated-master-orphan",
+      "status_in_repo": "confirmed",
+      "asset": "examples/tree_enemy/master.pgrid",
+      "coordinates": [[52, 66], [61, 81], [64, 85], [66, 87], [76, 94], [74, 97]],
+      "intentional_counterexamples": [[70, 61], [80, 61], [81, 61], [80, 62]],
+      "symptom": "6 isolated 1px yellow (#ffcd75) specks in trunk noise vs 4 intentional 1px eye/face glints in head_face.",
+      "primary_detector": "part-local-orphan",
+      "tier": 3,
+      "repair_strategy": "Replace accidental specks with adjacent bark shade within RepairScope; whitelist intentional_1px features in visual_plan.json."
+    },
+    {
+      "id": "DEF-02",
+      "name": "underpaint-reveal-orphan",
+      "status_in_repo": "confirmed",
+      "asset": "examples/tree_enemy/anims/claw_reach_layered/spec.json",
+      "frames": ["f1", "f2", "f3", "f4", "f5"],
+      "coordinates": [[45, 71]],
+      "revealed_neighbors": [[44, 70], [44, 71]],
+      "symptom": "Moving right_forearm left reveals underpaint/body.pgrid color '0' (#1a1c2c), isolating trunk pixel (45,71) color '1' (#5d275d). Masked by animlint.py:313 base_orphans + 2 slack.",
+      "primary_detector": "underpaint-boundary-orphan",
+      "tier": 3,
+      "repair_strategy": "Paint coherent bark shade '1' at (44,70..71) in underpaint/body.pgrid, verify 0px Frame-0 composite equivalence, and re-lock."
+    },
+    {
+      "id": "DEF-03",
+      "name": "cross-material-color-contamination",
+      "status_in_repo": "confirmed",
+      "asset": "examples/tree_enemy/master.pgrid",
+      "coordinates": [
+        [60, 42], [61, 42], [61, 43],
+        [46, 77], [46, 78],
+        [49, 51], [50, 51], [49, 52], [50, 52], [44, 101], [44, 102],
+        [33, 85], [32, 86], [31, 107], [30, 108]
+      ],
+      "symptom": "15 cool canopy blue/teal pixels (colors 7/#257179, 8/#29366f, f/#333c57) contaminate warm bark parts (trunk, right_forearm, root_right), including 2 dangling blue pixels at (46,77..78).",
+      "primary_detector": "material-color-violation",
+      "tier": 2,
+      "repair_strategy": "Enforce material-to-palette-ramp contract in visual_plan.json and recolor/remove contaminated pixels inside bounded RepairScope."
+    },
+    {
+      "id": "DEF-04",
+      "name": "near-static-action-silhouette",
+      "status_in_repo": "confirmed",
+      "asset": "examples/tree_enemy/anims/claw_reach_layered/spec.json",
+      "frames": ["f0", "f3"],
+      "measured_iou_f0_f3": 0.9573,
+      "symptom": "Peak frame f3 differs by only 4.3% silhouette (3px rigid arm slide on 128x128 sprite; trunk, head, canopy, vines, left arm, roots 100% frozen) while strict lint prints OK.",
+      "primary_detector": "pose-distinctness",
+      "tier": 3,
+      "repair_strategy": "Use Choreography V1 pose-first key poses with action-specific motion contract, body participation, and silhouette strip review."
+    },
+    {
+      "id": "DEF-05",
+      "name": "flat-expose-orphan-birth",
+      "status_in_repo": "confirmed",
+      "asset": "examples/tree_enemy/anims/claw_reach/spec.json",
+      "frames": ["f1", "f2", "f3", "f4"],
+      "coordinates": [[40, 105], [39, 86]],
+      "symptom": "M1 flat move_part + expose vacates neighbors around (40,105) (root_right) and (39,86) (right_forearm), creating 2 brand-new stationary orphans hidden by +2 slack.",
+      "primary_detector": "part-local-orphan",
+      "tier": 3,
+      "repair_strategy": "Prefer M2 layered underpainting for overlapping limbs and run provenance-aware part-local orphan detection."
+    },
+    {
+      "id": "DEF-06",
+      "name": "material-glow-collapse-and-silent-override",
+      "status_in_repo": "confirmed",
+      "asset": "examples/player/anims/idle/spec.json",
+      "frames": ["f1"],
+      "symptom": "Sword cyan glow color 'b' (#73eff7) drops from 17px (f0) to 0px (f1); spec.json disables ease_check=0 and raises max_changed_ratio=0.72 silently.",
+      "primary_detector": "material-color-conservation",
+      "tier": 3,
+      "repair_strategy": "Surface overridden_checks audit explicitly in QA output and restore cyan blade pixels inside bounded RepairScope."
+    },
+    {
+      "id": "DEF-07",
+      "name": "unclassified-detached-fragment",
+      "status_in_repo": "confirmed",
+      "asset": "out/chill_rpg_test/player_64/anims/attack/spec.json",
+      "frames": ["f3"],
+      "coordinates": [[56, 38], [57, 39], [57, 40], [58, 41], [58, 42]],
+      "symptom": "5px disconnected fragment floats ahead of sword on f3; snappy style disables detached_check and cannot distinguish declared VFX smears from accidental debris.",
+      "primary_detector": "detached-part",
+      "tier": 3,
+      "repair_strategy": "Declare VFX/smear layers explicitly in visual_plan/layers.json (PROV_VFX_SMEAR) and flag undeclared fragments."
+    },
+    {
+      "id": "DEF-08",
+      "name": "stale-failure-crops-retained",
+      "status_in_repo": "confirmed_and_fixed_w1",
+      "asset": "examples/tree_enemy/anims/claw_reach_layered/out/anatomy/",
+      "symptom": "Stale failure crops (f3_new-part-hole.png, f3_topology-change.png) persisted after clean rebuilds because failure crop writers never pruned obsolete files.",
+      "primary_detector": "artifact-lifecycle",
+      "tier": 1,
+      "repair_strategy": "Fixed in Wave 1: prune stale *.png crops in export_layers.py and anatomy.py on every rebuild."
+    }
+  ]
+}

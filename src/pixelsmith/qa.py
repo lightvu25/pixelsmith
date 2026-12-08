@@ -1,0 +1,1105 @@
+"""Wave 3 (System C) — Four-Tier Epistemic Quality Assurance Engine (`pixelsmith-qa-report/1`).
+
+Strictly separates four independent epistemic tiers:
+  - Tier 1 (`tier1_invariants`): Deterministic invariants (PASS | FAIL)
+  - Tier 2 (`tier2_contracts`): Authoritative contracts (PASS | FAIL | INDETERMINATE)
+  - Tier 3 (`tier3_heuristics`): Calibrated visual heuristics (PASS | WARNING | INDETERMINATE)
+  - Tier 4 (`tier4_artistic`): Human artistic acceptance (PENDING_HUMAN_REVIEW | PASS | FAIL)
+
+Never collapses missing contracts into PASS or FAIL; always records explicit INDETERMINATE
+reasons and audits spec/CLI check overrides (`overridden_checks`).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+import numpy as np
+
+from .anatomy import (
+    AnatomySpec,
+    check_anatomy_f0,
+    connected_components_mask,
+)
+from .anim import DEFAULT_CHECKS, STYLE_CHECKS, AnimSpec, ResolvedFrame
+from .animlint import lint_animation
+from .grid import Grid
+from .layers import LayersSpec, check_layers_f0, compute_composite_stack
+from .lint import lint_grid
+from .palette import CHARSET, to_hex
+from .provenance import (
+    LINEAGE_EMPTY,
+    LINEAGE_MASTER_DISPLACED,
+    LINEAGE_MASTER_RIGID,
+    LINEAGE_PATCH_COPY,
+    LINEAGE_PATCH_PAINT,
+    LINEAGE_PATCH_RECOLOR,
+    LINEAGE_UNDERPAINT_REVEAL,
+    LINEAGE_UNKNOWN,
+    LINEAGE_VFX_SMEAR,
+    BuildOpTable,
+    _frame_composite_lineage,
+)
+from .repair import verify_repair_scope
+from .visual_plan import verify_master_acceptance
+
+QA_REPORT_SCHEMA = "pixelsmith-qa-report/1"
+
+_TIER1_CODES = {
+    "lock-invalidated",
+    "layer-composite-mismatch",
+    "frame0-ownership-mismatch",
+    "frame0-layer-composite-mismatch",
+    "provenance-unknown-opaque",
+    "unowned-pixels",
+    "unowned-segments",
+    "missing-frame-parts",
+    "palette-too-large",
+    "empty-sprite",
+}
+
+_TIER2_CODES = {
+    "material-color-violation",
+    "grip-contact-insufficient",
+    "repair-scope-violation",
+    "downstream-base-regression",
+    "joint-disconnected",
+    "joint-contact-insufficient",
+    "forbidden-contact",
+    "pin-violation",
+    "underpaint-gap",
+    "underpaint-coverage-gap",
+    "unrestored-hole",
+    "area-drift",
+    "part-split",
+    "part-disconnected",
+    "mirror-asymmetry",
+    "seam-break",
+    "ownership-swap-anomaly",
+}
+
+
+def _luminance_lut(palette: Sequence[Tuple[int, int, int]]) -> np.ndarray:
+    if not palette:
+        return np.zeros((0,), dtype=np.float64)
+    arr = np.array(palette, dtype=np.float64)
+    return 0.2126 * arr[:, 0] + 0.7152 * arr[:, 1] + 0.0722 * arr[:, 2]
+
+
+def _orphan_mask_8conn(data: np.ndarray) -> np.ndarray:
+    """Boolean mask of opaque pixels having zero 8-connected neighbors of the exact same color.
+
+    Matches pixel-art curve discipline (same 8-conn definition as `lint.py` so diagonal lines
+    and curved outlines are never false-positived as 1px orphans).
+    """
+    op = data >= 0
+    if not op.any():
+        return np.zeros_like(op)
+    h, w = data.shape
+    pad = np.pad(data, 1, constant_values=-999)
+    same = np.zeros_like(op)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            same |= pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] == data
+    return op & (~same)
+
+
+def _intentional_1px_set(visual_plan: Optional[Dict[str, Any]]) -> Set[Tuple[int, int]]:
+    out: Set[Tuple[int, int]] = set()
+    if not visual_plan:
+        return out
+    for item in visual_plan.get("pixel_grammar", {}).get("intentional_1px") or []:
+        for pt in item.get("coords") or []:
+            out.add((int(pt[0]), int(pt[1])))
+    return out
+
+
+def _emissive_or_vfx_chars(visual_plan: Optional[Dict[str, Any]]) -> Set[int]:
+    chars: Set[int] = set()
+    if not visual_plan:
+        return chars
+    for mdef in (visual_plan.get("materials") or {}).values():
+        if mdef.get("surface_class") in ("emissive", "vfx"):
+            for ch in mdef.get("palette_chars") or []:
+                pos = CHARSET.find(ch)
+                if pos >= 0:
+                    chars.add(pos)
+    return chars
+
+
+# ---------------------------------------------------------------------------
+# New Tier-2 Contract Validators
+# ---------------------------------------------------------------------------
+
+
+def check_material_colors(
+    grid: Grid,
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    part_grid: Optional[np.ndarray] = None,
+    part_names: Optional[Sequence[str]] = None,
+    frame_id: str = "master",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Tier-2: Validate part pixels against `visual_plan.materials` allowed palette ramps."""
+    if visual_plan is None:
+        return [], [{"check": "material-color-violation", "tier": "tier2_contracts", "reason": "missing visual_plan.json"}]
+    mats = visual_plan.get("materials") or {}
+    if not mats:
+        return [], [{"check": "material-color-violation", "tier": "tier2_contracts", "reason": "visual_plan.materials is empty"}]
+
+    # Build part -> union of allowed palette indices
+    part_allowed: Dict[str, Set[int]] = {}
+    for _mid, mdef in mats.items():
+        allowed_idx = {CHARSET.find(ch) for ch in mdef["palette_chars"] if CHARSET.find(ch) >= 0}
+        for pname in mdef.get("assigned_parts") or []:
+            part_allowed.setdefault(pname, set()).update(allowed_idx)
+
+    if not part_allowed:
+        # Global union check when no per-part material assignment exists
+        all_allowed = set()
+        for mdef in mats.values():
+            all_allowed.update(CHARSET.find(ch) for ch in mdef["palette_chars"] if CHARSET.find(ch) >= 0)
+        op = grid.data >= 0
+        ys, xs = np.nonzero(op)
+        bad_coords = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist()) if int(grid.data[y, x]) not in all_allowed]
+        if not bad_coords:
+            return [], []
+        return [{
+            "level": "fail",
+            "tier": "tier2_contracts",
+            "code": "material-color-violation",
+            "frame": frame_id,
+            "coords": bad_coords,
+            "count": len(bad_coords),
+            "message": f"{frame_id}: {len(bad_coords)} pixel(s) outside declared visual_plan.materials palette ramps.",
+        }], []
+
+    if part_grid is None or part_names is None:
+        return [], [{
+            "check": "material-color-violation",
+            "tier": "tier2_contracts",
+            "reason": "materials declare assigned_parts but no anatomy .parts grid was supplied",
+        }]
+
+    findings: List[Dict[str, Any]] = []
+    name_to_idx = {n: i for i, n in enumerate(part_names)}
+    for pname, allowed_set in sorted(part_allowed.items()):
+        pidx = name_to_idx.get(pname)
+        if pidx is None:
+            continue
+        pmask = (part_grid == pidx) & (grid.data >= 0)
+        if not pmask.any():
+            continue
+        ys, xs = np.nonzero(pmask)
+        bad_pts: List[Tuple[int, int]] = []
+        bad_chars: Set[str] = set()
+        for py, px in zip(ys.tolist(), xs.tolist()):
+            c = int(grid.data[py, px])
+            if c not in allowed_set:
+                bad_pts.append((px, py))
+                bad_chars.add(CHARSET[c])
+        if bad_pts:
+            findings.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "material-color-violation",
+                "frame": frame_id,
+                "part": pname,
+                "offending_chars": sorted(bad_chars),
+                "coords": bad_pts,
+                "count": len(bad_pts),
+                "message": (
+                    f"{frame_id} part {pname!r}: {len(bad_pts)} pixel(s) use forbidden color(s) "
+                    f"{','.join(sorted(bad_chars))} outside material ramp (e.g. {bad_pts[:6]})."
+                ),
+            })
+    return findings, []
+
+
+def check_grip_contracts(
+    part_grid: Optional[np.ndarray],
+    part_names: Optional[Sequence[str]],
+    grip_contracts: Optional[Sequence[Dict[str, Any]]],
+    *,
+    frame_id: str = "master",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Tier-2: Validate weapon/prop grip contact beyond 1px corner touch."""
+    if not grip_contracts:
+        return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no grip_contracts declared"}]
+    if part_grid is None or part_names is None:
+        return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no anatomy parts grid"}]
+
+    name_to_idx = {n: i for i, n in enumerate(part_names)}
+    findings: List[Dict[str, Any]] = []
+    for gc in grip_contracts:
+        hand_p = str(gc["hand_part"])
+        prop_p = str(gc["prop_part"])
+        min_edges = int(gc.get("min_contact_edges", 2))
+        if hand_p not in name_to_idx or prop_p not in name_to_idx:
+            continue
+        mh = part_grid == name_to_idx[hand_p]
+        mp = part_grid == name_to_idx[prop_p]
+        if not mh.any() or not mp.any():
+            findings.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "grip-contact-insufficient",
+                "frame": frame_id,
+                "parts": [hand_p, prop_p],
+                "contact_edges_4": 0,
+                "required_edges_4": min_edges,
+                "message": f"{frame_id}: grip ({hand_p} <-> {prop_p}) missing part pixels.",
+            })
+            continue
+        # 4-connected edge count (rejects 1px diagonal-only corner touch!)
+        e4 = (
+            int((mh[:, :-1] & mp[:, 1:]).sum())
+            + int((mp[:, :-1] & mh[:, 1:]).sum())
+            + int((mh[:-1, :] & mp[1:, :]).sum())
+            + int((mp[:-1, :] & mh[1:, :]).sum())
+        )
+        if e4 < min_edges:
+            ys, xs = np.nonzero(mp)
+            sample = [(int(xs[0]), int(ys[0]))] if len(xs) else []
+            findings.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "grip-contact-insufficient",
+                "frame": frame_id,
+                "parts": [hand_p, prop_p],
+                "contact_edges_4": e4,
+                "required_edges_4": min_edges,
+                "coords": sample,
+                "message": (
+                    f"{frame_id}: grip ({hand_p} <-> {prop_p}) has only {e4} 4-connected contact edge(s) "
+                    f"(required >= {min_edges}; diagonal-only 1px touch is insufficient)."
+                ),
+            })
+    return findings, []
+
+
+# ---------------------------------------------------------------------------
+# New Tier-3 Calibrated Heuristic Signals
+# ---------------------------------------------------------------------------
+
+
+def check_static_orphans_with_contract(
+    grid: Grid,
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    part_grid: Optional[np.ndarray] = None,
+    part_names: Optional[Sequence[str]] = None,
+    frame_id: str = "master",
+) -> List[Dict[str, Any]]:
+    """Tier-3: Detect 1px isolated pixels while honoring `visual_plan.pixel_grammar.intentional_1px`."""
+    orph = _orphan_mask_8conn(grid.data)
+    if not orph.any():
+        return []
+    exempt = _intentional_1px_set(visual_plan)
+    ys, xs = np.nonzero(orph)
+    flagged: List[Tuple[int, int]] = []
+    by_part: Dict[str, List[Tuple[int, int]]] = {}
+    for py, px in zip(ys.tolist(), xs.tolist()):
+        if (px, py) in exempt:
+            continue
+        flagged.append((px, py))
+        if part_grid is not None and part_names is not None:
+            pi = int(part_grid[py, px])
+            pname = part_names[pi] if 0 <= pi < len(part_names) else "unowned"
+            by_part.setdefault(pname, []).append((px, py))
+    if not flagged:
+        return []
+    if by_part:
+        out: List[Dict[str, Any]] = []
+        for pname, pts in sorted(by_part.items()):
+            out.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "part-local-orphan",
+                "frame": frame_id,
+                "part": pname,
+                "coords": pts,
+                "count": len(pts),
+                "message": f"{frame_id} part {pname!r}: {len(pts)} unexempted 1px orphan(s) at {pts[:8]}.",
+            })
+        return out
+    return [{
+        "level": "warn",
+        "tier": "tier3_heuristics",
+        "code": "part-local-orphan",
+        "frame": frame_id,
+        "coords": flagged,
+        "count": len(flagged),
+        "message": f"{frame_id}: {len(flagged)} unexempted 1px orphan(s) at {flagged[:8]}.",
+    }]
+
+
+def check_shading_and_pillow(
+    grid: Grid,
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    frame_id: str = "master",
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Tier-3: Check value gradient alignment against `light_dir` and symmetric pillow-shading."""
+    if visual_plan is None:
+        return [], [{"check": "shading-direction", "tier": "tier3_heuristics", "reason": "missing visual_plan.json"}]
+    light_dir = str(visual_plan.get("palette_light", {}).get("light_dir", "none"))
+    if light_dir in ("none", "ambient", "front", ""):
+        return [], [{"check": "shading-direction", "tier": "tier3_heuristics", "reason": f"light_dir is {light_dir!r} (non-directional)"}]
+
+    dir_vec = {
+        "top-left": (-0.707, -0.707),
+        "top-right": (0.707, -0.707),
+        "top": (0.0, -1.0),
+        "bottom": (0.0, 1.0),
+        "side-left": (-1.0, 0.0),
+        "side-right": (1.0, 0.0),
+    }.get(light_dir)
+    if dir_vec is None:
+        return [], [{"check": "shading-direction", "tier": "tier3_heuristics", "reason": f"unsupported light_dir {light_dir!r}"}]
+
+    op = grid.data >= 0
+    if int(op.sum()) < 24:
+        return [], []  # too small to compute meaningful directional shading gradient
+
+    # Exclude 1px silhouette border (dark outline) and emissive/vfx colors
+    pad = np.pad(op, 1, constant_values=False)
+    interior = op & pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]
+    emissive = _emissive_or_vfx_chars(visual_plan)
+    if emissive:
+        for idx_c in emissive:
+            interior = interior & (grid.data != idx_c)
+    if int(interior.sum()) < 16:
+        return [], []
+
+    luma_lut = _luminance_lut(grid.palette)
+    ys, xs = np.nonzero(interior)
+    lumas = luma_lut[grid.data[ys, xs]]
+    if float(np.std(lumas)) < 8.0:
+        return [], []  # flat-cel single-value fill -> not a directional shading error
+
+    cx, cy = float(xs.mean()), float(ys.mean())
+    lx, ly = dir_vec
+    proj = (xs.astype(np.float64) - cx) * lx + (ys.astype(np.float64) - cy) * ly
+    q_hi = float(np.percentile(proj, 70))
+    q_lo = float(np.percentile(proj, 30))
+    lit_luma = float(lumas[proj >= q_hi].mean()) if (proj >= q_hi).any() else float(lumas.mean())
+    shd_luma = float(lumas[proj <= q_lo].mean()) if (proj <= q_lo).any() else float(lumas.mean())
+
+    findings: List[Dict[str, Any]] = []
+    # Flag only strongly inverted lighting (shadow side significantly brighter than light side)
+    if lit_luma + 22.0 < shd_luma:
+        findings.append({
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "shading-direction",
+            "frame": frame_id,
+            "light_dir": light_dir,
+            "lit_mean_luma": round(lit_luma, 1),
+            "shadow_mean_luma": round(shd_luma, 1),
+            "message": (
+                f"{frame_id}: interior luminance opposes declared light_dir={light_dir!r} "
+                f"(lit_side={lit_luma:.1f} vs shadow_side={shd_luma:.1f})."
+            ),
+        })
+
+    # Pillow-shading: strong radial falloff (center >> outer ring) combined with near-zero directional bias
+    dists = np.sqrt((xs - cx) ** 2 + (ys - cy) ** 2)
+    r_inner = float(np.percentile(dists, 35))
+    r_outer = float(np.percentile(dists, 75))
+    center_luma = float(lumas[dists <= r_inner].mean())
+    ring_luma = float(lumas[dists >= r_outer].mean())
+    if (center_luma - ring_luma) >= 35.0 and abs(lit_luma - shd_luma) <= 4.0:
+        findings.append({
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "pillow-shading",
+            "frame": frame_id,
+            "center_luma": round(center_luma, 1),
+            "ring_luma": round(ring_luma, 1),
+            "message": (
+                f"{frame_id}: symmetric radial pillow-shading detected despite directional light_dir={light_dir!r} "
+                f"(center={center_luma:.1f}, ring={ring_luma:.1f}, dir_bias={lit_luma - shd_luma:+.1f})."
+            ),
+        })
+    return findings, []
+
+
+def check_cluster_and_silhouette(
+    grid: Grid,
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    frame_id: str = "master",
+    baseline_lone_ratio: Optional[float] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Tier-3: Pixel cluster coherence (lone-pixel / checkerboard density) and 1x silhouette readability."""
+    op = grid.data >= 0
+    n_op = int(op.sum())
+    if n_op == 0:
+        return [], {"opaque_px": 0, "lone_ratio": 0.0, "checker_2x2": 0, "fill_ratio": 0.0}
+
+    exempt = _intentional_1px_set(visual_plan)
+    orph = _orphan_mask_8conn(grid.data)
+    if exempt:
+        for ex, ey in exempt:
+            if 0 <= ey < grid.height and 0 <= ex < grid.width:
+                orph[ey, ex] = False
+    lone_cnt = int(orph.sum())
+    lone_ratio = lone_cnt / float(n_op)
+
+    # 2x2 alternating checkerboard count (A B / B A where A != B and all opaque)
+    d = grid.data
+    c00, c01, c10, c11 = d[:-1, :-1], d[:-1, 1:], d[1:, :-1], d[1:, 1:]
+    chk = (c00 >= 0) & (c01 >= 0) & (c00 == c11) & (c01 == c10) & (c00 != c01)
+    checker_cnt = int(chk.sum())
+
+    bb = grid.bbox()
+    fill_ratio = n_op / float((bb[2] - bb[0] + 1) * (bb[3] - bb[1] + 1)) if bb else 0.0
+    comps = connected_components_mask(op, 8)
+
+    dither_pol = (visual_plan or {}).get("pixel_grammar", {}).get("dither_policy", "none")
+    max_lone = float((visual_plan or {}).get("pixel_grammar", {}).get("max_lone_px_ratio", 0.08))
+
+    findings: List[Dict[str, Any]] = []
+    if baseline_lone_ratio is not None:
+        if lone_ratio > max(baseline_lone_ratio + 0.03, max_lone) and lone_cnt >= 4:
+            findings.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "cluster-anomaly",
+                "frame": frame_id,
+                "lone_ratio": round(lone_ratio, 4),
+                "baseline_lone_ratio": round(baseline_lone_ratio, 4),
+                "message": f"{frame_id}: isolated pixel ratio drifted {baseline_lone_ratio:.3f} -> {lone_ratio:.3f} ({lone_cnt}px).",
+            })
+    elif lone_ratio > max_lone and lone_cnt >= 6:
+        findings.append({
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "cluster-anomaly",
+            "frame": frame_id,
+            "lone_ratio": round(lone_ratio, 4),
+            "message": f"{frame_id}: noisy pixel clustering ({lone_cnt} lone px, {lone_ratio:.1%} > {max_lone:.1%}).",
+        })
+
+    if dither_pol == "none" and checker_cnt >= max(12, int(n_op * 0.08)):
+        findings.append({
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "cluster-anomaly",
+            "frame": frame_id,
+            "checker_2x2": checker_cnt,
+            "message": f"{frame_id}: {checker_cnt} mechanical 2x2 checkerboard tiles detected under dither_policy='none'.",
+        })
+
+    if fill_ratio > 0.94 and n_op >= 64:
+        findings.append({
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "silhouette-readability-1x",
+            "frame": frame_id,
+            "fill_ratio": round(fill_ratio, 3),
+            "message": f"{frame_id}: 1x silhouette is overly blocky (bbox fill {fill_ratio:.1%} > 94%; low negative space).",
+        })
+
+    metrics = {
+        "opaque_px": n_op,
+        "lone_px": lone_cnt,
+        "lone_ratio": round(lone_ratio, 4),
+        "checker_2x2": checker_cnt,
+        "fill_ratio": round(fill_ratio, 3),
+        "components_8": len(comps),
+    }
+    return findings, metrics
+
+
+# ---------------------------------------------------------------------------
+# Audit of Spec & CLI Check Overrides
+# ---------------------------------------------------------------------------
+
+
+def audit_overridden_checks(spec: AnimSpec, ignored_codes: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """Surface any spec check relaxations or CLI --ignore flags as explicit audit records."""
+    audits: List[Dict[str, Any]] = []
+    style_defaults = STYLE_CHECKS.get(spec.style or "", {})
+    # Keys where LOWER relaxes check vs keys where HIGHER relaxes check
+    higher_relaxes = {"max_changed_ratio", "silhouette_tolerance", "baseline_tolerance", "centroid_tolerance", "seam_factor", "detached_tolerance", "max_step_px"}
+    lower_relaxes = {"ease_check", "uniform_check", "detached_check", "pop_check", "min_frames", "ease_hold_factor"}
+    for key, val in sorted(spec.checks.items()):
+        base = float(style_defaults.get(key, DEFAULT_CHECKS.get(key, val)))
+        relaxed = (key in higher_relaxes and val > base) or (key in lower_relaxes and val < base)
+        if relaxed:
+            audits.append({
+                "source": "spec.checks",
+                "key": key,
+                "value": val,
+                "default_value": base,
+                "style": spec.style,
+                "message": f"spec relaxes {key}={val} (default for style={spec.style!r} is {base})",
+            })
+    for code in sorted(set(ignored_codes)):
+        audits.append({
+            "source": "cli.--ignore",
+            "key": code,
+            "value": "ignored",
+            "message": f"CLI ignored finding code {code!r}",
+        })
+    return audits
+
+
+# ---------------------------------------------------------------------------
+# Tier Aggregation Helpers
+# ---------------------------------------------------------------------------
+
+
+def _build_four_tier_report(
+    *,
+    subject: str,
+    findings: List[Dict[str, Any]],
+    indeterminate: List[Dict[str, Any]],
+    overridden: List[Dict[str, Any]],
+    tier4_record: Dict[str, Any],
+    metrics: Dict[str, Any],
+) -> Dict[str, Any]:
+    t1_f = [f for f in findings if f.get("tier") == "tier1_invariants"]
+    t2_f = [f for f in findings if f.get("tier") == "tier2_contracts"]
+    t3_f = [f for f in findings if f.get("tier") == "tier3_heuristics"]
+
+    t2_ind = [x for x in indeterminate if x.get("tier") == "tier2_contracts"]
+    t3_ind = [x for x in indeterminate if x.get("tier") == "tier3_heuristics"]
+
+    t1_state = "FAIL" if any(f.get("level") in ("fail", "warn") for f in t1_f) else "PASS"
+    if any(f.get("level") in ("fail", "warn") for f in t2_f):
+        t2_state = "FAIL"
+    elif t2_ind:
+        t2_state = "INDETERMINATE"
+    else:
+        t2_state = "PASS"
+
+    if any(f.get("level") in ("fail", "warn") for f in t3_f):
+        t3_state = "WARNING"
+    elif t3_ind:
+        t3_state = "INDETERMINATE"
+    else:
+        t3_state = "PASS"
+
+    return {
+        "schema": QA_REPORT_SCHEMA,
+        "subject": subject,
+        "tier1_invariants": {"state": t1_state, "count": len(t1_f)},
+        "tier2_contracts": {"state": t2_state, "count": len(t2_f), "indeterminate_count": len(t2_ind)},
+        "tier3_heuristics": {"state": t3_state, "count": len(t3_f), "indeterminate_count": len(t3_ind)},
+        "tier4_artistic": tier4_record,
+        "indeterminate_checks": indeterminate,
+        "overridden_checks": overridden,
+        "findings": findings,
+        "metrics": metrics,
+    }
+
+
+def _classify_legacy_finding(f: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(f)
+    code = str(out.get("code", ""))
+    if code in _TIER1_CODES:
+        out["tier"] = "tier1_invariants"
+        if out.get("level") == "warn":
+            out["level"] = "fail"
+    elif code in _TIER2_CODES:
+        out["tier"] = "tier2_contracts"
+        if out.get("level") == "warn":
+            out["level"] = "fail"
+    else:
+        out["tier"] = "tier3_heuristics"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Public Entrypoints: Static Sprite QA & Animation QA
+# ---------------------------------------------------------------------------
+
+
+def evaluate_static_qa(
+    grid: Grid,
+    *,
+    grid_path: Optional[str | Path] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    anatomy_spec: Optional[AnatomySpec] = None,
+    layers_spec: Optional[LayersSpec] = None,
+    grip_contracts: Optional[Sequence[Dict[str, Any]]] = None,
+    acceptance_path: Optional[str | Path] = None,
+    ignored_codes: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Run four-tier epistemic QA on a static sprite or rigged Frame-0 master."""
+    findings: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
+
+    # Legacy static lint (excluding orphan-pixels when visual_plan governs intentional_1px)
+    base_rep = lint_grid(grid)
+    for f in base_rep["findings"]:
+        if f["code"] == "orphan-pixels":
+            continue  # Replaced by contract-aware part-local-orphan below
+        findings.append(_classify_legacy_finding(f))
+
+    # M1 / M2 Frame-0 checks if rig provided
+    if anatomy_spec is not None:
+        a_rep = check_anatomy_f0(str(anatomy_spec.path), workspace_root=str(anatomy_spec.workspace_root))
+        for f in a_rep["findings"]:
+            findings.append(_classify_legacy_finding(f))
+    if layers_spec is not None:
+        l_rep = check_layers_f0(str(layers_spec.path), workspace_root=str(layers_spec.workspace_root))
+        for f in l_rep["findings"]:
+            findings.append(_classify_legacy_finding(f))
+
+    part_grid = anatomy_spec.parts_grid if anatomy_spec is not None else None
+    part_names = anatomy_spec.part_names if anatomy_spec is not None else None
+
+    # Tier-2 material & grip contracts
+    mat_f, mat_ind = check_material_colors(grid, visual_plan, part_grid=part_grid, part_names=part_names, frame_id="master")
+    findings.extend(mat_f)
+    indeterminate.extend(mat_ind)
+
+    grip_f, grip_ind = check_grip_contracts(part_grid, part_names, grip_contracts, frame_id="master")
+    findings.extend(grip_f)
+    indeterminate.extend(grip_ind)
+
+    # Tier-3 orphans (honoring intentional_1px), shading/pillow, cluster & silhouette
+    findings.extend(check_static_orphans_with_contract(grid, visual_plan, part_grid=part_grid, part_names=part_names, frame_id="master"))
+    sh_f, sh_ind = check_shading_and_pillow(grid, visual_plan, frame_id="master")
+    findings.extend(sh_f)
+    indeterminate.extend(sh_ind)
+    cl_f, cl_metrics = check_cluster_and_silhouette(grid, visual_plan, frame_id="master")
+    findings.extend(cl_f)
+
+    # Tier-4 human master acceptance (never self-certified)
+    if grid_path and Path(grid_path).is_file():
+        gate = verify_master_acceptance(grid_path, acceptance_path=acceptance_path)
+        if gate["state"] == "PASS":
+            tier4 = {"state": "PASS", "code": gate["code"], "message": gate["message"]}
+        elif gate["state"] == "FAIL":
+            tier4 = {"state": "FAIL", "code": gate["code"], "message": gate["message"]}
+        else:
+            tier4 = {"state": "PENDING_HUMAN_REVIEW", "code": gate["code"], "message": gate["message"]}
+    else:
+        tier4 = {"state": "PENDING_HUMAN_REVIEW", "code": "no-master-acceptance", "message": "Human visual review required at 1x and 8x."}
+
+    overridden = [{"source": "cli.--ignore", "key": c, "value": "ignored", "message": f"CLI ignored {c!r}"} for c in sorted(set(ignored_codes))]
+    return _build_four_tier_report(
+        subject=Path(grid_path).name if grid_path else "static_grid",
+        findings=findings,
+        indeterminate=indeterminate,
+        overridden=overridden,
+        tier4_record=tier4,
+        metrics={"static": cl_metrics},
+    )
+
+
+def evaluate_anim_qa(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    op_table: Optional[BuildOpTable] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    grip_contracts: Optional[Sequence[Dict[str, Any]]] = None,
+    repair_scope: Optional[Dict[str, Any]] = None,
+    before_snapshot: Optional[Dict[str, Any]] = None,
+    scope_dir: Optional[Path] = None,
+    acceptance_path: Optional[str | Path] = None,
+    ignored_codes: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """Run four-tier epistemic QA across a resolved animation (with provenance when available)."""
+    findings: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
+
+    # 1. Existing animlint findings mapped into epistemic tiers
+    legacy_rep = lint_animation(spec, list(frames))
+    for f in legacy_rep["findings"]:
+        findings.append(_classify_legacy_finding(f))
+
+    f0 = frames[0]
+    g0 = f0.grid
+    h, w = g0.height, g0.width
+    exempt_1px = _intentional_1px_set(visual_plan)
+    f0_orph = _orphan_mask_8conn(g0.data)
+    _, f0_cl_metrics = check_cluster_and_silhouette(g0, visual_plan, frame_id=f0.spec.id)
+    base_lone_ratio = float(f0_cl_metrics["lone_ratio"])
+
+    part_names = spec.anatomy_spec.part_names if spec.anatomy_spec is not None else None
+
+    # Precompute Frame-0 color counts for material-color conservation
+    f0_color_counts = {
+        int(c): int((g0.data == c).sum())
+        for c in range(len(g0.palette))
+        if (g0.data == c).any()
+    }
+    f0_comps = len(connected_components_mask(g0.data >= 0, 8))
+
+    # 2. Per-frame Tier 1 / Tier 2 / Tier 3 checks
+    for idx_f, rf in enumerate(frames):
+        fid = rf.spec.id
+        g = rf.grid
+        op = g.data >= 0
+        lin = _frame_composite_lineage(rf)
+
+        # Tier-1: Provenance completeness (0 UNKNOWN opaque pixels)
+        if lin is not None:
+            unk = lin.unknown_opaque_count(op)
+            if unk > 0:
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier1_invariants",
+                    "code": "provenance-unknown-opaque",
+                    "frame": fid,
+                    "count": unk,
+                    "message": f"frame ({fid}): {unk} opaque pixel(s) have UNKNOWN provenance lineage.",
+                })
+
+        # Tier-1: M2 composite integrity (catches layer_order_composite_error!)
+        if rf.m2_state is not None and spec.layers_spec is not None:
+            expected_stack = compute_composite_stack(
+                rf.m2_state.layer_colors, rf.m2_state.layer_parts, spec.layers_spec
+            )
+            diff_comp = g.data != expected_stack.comp_color.astype(np.int16)
+            if diff_comp.any():
+                ys, xs = np.nonzero(diff_comp)
+                coords = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())]
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier1_invariants",
+                    "code": "layer-composite-mismatch",
+                    "frame": fid,
+                    "coords": coords[:32],
+                    "count": len(coords),
+                    "message": f"frame ({fid}): {len(coords)} pixel(s) in flattened frame disagree with recomputed M2 layer composite.",
+                })
+
+        # Part grid for current frame
+        p_grid = (
+            rf.m2_state.stack.comp_part
+            if rf.m2_state is not None
+            else (rf.m1_state.part_grid if rf.m1_state is not None else None)
+        )
+
+        # Tier-2: Material color contract (check every frame; record missing contract once on f0)
+        mat_f, mat_ind = check_material_colors(g, visual_plan, part_grid=p_grid, part_names=part_names, frame_id=fid)
+        findings.extend(mat_f)
+        if idx_f == 0:
+            indeterminate.extend(mat_ind)
+
+        # Tier-2: Grip contact contract
+        grip_f, grip_ind = check_grip_contracts(p_grid, part_names, grip_contracts, frame_id=fid)
+        findings.extend(grip_f)
+        if idx_f == 0:
+            indeterminate.extend(grip_ind)
+
+        # Tier-2: Ownership swap anomaly (part changed vs root_origin_part OR explicit --reown swap op)
+        if idx_f >= 1 and lin is not None and p_grid is not None and part_names is not None and spec.anatomy_spec is not None:
+            s_canvas = rf.m2_state.s_canvas if rf.m2_state is not None else (rf.m1_state.s_canvas if rf.m1_state is not None else 1)
+            if s_canvas == 1:
+                valid_root = (lin.root_origin_part >= 0) & (p_grid >= 0) & (
+                    (lin.lineage_class == LINEAGE_MASTER_RIGID) | (lin.lineage_class == LINEAGE_MASTER_DISPLACED)
+                )
+                swapped = valid_root & (p_grid != lin.root_origin_part)
+                if op_table is not None:
+                    reown_oids = [
+                        rec.op_id for rec in op_table.ops
+                        if rec.frame_id == fid and rec.op_kind.endswith(":reown")
+                    ]
+                    for roid in reown_oids:
+                        swapped = swapped | (op & (lin.op_id_grid == roid))
+                if swapped.any():
+                    ys, xs = np.nonzero(swapped)
+                    coords = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())]
+                    findings.append({
+                        "level": "fail",
+                        "tier": "tier2_contracts",
+                        "code": "ownership-swap-anomaly",
+                        "frame": fid,
+                        "coords": coords[:32],
+                        "count": len(coords),
+                        "message": f"frame ({fid}): {len(coords)} pixel(s) swapped part ownership relative to Frame-0/base owner.",
+                    })
+
+        if idx_f == 0:
+            sh_f, sh_ind = check_shading_and_pillow(g, visual_plan, frame_id=fid)
+            findings.extend(sh_f)
+            indeterminate.extend(sh_ind)
+            continue
+
+        # ---- Tier-3 Frame >= 1 Temporal & Provenance-Backed Detectors ----
+
+        # A. Part-local orphan & underpaint-boundary orphan (ZERO +2 slack masking!)
+        cur_orph = _orphan_mask_8conn(g.data)
+        if cur_orph.any():
+            ys, xs = np.nonzero(cur_orph)
+            up_orphs: List[Dict[str, Any]] = []
+            part_orphs: List[Tuple[int, int]] = []
+            for py, px in zip(ys.tolist(), xs.tolist()):
+                if (px, py) in exempt_1px:
+                    continue
+                if lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR:
+                    continue
+                # Check whether this pixel was ALREADY an orphan in Frame 0 at its root_origin_xy
+                was_f0_orph = False
+                if lin is not None:
+                    rx, ry = int(lin.root_origin_xy[py, px, 0]), int(lin.root_origin_xy[py, px, 1])
+                    if 0 <= rx < w and 0 <= ry < h and bool(f0_orph[ry, rx]):
+                        was_f0_orph = True
+                elif bool(f0_orph[py, px]) and int(g.data[py, px]) == int(g0.data[py, px]):
+                    was_f0_orph = True
+                if was_f0_orph:
+                    continue
+
+                # Check if adjacent (4-conn) to an UNDERPAINT_REVEAL cell
+                reveal_info = None
+                if lin is not None:
+                    for dxs, dys in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                        nx, ny = px + dxs, py + dys
+                        if 0 <= nx < w and 0 <= ny < h and int(lin.lineage_class[ny, nx]) == LINEAGE_UNDERPAINT_REVEAL:
+                            n_oid = int(lin.op_id_grid[ny, nx])
+                            rev_oid = int(lin.revealed_by_op_id[ny, nx])
+                            n_rec = op_table.get(n_oid) if op_table else None
+                            r_rec = op_table.get(rev_oid) if (op_table and rev_oid > 0) else None
+                            reveal_info = {
+                                "coord": [px, py],
+                                "underpaint_neighbor": [nx, ny],
+                                "underpaint_source": f"{n_rec.source_file}:{n_rec.line_no}" if n_rec else None,
+                                "revealed_by": f"{r_rec.source_file}:{r_rec.line_no}" if r_rec else None,
+                            }
+                            break
+                if reveal_info is not None:
+                    up_orphs.append(reveal_info)
+                else:
+                    part_orphs.append((px, py))
+
+            if up_orphs:
+                coords = [(o["coord"][0], o["coord"][1]) for o in up_orphs]
+                first = up_orphs[0]
+                src_s = first["underpaint_source"] or "underpaint"
+                via_s = f" revealed by {first['revealed_by']}" if first["revealed_by"] else ""
+                findings.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "underpaint-boundary-orphan",
+                    "frame": fid,
+                    "coords": coords,
+                    "details": up_orphs,
+                    "count": len(up_orphs),
+                    "message": (
+                        f"frame ({fid}): {len(up_orphs)} new 1px orphan(s) at revealed underpaint boundary "
+                        f"(e.g. {coords[0]} adjacent to {tuple(first['underpaint_neighbor'])} from {src_s}{via_s})."
+                    ),
+                })
+            if part_orphs:
+                findings.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "part-local-orphan",
+                    "frame": fid,
+                    "coords": part_orphs[:32],
+                    "count": len(part_orphs),
+                    "message": f"frame ({fid}): {len(part_orphs)} new 1px orphan pixel(s) not present in master (e.g. {part_orphs[:6]}).",
+                })
+
+        # B. Provenance-backed pixel conservation anomaly (stray paint / hidden paint / stationary erase / unexpected recolor)
+        # Active on rigged specs (M1/M2) or frames with rigid displacement; flat hand-drawn frames rely on orphan/fragment checks
+        # so symmetric hand-drawn squash/stretch contours do not false-positive.
+        if lin is not None:
+            cls = lin.lineage_class
+            has_rig_or_disp = (spec.anatomy_spec is not None) or bool((op & (cls == LINEAGE_MASTER_DISPLACED)).any())
+            base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
+            # 1) Small isolated PATCH_PAINT (1-4px) painted via set/at onto a rigged or rigidly-displaced frame
+            paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
+            if has_rig_or_disp and paint_mask.any():
+                p_comps = connected_components_mask(paint_mask, 8)
+                tiny_paints: List[Tuple[int, int]] = []
+                for comp in p_comps:
+                    if len(comp) <= 4:
+                        for px, py in comp:
+                            if (px, py) not in exempt_1px:
+                                tiny_paints.append((px, py))
+                if tiny_paints and int(paint_mask.sum()) <= 6:
+                    oid0 = int(lin.op_id_grid[tiny_paints[0][1], tiny_paints[0][0]])
+                    rec0 = op_table.get(oid0) if op_table else None
+                    op_ref = f"{rec0.source_file}:{rec0.line_no}" if rec0 else f"op:{oid0}"
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "pixel-conservation-anomaly",
+                        "subcode": "isolated-patch-paint",
+                        "frame": fid,
+                        "coords": tiny_paints,
+                        "op_ref": op_ref,
+                        "count": len(tiny_paints),
+                        "message": f"frame ({fid}): {len(tiny_paints)} isolated painted pixel(s) at {tiny_paints[:6]} via {op_ref}.",
+                    })
+
+            # 2) Isolated stationary erase (1-4px erased by set/fill/replace, NOT by move/move_part/shift)
+            erased = (~op) & (base_rf.grid.data >= 0)
+            if has_rig_or_disp and erased.any() and op_table is not None:
+                eys, exs = np.nonzero(erased)
+                stat_erases: List[Tuple[int, int]] = []
+                for py, px in zip(eys.tolist(), exs.tolist()):
+                    oid = int(lin.op_id_grid[py, px])
+                    rec = op_table.get(oid)
+                    if rec is not None and rec.op_kind in ("set", "fill", "replace"):
+                        stat_erases.append((px, py))
+                if 1 <= len(stat_erases) <= 6:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "pixel-conservation-anomaly",
+                        "subcode": "stationary-erase",
+                        "frame": fid,
+                        "coords": stat_erases,
+                        "count": len(stat_erases),
+                        "message": f"frame ({fid}): {len(stat_erases)} isolated stationary pixel(s) erased at {stat_erases[:6]}.",
+                    })
+
+            # 3) Isolated in-place recolor on stationary pixels (1-6px)
+            recol = op & (cls == LINEAGE_PATCH_RECOLOR)
+            if has_rig_or_disp and recol.any():
+                rys, rxs = np.nonzero(recol)
+                rcoords = [(int(x), int(y)) for y, x in zip(rys.tolist(), rxs.tolist())]
+                if 1 <= len(rcoords) <= 6:
+                    oid0 = int(lin.op_id_grid[rcoords[0][1], rcoords[0][0]])
+                    rec0 = op_table.get(oid0) if op_table else None
+                    op_ref = f"{rec0.source_file}:{rec0.line_no}" if rec0 else f"op:{oid0}"
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "pixel-conservation-anomaly",
+                        "subcode": "stationary-recolor",
+                        "frame": fid,
+                        "coords": rcoords,
+                        "op_ref": op_ref,
+                        "count": len(rcoords),
+                        "message": f"frame ({fid}): {len(rcoords)} localized in-place recolor pixel(s) at {rcoords[:6]} via {op_ref}.",
+                    })
+
+        # C. Material/color conservation across frames (catches player/idle f1 cyan 17px -> 0px!)
+        for c_idx, c0_cnt in f0_color_counts.items():
+            if c0_cnt >= 8:
+                cur_cnt = int((g.data == c_idx).sum())
+                if cur_cnt == 0:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "material-color-conservation",
+                        "frame": fid,
+                        "color_char": CHARSET[c_idx],
+                        "color_hex": to_hex(g.palette[c_idx]),
+                        "f0_count": c0_cnt,
+                        "frame_count": 0,
+                        "message": (
+                            f"frame ({fid}): palette color {CHARSET[c_idx]} ({to_hex(g.palette[c_idx])}) "
+                            f"dropped completely ({c0_cnt}px in f0 -> 0px in {fid})."
+                        ),
+                    })
+
+        # D. VFX-aware detached-part / stray-fragments check
+        non_vfx_op = op if lin is None else (op & (lin.lineage_class != LINEAGE_VFX_SMEAR))
+        cur_comps = connected_components_mask(non_vfx_op, 8)
+        extra_big = [c for c in cur_comps if len(c) >= 3]
+        f0_big = [c for c in connected_components_mask(g0.data >= 0, 8) if len(c) >= 3]
+        if len(extra_big) > len(f0_big):
+            # Identify smallest extra component(s) as stray fragments
+            by_sz = sorted(extra_big, key=len)
+            stray = by_sz[0]
+            findings.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "stray-fragments",
+                "frame": fid,
+                "coords": stray[:16],
+                "count": len(stray),
+                "message": (
+                    f"frame ({fid}): {len(extra_big) - len(f0_big)} extra disconnected non-VFX fragment(s) "
+                    f"(smallest {len(stray)}px at {stray[:4]})."
+                ),
+            })
+
+        # E. Cluster drift vs master
+        cl_f, _ = check_cluster_and_silhouette(g, visual_plan, frame_id=fid, baseline_lone_ratio=base_lone_ratio)
+        findings.extend(cl_f)
+
+    # 3. Repair Scope Lock verification (Tier-2)
+    repair_report = None
+    if repair_scope is not None and before_snapshot is not None:
+        repair_report = verify_repair_scope(
+            before_snapshot, frames, spec, repair_scope, op_table=op_table, scope_dir=scope_dir
+        )
+        findings.extend(repair_report["findings"])
+    elif repair_scope is not None:
+        indeterminate.append({
+            "check": "repair-scope-violation",
+            "tier": "tier2_contracts",
+            "reason": "repair_scope supplied without before_snapshot",
+        })
+
+    # 4. Overridden check audit
+    overridden = audit_overridden_checks(spec, ignored_codes=ignored_codes)
+
+    # 5. Tier-4 Human Review / Acceptance Record
+    tier4: Dict[str, Any] = {
+        "state": "PENDING_HUMAN_REVIEW",
+        "code": "pending-human-review",
+        "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance.",
+    }
+    acc_p = Path(acceptance_path) if acceptance_path else (spec.dir / "acceptance.json")
+    if acc_p.is_file():
+        try:
+            acc_obj = json.loads(acc_p.read_text(encoding="utf-8"))
+            if acc_obj.get("schema") == "pixelsmith-acceptance/1" and acc_obj.get("verdict") in ("accepted", "rejected"):
+                tier4 = {
+                    "state": "PASS" if acc_obj["verdict"] == "accepted" else "FAIL",
+                    "code": f"human-{acc_obj['verdict']}",
+                    "reviewer": acc_obj.get("reviewer"),
+                    "rating": acc_obj.get("rating"),
+                    "message": f"Human acceptance ({acc_obj['verdict']}) by {acc_obj.get('reviewer')} ({acc_obj.get('rating')}/5).",
+                }
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    return _build_four_tier_report(
+        subject=spec.name,
+        findings=findings,
+        indeterminate=indeterminate,
+        overridden=overridden,
+        tier4_record=tier4,
+        metrics={
+            "frames": len(frames),
+            "legacy_metrics": legacy_rep.get("metrics", {}),
+            "master_clusters": f0_cl_metrics,
+            "repair_scope": repair_report["history_entry"] if repair_report else None,
+        },
+    )
+
+
+def format_qa_report(rep: Dict[str, Any]) -> str:
+    """Compact LLM-readable four-tier epistemic QA summary."""
+    t1 = rep["tier1_invariants"]
+    t2 = rep["tier2_contracts"]
+    t3 = rep["tier3_heuristics"]
+    t4 = rep["tier4_artistic"]
+    lines = [
+        f"QA ({rep['subject']}): "
+        f"T1={t1['state']}({t1['count']}) "
+        f"T2={t2['state']}({t2['count']}) "
+        f"T3={t3['state']}({t3['count']}) "
+        f"T4={t4['state']}",
+    ]
+    if rep["overridden_checks"]:
+        ov = ", ".join(f"{o['key']}={o['value']}" for o in rep["overridden_checks"])
+        lines.append(f"AUDIT: overridden checks: {ov}")
+    for ind in rep["indeterminate_checks"]:
+        lines.append(f"INDETERMINATE [{ind['check']}] ({ind['tier']}): {ind['reason']}")
+    for f in rep["findings"]:
+        tag = f.get("level", "warn").upper()
+        tier_s = f.get("tier", "tier3_heuristics").replace("tier", "T").split("_")[0]
+        lines.append(f"{tag} [{tier_s}:{f['code']}] {f['message']}")
+    if t4["state"] == "PENDING_HUMAN_REVIEW":
+        lines.append(f"T4 [{t4['code']}] {t4['message']}")
+    return "\n".join(lines)

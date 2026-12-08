@@ -1,0 +1,8 @@
+{
+  "id": "B16",
+  "pilot_id": "P07",
+  "split": "val",
+  "track": "T3_edit_repair",
+  "source_grid": "evals/corpus/masters/knight_32.pgrid",
+  "description": "Material-scoped armor trim recolor across animation frames"
+}

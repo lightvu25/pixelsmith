@@ -1,3 +1,4 @@
+# Python / Build / Test / Env
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -10,24 +11,62 @@ dist/
 htmlcov/
 .venv/
 venv/
+.env
+.env.*
+*.log
+*.tmp
+*.bak
+*.orig
+unity
+
+# OS / IDE / AI Agent local dirs
 .DS_Store
 Thumbs.db
+desktop.ini
 .vscode/
 .idea/
-.agents
+.agents/
+.claude/
+.cursor/
+.gemini/
 
+# Pixelsmith local outputs & generated artifacts
 out/
 build-out/
 runs/
 pixelsmith_logo/
 results.csv
 ratings.csv
+*.ptrace.npz
+*.snapshot.npz
+confidence_map.npy
+ref_analysis_4panel.png
+export_digest.json
 
-# Unity
+# Local unlicensed / oversized reference archives & untracked previews (OD-05 / M1A)
+skills/pixelsmith/references/visual/
+skills/pixelsmith/references/visual.zip
+examples/tree_enemy/master_x4.png
+
+# Unity (keep *.meta tracked for unity/ UPM package)
 [Ll]ibrary/
 [Tt]emp/
 [Oo]bj/
 [Ll]ogs/
 [Uu]serSettings/
+[Bb]uilds/
+[Mm]emoryCaptures/
+[Rr]ecordings/
 *.csproj
 *.sln
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+*.user
+*.userprefs
+*.unitypackage
+

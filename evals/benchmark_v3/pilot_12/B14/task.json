@@ -1,0 +1,11 @@
+{
+  "id": "B14",
+  "pilot_id": "P06",
+  "split": "val",
+  "track": "T3_edit_repair",
+  "source_spec": "examples/player/anims/idle/spec.json",
+  "expected_defects_baseline": [
+    "DEF-06"
+  ],
+  "description": "Restore vanished cyan sword glow (#73eff7) on player/anims/idle f1"
+}

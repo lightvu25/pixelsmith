@@ -1,0 +1,59 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "fantasy mage static sprite",
+    "role": "character_sprite",
+    "viewing_scale": "1x",
+    "canvas": [32, 32],
+    "hard_constraints": ["palette-locked", "5-color-ramp-discipline"],
+    "acceptance_criteria": ["distinct hood, robe, and arcane trim at 1x"]
+  },
+  "planes": {
+    "mode": "flat",
+    "notes": "single flat static master before animation"
+  },
+  "anatomy": {
+    "mode": "semantic_parts",
+    "parts_summary": ["hood", "robe_torso", "trim_emblem"],
+    "attachment_notes": "hood merges cleanly into shoulders without neck pinch"
+  },
+  "shape": {
+    "silhouette_goal": "compact robed mage silhouette readable at 32x32",
+    "proportion_notes": "wide hooded upper silhouette tapering gently",
+    "key_readability_features": ["gold trim accents", "dark hood contrast"]
+  },
+  "form": {
+    "mode": "flat_cel",
+    "primary_masses": ["hooded head", "draped robe cylinder"]
+  },
+  "materials": {
+    "robe_cloth": {
+      "palette_chars": ["0", "1", "2"],
+      "surface_class": "cloth"
+    },
+    "arcane_glow": {
+      "palette_chars": ["3"],
+      "surface_class": "emissive"
+    },
+    "gold_trim": {
+      "palette_chars": ["4"],
+      "surface_class": "metal"
+    }
+  },
+  "palette_light": {
+    "palette_source": "../../../../evals/corpus/masters/mage_32.pgrid",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "0/1 deep indigo shadow -> 2 plum midtone -> 4 gold accent"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "broad robe clusters with clear gold trim blocks",
+    "dither_policy": "none",
+    "intentional_1px": [],
+    "contour_rules": "selective dark navy outline"
+  },
+  "motion": {
+    "mode": "none",
+    "reason": "static master readability benchmark task"
+  }
+}

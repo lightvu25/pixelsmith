@@ -1367,6 +1367,7 @@ class M1FrameState:
     base_id: Optional[str] = None
     is_direct_grid: bool = False
     patch_warnings: List[Dict[str, Any]] = field(default_factory=list)
+    lineage: Optional[Any] = None
 
     @property
     def width(self) -> int:
@@ -1383,7 +1384,7 @@ class M1FrameState:
         raise KeyError(u0)
 
 
-def init_m1_frame0(anat: AnatomySpec) -> M1FrameState:
+def init_m1_frame0(anat: AnatomySpec, *, trace_enabled: bool = False) -> M1FrameState:
     h, w = anat.height, anat.width
     c_data = anat.master_grid.data
     p_data = anat.parts_grid
@@ -1402,6 +1403,10 @@ def init_m1_frame0(anat: AnatomySpec) -> M1FrameState:
     ys, xs = np.nonzero(c_op)
     origin[ys, xs, 0] = xs.astype(np.int32)
     origin[ys, xs, 1] = ys.astype(np.int32)
+    lin = None
+    if trace_enabled:
+        from .provenance import PixelLineageLayer
+        lin = PixelLineageLayer.init_master(c_data, part_grid=p_data)
     return M1FrameState(
         grid=anat.master_grid.copy(),
         part_grid=p_data.copy(),
@@ -1417,6 +1422,7 @@ def init_m1_frame0(anat: AnatomySpec) -> M1FrameState:
         s_canvas=1,
         base_id="master",
         is_direct_grid=False,
+        lineage=lin,
     )
 
 
@@ -1446,10 +1452,19 @@ def inherit_m1_state(base: M1FrameState, base_id: str) -> M1FrameState:
         s_canvas=base.s_canvas,
         base_id=base_id,
         is_direct_grid=False,
+        lineage=base.lineage.inherit() if base.lineage is not None else None,
     )
 
 
-def init_m1_direct_grid(grid: Grid, parts_grid: Optional[np.ndarray], anat: AnatomySpec, frame_id: str) -> M1FrameState:
+def init_m1_direct_grid(
+    grid: Grid,
+    parts_grid: Optional[np.ndarray],
+    anat: AnatomySpec,
+    frame_id: str,
+    *,
+    op_table: Optional[Any] = None,
+    source_file: Optional[str] = None,
+) -> M1FrameState:
     """Initialize non-Frame-0 direct full-grid frame (R5.5-final Sec 4.1)."""
     h, w = grid.height, grid.width
     c_op = grid.data >= 0
@@ -1479,6 +1494,18 @@ def init_m1_direct_grid(grid: Grid, parts_grid: Optional[np.ndarray], anat: Anat
             )
     prov = np.where(c_op, PROV_NEWLY_PAINTED, PROV_EMPTY).astype(np.uint8)
     origin = np.full((h, w, 2), -1, dtype=np.int32)
+    lin = None
+    if op_table is not None:
+        from .provenance import PixelLineageLayer
+        oid = op_table.record(
+            frame_id=frame_id,
+            source_file=source_file or f"{frame_id}.pgrid",
+            line_no=0,
+            op_kind="direct_grid",
+            canonical_cmd=f"load {source_file or frame_id}",
+            affected_px=int(c_op.sum()),
+        )
+        lin = PixelLineageLayer.init_direct_grid(grid.data, op_id=oid, part_grid=p_data)
     return M1FrameState(
         grid=grid.copy(),
         part_grid=p_data,
@@ -1495,6 +1522,7 @@ def init_m1_direct_grid(grid: Grid, parts_grid: Optional[np.ndarray], anat: Anat
         base_id=None,
         is_direct_grid=True,
         patch_warnings=warnings,
+        lineage=lin,
     )
 
 
@@ -1717,8 +1745,12 @@ def apply_m1_patch(
     frame_states_by_id: Dict[str, M1FrameState],
     cur_frame_id: str,
     m0_masks: Optional[Dict[str, np.ndarray]] = None,
+    *,
+    op_table: Optional[Any] = None,
+    source_file: str = "patch",
 ) -> M1PatchResult:
     st = inherit_m1_state(base_state, base_state.base_id or "master")
+    lin = st.lineage if op_table is not None else None
     # Re-preserve exact per-pixel color_rev/transforms/sigma/rigid/history/vacated already copied by inherit_m1_state;
     # note inherit_m1_state resets origin_coord=(x,y) on opaque B and prov=BASE_STATIONARY relative to base frame.
     if m0_masks is None:
@@ -1732,7 +1764,14 @@ def apply_m1_patch(
     commands = 0
     i = 0
 
-    def _paint_cell(x: int, y: int, col: int, unowned_acc: List[Tuple[int, int]], lineno: int) -> None:
+    def _paint_cell(
+        x: int,
+        y: int,
+        col: int,
+        unowned_acc: List[Tuple[int, int]],
+        lineno: int,
+        trace_acc: Optional[List[Tuple[int, int, int, int, bool]]] = None,
+    ) -> None:
         nonlocal active_own, active_reown
         c_old = int(st.grid.data[y, x])
         p_old = int(st.part_grid[y, x])
@@ -1746,6 +1785,8 @@ def apply_m1_patch(
             if c_old >= 0:
                 st.vacated_coords.add((x, y))
                 st.vacated_exposed.discard((x, y))
+            if trace_acc is not None:
+                trace_acc.append((x, y, TRANSPARENT, PART_NONE, False))
             return
 
         # Opaque pixel paint
@@ -1766,11 +1807,15 @@ def apply_m1_patch(
                         stack.pop()
                         if not stack:
                             st.history_under.pop((x, y), None)
+                if trace_acc is not None:
+                    trace_acc.append((x, y, col, active_own, False))
             else:
                 st.part_grid[y, x] = PART_UNKNOWN
                 st.prov[y, x] = PROV_NEWLY_PAINTED
                 st.origin_coord[y, x] = (-1, -1)
                 unowned_acc.append((x, y))
+                if trace_acc is not None:
+                    trace_acc.append((x, y, col, PART_UNKNOWN, False))
             return
 
         # Previously owned by p_old >= 0
@@ -1782,6 +1827,8 @@ def apply_m1_patch(
                 q0x, q0y = st.transforms[old_name].inverse_point(x, y)
                 if 0 <= q0x < w and 0 <= q0y < h:
                     st.color_rev[u0][q0y, q0x] += 1
+            if trace_acc is not None:
+                trace_acc.append((x, y, col, p_old, True))
         else:
             if not active_reown:
                 target_name = anat.part_names[active_own]
@@ -1796,6 +1843,8 @@ def apply_m1_patch(
             st.origin_coord[y, x] = (-1, -1)
             st.rigid[old_name] = False
             st.rigid[new_name] = False
+            if trace_acc is not None:
+                trace_acc.append((x, y, col, active_own, False))
 
     def _emit_unowned_warn(coords: List[Tuple[int, int]], lineno: int) -> None:
         if coords:
@@ -1857,7 +1906,16 @@ def apply_m1_patch(
                 old_n = anat.part_names[int(st.part_grid[y, x])]
                 raise _perr(lineno, "ownership-reassignment-conflict", f"cell ({x},{y}) owned by {old_n!r}; missing --reown")
             u_acc: List[Tuple[int, int]] = []
-            _paint_cell(x, y, col, u_acc, lineno)
+            t_acc: Optional[List[Tuple[int, int, int, int, bool]]] = [] if lin is not None else None
+            _paint_cell(x, y, col, u_acc, lineno, t_acc)
+            if lin is not None and op_table is not None and t_acc:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="set", canonical_cmd=cmd,
+                    part=anat.part_names[active_own] if active_own is not None else None,
+                    affected_px=len(t_acc),
+                )
+                lin.apply_paint_cells(t_acc, oid)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1877,9 +1935,18 @@ def apply_m1_patch(
                     old_n = anat.part_names[int(sub[cy[0], cx[0]])]
                     raise _perr(lineno, "ownership-reassignment-conflict", f"fill hits {old_n!r} without --reown")
             u_acc = []
+            t_acc = [] if lin is not None else None
             for py in range(y, y + bh):
                 for px in range(x, x + bw):
-                    _paint_cell(px, py, col, u_acc, lineno)
+                    _paint_cell(px, py, col, u_acc, lineno, t_acc)
+            if lin is not None and op_table is not None and t_acc:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="fill", canonical_cmd=cmd,
+                    part=anat.part_names[active_own] if active_own is not None else None,
+                    affected_px=len(t_acc),
+                )
+                lin.apply_paint_cells(t_acc, oid)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1922,11 +1989,20 @@ def apply_m1_patch(
                             if po >= 0 and po != active_own:
                                 raise _perr(lineno, "ownership-reassignment-conflict", f"at hits {anat.part_names[po]!r} without --reown")
             u_acc = []
+            t_acc = [] if lin is not None else None
             for dy_r in range(rh):
                 for dx_r in range(rw):
                     bv = int(block[dy_r, dx_r])
                     if bv >= 0:  # '.' (-1) and '~' (-2) are strict no-ops on 'at'
-                        _paint_cell(x + dx_r, y + dy_r, bv, u_acc, lineno)
+                        _paint_cell(x + dx_r, y + dy_r, bv, u_acc, lineno, t_acc)
+            if lin is not None and op_table is not None and t_acc:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="at", canonical_cmd=cmd,
+                    part=anat.part_names[active_own] if active_own is not None else None,
+                    affected_px=len(t_acc),
+                )
+                lin.apply_paint_cells(t_acc, oid)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1964,6 +2040,12 @@ def apply_m1_patch(
                                 q0x, q0y = st.transforms[pname].inverse_point(px, py)
                                 if 0 <= q0x < w and 0 <= q0y < h:
                                     st.color_rev[st.sigma[pname]][q0y, q0x] += 1
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="replace", canonical_cmd=cmd, affected_px=int(mask.sum()),
+                )
+                lin.apply_replace_mask(mask, to_transparent=(cb == TRANSPARENT), op_id=oid)
             commands += 1
             continue
 
@@ -1998,6 +2080,7 @@ def apply_m1_patch(
                     new_hist[(nx, ny)] = list(stack)
             new_vac = {(vx + dx, vy + dy) for (vx, vy) in st.vacated_coords if 0 <= vx + dx < w and 0 <= vy + dy < h}
             new_exp = {(vx + dx, vy + dy) for (vx, vy) in st.vacated_exposed if 0 <= vx + dx < w and 0 <= vy + dy < h}
+            op_pre_shift = st.grid.data >= 0
             st.grid.data = new_c
             st.part_grid = new_p
             st.prov = new_prov
@@ -2006,6 +2089,12 @@ def apply_m1_patch(
             st.vacated_coords = new_vac
             st.vacated_exposed = new_exp
             st.transforms = {k: tr.translate(dx, dy) for k, tr in st.transforms.items()}
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="shift", canonical_cmd=cmd, dx=dx, dy=dy, affected_px=int(len(ys)),
+                )
+                lin.apply_shift(dx, dy, oid, op_pre_shift)
             commands += 1
             continue
 
@@ -2044,6 +2133,12 @@ def apply_m1_patch(
             st.sigma = new_sigma
             st.rigid = new_rigid
             st.s_canvas = -st.s_canvas
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="flip_x", canonical_cmd=cmd, affected_px=int((new_c >= 0).sum()),
+                )
+                lin.apply_flip_x(oid, new_c >= 0)
             commands += 1
             continue
 
@@ -2153,6 +2248,12 @@ def apply_m1_patch(
             st.vacated_exposed = new_exp
             st.transforms = new_T
             st.rigid = new_rigid
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move", canonical_cmd=cmd, dx=dx, dy=dy, affected_px=len(lifted_coords),
+                )
+                lin.apply_move_cells([(sx, sy) for sx, sy, *_ in lifted_coords], dx, dy, oid)
             commands += 1
             continue
 
@@ -2248,6 +2349,13 @@ def apply_m1_patch(
                 st.vacated_coords.discard((dx_t, dy_t))
                 st.vacated_exposed.discard((dx_t, dy_t))
             st.rigid[tname] = False
+            if lin is not None and op_table is not None:
+                pairs = [(x + rx_r, y + ry_r, x2 + rx_r, y2 + ry_r, target_idx) for rx_r, ry_r, _c, _pi in src_cells]
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="copy", canonical_cmd=cmd, part=tname, affected_px=len(pairs),
+                )
+                lin.apply_copy_cells(pairs, oid)
             commands += 1
             continue
 
@@ -2366,6 +2474,7 @@ def apply_m1_patch(
             skipped_count = {pid: 0 for pid in lifted_by_part}
             self_collision = {pid: False for pid in lifted_by_part}
 
+            written_src_pts: List[Tuple[int, int]] = []
             for pid, pts in lifted_by_part.items():
                 pidx = anat.part_to_idx[pid]
                 for px, py in pts:
@@ -2393,6 +2502,7 @@ def apply_m1_patch(
                     new_vac.discard((tx, ty))
                     new_exp.discard((tx, ty))
                     written_count[pid] += 1
+                    written_src_pts.append((px, py))
 
             for pid, pts in lifted_by_part.items():
                 full_lift = len(pts) == total_px_pre[pid]
@@ -2413,6 +2523,13 @@ def apply_m1_patch(
             st.vacated_exposed = new_exp
             st.transforms = new_T
             st.rigid = new_rigid
+            if lin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move_part", canonical_cmd=cmd, part=root_part, dx=dx, dy=dy,
+                    affected_px=len(written_src_pts),
+                )
+                lin.apply_move_cells(list(all_lifted), dx, dy, oid, written_src=written_src_pts)
             commands += 1
             continue
 
@@ -2480,11 +2597,15 @@ def apply_m1_patch(
 
             # Commit all validated restore pixels atomically
             u_idx = anat.part_to_idx[u_name]
+            restore_trace: List[Tuple[int, int, int, int, int]] = []
             for px, py, c_val, pbx, pby in staged_writes:
                 st.grid.data[py, px] = c_val
                 st.part_grid[py, px] = u_idx
                 st.origin_coord[py, px] = (pbx, pby)
                 st.prov[py, px] = PROV_BASE_STATIONARY if (pbx == px and pby == py and s_step == 1) else PROV_DISPLACED
+                if lin is not None:
+                    q0x, q0y = st.transforms[u_name].inverse_point(px, py)
+                    restore_trace.append((px, py, int(q0x), int(q0y), anat.part_to_idx[u0]))
                 stack = st.history_under.get((px, py))
                 if stack:
                     stack.pop()
@@ -2492,6 +2613,12 @@ def apply_m1_patch(
                         st.history_under.pop((px, py), None)
                 st.vacated_coords.discard((px, py))
                 st.vacated_exposed.discard((px, py))
+            if lin is not None and op_table is not None and restore_trace:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="restore", canonical_cmd=cmd, part=u_name, affected_px=len(restore_trace),
+                )
+                lin.apply_restore_cells(restore_trace, oid)
             commands += 1
             continue
 
@@ -2950,7 +3077,7 @@ def _eval_contacts_and_structure_for_frame(
             continue
         allowed_set = {u} | ({udef.parent} if udef.parent else set()) | set(anat.children_by_part.get(u, ())) | anat.expand_refs(udef.allowed_contacts)
         forb_set = anat.expand_refs(udef.forbidden_contacts)
-        u_pts = list(zip(*np.nonzero(mu)))  # (y, x)
+        u_pts = [(int(py), int(px)) for py, px in zip(*np.nonzero(mu))]  # (y, x)
         nbrs = ((0, -1), (-1, 0), (1, 0), (0, 1)) if udef.connectivity == 4 else (
             (-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)
         )
@@ -3436,4 +3563,17 @@ def render_failure_crops(
         out_p = anat_dir / f"{fid}_{code}.png"
         crop.save(out_p)
         written.append(out_p)
+    keep_names = {p.name for p in written}
+    if anat_dir.exists() and anat_dir.is_dir():
+        for existing in sorted(anat_dir.glob("*.png")):
+            if existing.name not in keep_names:
+                try:
+                    existing.unlink()
+                except OSError:
+                    pass
+        try:
+            if not any(anat_dir.iterdir()):
+                anat_dir.rmdir()
+        except OSError:
+            pass
     return written

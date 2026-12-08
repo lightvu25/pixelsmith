@@ -1,0 +1,2 @@
+move_part right_forearm by -1,1 --with-children
+move_part left_forearm by -1,0 --with-children

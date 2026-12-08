@@ -1,7 +1,9 @@
 {
   "name": "Pixelsmith.Editor",
   "rootNamespace": "Pixelsmith.Editor",
-  "references": [],
+  "references": [
+    "Unity.2D.Sprite.Editor"
+  ],
   "includePlatforms": [
     "Editor"
   ],

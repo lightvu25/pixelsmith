@@ -1203,6 +1203,8 @@ class M2FrameState:
     stack: CompositeStack
     base_id: Optional[str] = None
     patch_warnings: List[Dict[str, Any]] = field(default_factory=list)
+    layer_lineage: Optional[Dict[str, Any]] = None
+    lineage: Optional[Any] = None
 
     @property
     def width(self) -> int:
@@ -1220,7 +1222,7 @@ class M2FrameState:
 
     def recompute_composite(self, lspec: LayersSpec) -> None:
         self.stack = compute_composite_stack(self.layer_colors, self.layer_parts, lspec)
-        self.grid = Grid(self.stack.comp_color.astype(np.int32), list(lspec.anatomy_spec.master_grid.palette))
+        self.grid = Grid(self.stack.comp_color.astype(np.int16), list(lspec.anatomy_spec.master_grid.palette))
 
 
 def sigma_seg_id(sid: str, s_canvas: int, lspec: LayersSpec) -> str:
@@ -1324,7 +1326,7 @@ def evaluate_m2_rigid_for_part(
     return True
 
 
-def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = ()) -> M2FrameState:
+def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = (), op_table: Optional[Any] = None) -> M2FrameState:
     h, w = lspec.height, lspec.width
     anat = lspec.anatomy_spec
     hidden_set = set(hide_layers)
@@ -1333,8 +1335,11 @@ def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = ()) -> M2F
     layer_segs: Dict[str, np.ndarray] = {}
     layer_prov: Dict[str, np.ndarray] = {}
     layer_origin: Dict[str, np.ndarray] = {}
+    layer_lin: Optional[Dict[str, Any]] = {} if op_table is not None else None
+    if op_table is not None:
+        from .provenance import PixelLineageLayer, compute_m2_composite_lineage
 
-    for ldef in lspec.layers:
+    for l_idx, ldef in enumerate(lspec.layers):
         lid = ldef.id
         if lid in hidden_set:
             layer_colors[lid] = np.full((h, w), TRANSPARENT, dtype=np.int16)
@@ -1342,6 +1347,8 @@ def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = ()) -> M2F
             layer_segs[lid] = np.full((h, w), SEG_NONE, dtype=np.int16)
             layer_prov[lid] = np.full((h, w), PROV_EMPTY, dtype=np.uint8)
             layer_origin[lid] = np.full((h, w, 2), -1, dtype=np.int32)
+            if layer_lin is not None:
+                layer_lin[lid] = PixelLineageLayer.blank(h, w)
         else:
             c_arr = lspec.f0_layer_colors[lid].copy()
             p_arr = lspec.f0_layer_parts[lid].copy()
@@ -1357,9 +1364,33 @@ def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = ()) -> M2F
             layer_segs[lid] = s_arr
             layer_prov[lid] = prov
             layer_origin[lid] = orig
+            if layer_lin is not None and op_table is not None:
+                ll = PixelLineageLayer.init_master(c_arr, part_grid=p_arr, layer_idx=l_idx)
+                # Tag underpaint contract regions with their exact underpaint source file
+                for c_def in lspec.contracts:
+                    if c_def.layer != lid:
+                        continue
+                    try:
+                        rel_up = c_def.underpaint_grid_path.relative_to(lspec.path.parent).as_posix()
+                    except ValueError:
+                        rel_up = c_def.underpaint_grid_path.name
+                    um = op & c_def.expected_mask
+                    if um.any():
+                        up_oid = op_table.record(
+                            frame_id="master",
+                            source_file=rel_up,
+                            line_no=0,
+                            op_kind="init_underpaint",
+                            canonical_cmd=f"load {rel_up}",
+                            layer=lid,
+                            affected_px=int(um.sum()),
+                        )
+                        ll.op_id_grid[um] = np.uint32(up_oid)
+                layer_lin[lid] = ll
 
     stack = compute_composite_stack(layer_colors, layer_parts, lspec)
-    grid = Grid(stack.comp_color.astype(np.int32), list(anat.master_grid.palette))
+    grid = Grid(stack.comp_color.astype(np.int16), list(anat.master_grid.palette))
+    comp_lin = compute_m2_composite_lineage(layer_lin, stack, lspec) if layer_lin is not None else None
     return M2FrameState(
         layer_colors=layer_colors,
         layer_parts=layer_parts,
@@ -1373,6 +1404,8 @@ def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = ()) -> M2F
         grid=grid,
         stack=stack,
         base_id="master",
+        layer_lineage=layer_lin,
+        lineage=comp_lin,
     )
 
 
@@ -1402,7 +1435,13 @@ def inherit_m2_state(base: M2FrameState, base_id: str, lspec: LayersSpec) -> M2F
         layer_origin[lid] = orig
 
     stack = compute_composite_stack(layer_colors, layer_parts, lspec)
-    grid = Grid(stack.comp_color.astype(np.int32), list(lspec.anatomy_spec.master_grid.palette))
+    grid = Grid(stack.comp_color.astype(np.int16), list(lspec.anatomy_spec.master_grid.palette))
+    inh_layer_lin = (
+        {lid: ll.inherit() for lid, ll in base.layer_lineage.items()}
+        if base.layer_lineage is not None
+        else None
+    )
+    inh_comp_lin = base.lineage.inherit() if base.lineage is not None else None
     return M2FrameState(
         layer_colors=layer_colors,
         layer_parts=layer_parts,
@@ -1416,6 +1455,8 @@ def inherit_m2_state(base: M2FrameState, base_id: str, lspec: LayersSpec) -> M2F
         grid=grid,
         stack=stack,
         base_id=base_id,
+        layer_lineage=inh_layer_lin,
+        lineage=inh_comp_lin,
     )
 
 
@@ -1473,9 +1514,15 @@ def apply_m2_patch(
     text: str,
     lspec: LayersSpec,
     cur_frame_id: str,
+    *,
+    op_table: Optional[Any] = None,
+    source_file: str = "patch",
+    f0_state: Optional[M2FrameState] = None,
 ) -> M2PatchResult:
     """Atomic 12-op M2 patch engine implementing Tables 4.2A/4.2B, R55-F3, Finding A1, and Finding E."""
     st = inherit_m2_state(base_state, base_state.base_id or "master", lspec)
+    llin = st.layer_lineage if op_table is not None else None
+    layer_idx_by_id = {ld.id: idx for idx, ld in enumerate(lspec.layers)}
     anat = lspec.anatomy_spec
     w, h = st.width, st.height
     n_pal = len(anat.master_grid.palette)
@@ -1526,6 +1573,8 @@ def apply_m2_patch(
         lid: str,
         writes: List[Tuple[int, int, int]],  # (px, py, col)
         lineno: int,
+        op_kind: str = "paint",
+        canonical_cmd: str = "",
     ) -> None:
         # Pre-check ownership & reserve guards BEFORE mutating any array (Finding E)
         has_opaque = any(col >= 0 for _, _, col in writes)
@@ -1551,6 +1600,7 @@ def apply_m2_patch(
         unowned_coords: List[Tuple[int, int]] = []
         direct_non_bij: Set[str] = set()
         affected_parts: Set[str] = set()
+        trace_writes: Optional[List[Tuple[int, int, int, int, bool]]] = [] if llin is not None else None
 
         for px, py, col in writes:
             po = int(new_p[py, px])
@@ -1562,6 +1612,8 @@ def apply_m2_patch(
                 new_s[py, px] = SEG_NONE
                 new_prov[py, px] = PROV_EMPTY
                 new_orig[py, px] = (-1, -1)
+                if trace_writes is not None:
+                    trace_writes.append((px, py, TRANSPARENT, PART_NONE, False))
                 continue
 
             new_c[py, px] = col
@@ -1574,17 +1626,22 @@ def apply_m2_patch(
                     new_orig[py, px] = (-1, -1)
                     direct_non_bij.add(active_own)
                     affected_parts.add(active_own)
+                    if trace_writes is not None:
+                        trace_writes.append((px, py, col, active_own_idx, False))
                 else:
                     new_p[py, px] = PART_UNKNOWN
                     new_s[py, px] = SEG_UNKNOWN
                     new_prov[py, px] = PROV_NEWLY_PAINTED
                     new_orig[py, px] = (-1, -1)
                     unowned_coords.append((px, py))
+                    if trace_writes is not None:
+                        trace_writes.append((px, py, col, PART_UNKNOWN, False))
             else:
                 old_name = anat.part_names[po]
                 if active_own is None or active_own == old_name:
                     # Same-part in-place recolor preserves (P, S, prov, origin, T, rigid)
-                    pass
+                    if trace_writes is not None:
+                        trace_writes.append((px, py, col, po, True))
                 else:
                     assert active_reown and active_own_idx is not None and target_seg is not None
                     new_p[py, px] = active_own_idx
@@ -1595,6 +1652,8 @@ def apply_m2_patch(
                     direct_non_bij.add(active_own)
                     affected_parts.add(old_name)
                     affected_parts.add(active_own)
+                    if trace_writes is not None:
+                        trace_writes.append((px, py, col, active_own_idx, False))
 
         staged_parts = dict(st.layer_parts)
         staged_segs = dict(st.layer_segments)
@@ -1621,6 +1680,17 @@ def apply_m2_patch(
         st.layer_prov[lid] = new_prov
         st.layer_origin[lid] = new_orig
         st.rigid = new_rigid
+        if llin is not None and op_table is not None and trace_writes:
+            is_vfx = ("vfx" in lid.lower()) or ("smear" in lid.lower())
+            did_reown = bool(active_reown and len(direct_non_bij) >= 2)
+            eff_kind = "vfx_smear" if is_vfx else (f"{op_kind}:reown" if did_reown else op_kind)
+            oid = op_table.record(
+                frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                op_kind=eff_kind,
+                canonical_cmd=canonical_cmd or op_kind,
+                layer=lid, part=active_own, affected_px=len(trace_writes),
+            )
+            llin[lid].apply_paint_cells(trace_writes, oid, vfx_smear=is_vfx, layer_idx=layer_idx_by_id[lid])
         _emit_unowned_warns(unowned_coords, lineno)
 
     while i < len(lines):
@@ -1690,7 +1760,7 @@ def apply_m2_patch(
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on set: {rest!r}")
             _check_box(x, y, 1, 1, w, h, lineno, "set", "rect-out-of-bounds")
             col = _check_color(ch, n_pal, lineno)
-            _stage_pixel_local_writes(active_layer, [(x, y, col)], lineno)
+            _stage_pixel_local_writes(active_layer, [(x, y, col)], lineno, op_kind="set", canonical_cmd=cmd)
             commands += 1
             continue
 
@@ -1704,7 +1774,7 @@ def apply_m2_patch(
             _check_box(x, y, bw, bh, w, h, lineno, "fill", "rect-out-of-bounds")
             col = _check_color(ch, n_pal, lineno)
             writes = [(px, py, col) for py in range(y, y + bh) for px in range(x, x + bw)]
-            _stage_pixel_local_writes(active_layer, writes, lineno)
+            _stage_pixel_local_writes(active_layer, writes, lineno, op_kind="fill", canonical_cmd=cmd)
             commands += 1
             continue
 
@@ -1741,7 +1811,7 @@ def apply_m2_patch(
                 for dx_r in range(rw)
                 if block[dy_r][dx_r] >= 0
             ]
-            _stage_pixel_local_writes(active_layer, writes, lineno)
+            _stage_pixel_local_writes(active_layer, writes, lineno, op_kind="at", canonical_cmd=cmd)
             commands += 1
             continue
 
@@ -1798,6 +1868,12 @@ def apply_m2_patch(
                 st.layer_origin[active_layer] = new_orig
             else:
                 st.layer_colors[active_layer][mask] = cb
+            if llin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="replace", canonical_cmd=cmd, layer=active_layer, affected_px=int(mask.sum()),
+                )
+                llin[active_layer].apply_replace_mask(mask, to_transparent=(cb == TRANSPARENT), op_id=oid)
             commands += 1
             continue
 
@@ -1846,12 +1922,21 @@ def apply_m2_patch(
                 new_ls[lid] = ns
                 new_lprov[lid] = nprov
                 new_lorig[lid] = norig
+            pre_op_by_layer = {ld.id: (st.layer_colors[ld.id] >= 0) for ld in lspec.layers} if llin is not None else None
             st.layer_colors = new_lc
             st.layer_parts = new_lp
             st.layer_segments = new_ls
             st.layer_prov = new_lprov
             st.layer_origin = new_lorig
             st.transforms = {k: tr.translate(dx, dy) for k, tr in st.transforms.items()}
+            if llin is not None and op_table is not None and pre_op_by_layer is not None:
+                tot = sum(int(m_l.sum()) for m_l in pre_op_by_layer.values())
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="shift", canonical_cmd=cmd, dx=dx, dy=dy, affected_px=tot,
+                )
+                for ld in lspec.layers:
+                    llin[ld.id].apply_shift(dx, dy, oid, pre_op_by_layer[ld.id])
             commands += 1
             continue
 
@@ -1915,6 +2000,14 @@ def apply_m2_patch(
             st.sigma = new_sigma
             st.rigid = new_rigid
             st.s_canvas = new_sc
+            if llin is not None and op_table is not None:
+                tot = sum(int((new_lc[ld.id] >= 0).sum()) for ld in lspec.layers)
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="flip_x", canonical_cmd=cmd, affected_px=tot,
+                )
+                for ld in lspec.layers:
+                    llin[ld.id].apply_flip_x(oid, new_lc[ld.id] >= 0)
             commands += 1
             continue
 
@@ -2039,6 +2132,12 @@ def apply_m2_patch(
             st.layer_origin[active_layer] = new_orig
             st.transforms = new_T
             st.rigid = new_rigid
+            if llin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move", canonical_cmd=cmd, layer=active_layer, dx=dx, dy=dy, affected_px=len(lifted),
+                )
+                llin[active_layer].apply_move_cells([(sx, sy) for sx, sy, *_ in lifted], dx, dy, oid)
             commands += 1
             continue
 
@@ -2153,6 +2252,13 @@ def apply_m2_patch(
             st.layer_prov[active_layer] = new_prov
             st.layer_origin[active_layer] = new_orig
             st.rigid = new_rigid
+            if llin is not None and op_table is not None:
+                pairs = [(x + rx_r, y + ry_r, x2 + rx_r, y2 + ry_r, t_idx) for rx_r, ry_r, _cv, _pi in src_cells]
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="copy", canonical_cmd=cmd, layer=active_layer, part=tname, affected_px=len(pairs),
+                )
+                llin[active_layer].apply_copy_cells(pairs, oid, layer_idx=layer_idx_by_id[active_layer])
             commands += 1
             continue
 
@@ -2289,6 +2395,11 @@ def apply_m2_patch(
             self_collision = {pid: False for pid in lifted_by_part}
             displaced_parts: Set[str] = set()
 
+            written_by_layer: Dict[str, List[Tuple[int, int]]] = {}
+            lifted_by_layer: Dict[str, List[Tuple[int, int]]] = {}
+            for lid_l, px_l, py_l in all_lifted:
+                lifted_by_layer.setdefault(lid_l, []).append((px_l, py_l))
+
             for pid, pts in lifted_by_part.items():
                 pidx = anat.part_to_idx[pid]
                 for lid, px, py in pts:
@@ -2314,6 +2425,7 @@ def apply_m2_patch(
                     new_lprov[lid][ty, tx] = PROV_DISPLACED
                     new_lorig[lid][ty, tx] = (ox, oy)
                     written_count[pid] += 1
+                    written_by_layer.setdefault(lid, []).append((px, py))
 
             new_T = dict(st.transforms)
             direct_non_bij: Set[str] = set()
@@ -2349,6 +2461,14 @@ def apply_m2_patch(
             st.layer_origin = new_lorig
             st.transforms = new_T
             st.rigid = new_rigid
+            if llin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move_part", canonical_cmd=cmd, part=root_part, dx=dx, dy=dy,
+                    affected_px=sum(len(v) for v in written_by_layer.values()),
+                )
+                for lid_m, src_pts in lifted_by_layer.items():
+                    llin[lid_m].apply_move_cells(src_pts, dx, dy, oid, written_src=written_by_layer.get(lid_m, []))
             commands += 1
             continue
 
@@ -2427,6 +2547,7 @@ def apply_m2_patch(
             skipped_cnt = 0
             self_coll = False
             displaced_parts: Set[str] = set()
+            written_seg_src: List[Tuple[int, int]] = []
             for px, py in lifted:
                 tx, ty = px + dx, py + dy
                 cv, pv, sv, ox, oy = snapshot[(px, py)]
@@ -2449,6 +2570,7 @@ def apply_m2_patch(
                 new_prov[ty, tx] = PROV_DISPLACED
                 new_orig[ty, tx] = (ox, oy)
                 written_cnt += 1
+                written_seg_src.append((px, py))
 
             new_T = dict(st.transforms)
             direct_non_bij: Set[str] = set()
@@ -2486,6 +2608,13 @@ def apply_m2_patch(
             st.layer_origin[lid] = new_orig
             st.transforms = new_T
             st.rigid = new_rigid
+            if llin is not None and op_table is not None:
+                oid = op_table.record(
+                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="move_segment", canonical_cmd=cmd, layer=lid, part=pname, dx=dx, dy=dy,
+                    affected_px=len(written_seg_src),
+                )
+                llin[lid].apply_move_cells(lifted, dx, dy, oid, written_src=written_seg_src)
             commands += 1
             continue
 
@@ -2496,6 +2625,15 @@ def apply_m2_patch(
         )
 
     st.recompute_composite(lspec)
+    if llin is not None and op_table is not None:
+        from .provenance import compute_m2_composite_lineage
+        st.lineage = compute_m2_composite_lineage(
+            llin,
+            st.stack,
+            lspec,
+            f0_stack=(f0_state.stack if f0_state is not None else None),
+            base_stack=base_state.stack,
+        )
     changed = int((st.grid.data != base_state.grid.data).sum())
     return M2PatchResult(st, changed, commands)
 
@@ -2911,7 +3049,7 @@ def _eval_m2_frame_core(
                                     if (qx, qy) not in ov_uv:
                                         hit = True
                             if hit:
-                                x_vis.append((qx, qy))
+                                x_vis.append((int(qx), int(qy)))
 
                         if not x_vis:
                             continue

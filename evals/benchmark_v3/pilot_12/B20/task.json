@@ -1,0 +1,8 @@
+{
+  "id": "B20",
+  "pilot_id": "P10",
+  "split": "dev",
+  "track": "T4_animation",
+  "source_spec": "examples/player_rigged/anims/sword_slash/spec.json",
+  "description": "Gate Q target: player_rigged sword_slash (authored in W4)"
+}

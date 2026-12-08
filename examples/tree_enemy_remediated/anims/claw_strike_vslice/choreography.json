@@ -1,0 +1,71 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "visual_plan": "../../visual_plan.json",
+  "action_class": "claw_swipe",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "arc",
+    "expected_key_iou_max": 0.92,
+    "body_participation_min": 0.5,
+    "off_action_quiet_parts": [
+      "root_right",
+      "root_center",
+      "root_left"
+    ],
+    "off_action_max_px": 0
+  },
+  "part_roles": {
+    "group:right_arm": "primary_driver",
+    "trunk": "quiet",
+    "head_face": "quiet",
+    "group:left_arm": "counterbalance",
+    "canopy": "quiet",
+    "hanging_vines": "secondary_lag",
+    "root_right": "pinned_anchor",
+    "root_center": "pinned_anchor",
+    "root_left": "pinned_anchor",
+    "root_back": "quiet"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral",
+      "intent": "grounded rest"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "anticipation",
+      "intent": "coil begins"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "anticipation",
+      "intent": "high windup coil",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f3",
+      "phase": "strike",
+      "intent": "wide downward-forward claw swipe"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "strike",
+      "intent": "extended claw hit-stop hold",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f5",
+      "phase": "follow_through",
+      "intent": "canopy and vine overshoot"
+    },
+    {
+      "frame_id": "f6",
+      "phase": "recovery",
+      "intent": "settle back toward rest"
+    }
+  ]
+}

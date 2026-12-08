@@ -18,18 +18,36 @@ from .anatomy import (
     AnatomyError,
     LockError,
     check_anatomy_f0,
+    load_anatomy,
     preview_anatomy,
     verify_anatomy_lock,
     write_anatomy_lock,
 )
-from .anim import SpecError, build, keys_only, load_spec, resolve_frames
+from .anim import (
+    SpecError,
+    build,
+    build_with_resolved,
+    keys_only,
+    load_spec,
+    resolve_frames,
+    resolve_frames_with_trace,
+)
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
+from .choreo import (
+    ACTION_CLASSES,
+    ChoreoError,
+    evaluate_choreo_qa,
+    init_choreography,
+    load_choreography,
+    write_silhouette_strip,
+)
 from .export_layers import verify_standalone_manifest
 from .grid import Grid, GridError, load_grid
 from .layers import (
     LayerError,
     check_layers_f0,
+    load_layers,
     preview_layers,
     propose_layers,
     verify_isolated_layer_replay,
@@ -37,8 +55,47 @@ from .layers import (
 from .lint import format_report, lint_grid
 from .palette import PRESETS, extract_palette, load_palette, to_hex
 from .patch import PatchError, apply_patch
+from .profiles import (
+    PROFILES,
+    WORKFLOWS,
+    compute_export_bundle_digest,
+    get_profile,
+    inspect_spec_for_routing,
+    route_task,
+)
+from .provenance import format_trace_query, query_trace
+from .qa import evaluate_anim_qa, evaluate_static_qa, format_qa_report
+from .aseprite_io import import_aseprite_to_dir
+from .game_workflows import check_background, check_tileset, check_ui_sprite, check_vfx
+from .ref_intel import (
+    RefIntelError,
+    analyze_reference,
+    convert_ref_analysis,
+    pick_visual_references,
+)
+from .repair import (
+    RepairScopeError,
+    capture_snapshot,
+    load_repair_scope,
+    load_snapshot,
+    save_snapshot,
+    verify_repair_scope,
+)
+from .review_pack import (
+    AcceptanceError,
+    generate_review_pack,
+    verify_acceptance,
+)
 from .retime import CURVES, retime
 from .templates import STYLE_HELP, TEMPLATES, list_templates, scaffold
+from .visual_plan import (
+    VisualPlanError,
+    format_visual_plan,
+    init_visual_plan_from_brief,
+    load_visual_plan,
+    save_visual_plan,
+    verify_master_acceptance,
+)
 
 STYLE_FILE = "style.json"
 
@@ -61,6 +118,14 @@ def _parse_region(s: str) -> Tuple[int, int, int, int]:
     except ValueError:
         raise argparse.ArgumentTypeError(f"region must look like X,Y,W,H, got {s!r}")
     return x, y, w, h
+
+
+def _parse_point(s: str) -> Tuple[int, int]:
+    try:
+        x, y = (int(v) for v in s.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"point must look like X,Y, got {s!r}")
+    return x, y
 
 
 def _load_style(path: Optional[str]) -> dict:
@@ -137,7 +202,99 @@ def cmd_palette_extract(a: argparse.Namespace) -> int:
     return 0
 
 
+def _find_visual_plan_path(
+    explicit: Optional[str],
+    *search_dirs: Path,
+    spec_vp_ref: Optional[str] = None,
+    spec_dir: Optional[Path] = None,
+) -> Optional[Path]:
+    if explicit:
+        return Path(explicit)
+    if spec_vp_ref and spec_dir is not None:
+        return (spec_dir / spec_vp_ref).resolve()
+    for d in search_dirs:
+        cand = d / "visual_plan.json"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _resolve_anim_profile(a: argparse.Namespace):
+    """Single unified execution-profile resolver shared by `anim build` and `anim lint`."""
+    prof_arg = getattr(a, "profile", None)
+    if not prof_arg:
+        return None, None
+    sig = inspect_spec_for_routing(a.spec)
+    spec_dir = Path(a.spec).resolve().parent
+    master_ref = sig.get("master")
+    master_dir = (spec_dir / master_ref).resolve().parent if master_ref else spec_dir
+    vp_path = _find_visual_plan_path(
+        getattr(a, "visual_plan", None),
+        spec_dir,
+        master_dir,
+        spec_vp_ref=sig.get("visual_plan"),
+        spec_dir=spec_dir,
+    )
+    vp_obj = (
+        load_visual_plan(str(vp_path), workspace_root=getattr(a, "workspace_root", None))
+        if vp_path and vp_path.is_file()
+        else None
+    )
+    canvas = None
+    if master_ref:
+        mp = (spec_dir / master_ref).resolve()
+        if mp.is_file():
+            try:
+                mg = load_grid(str(mp))
+                canvas = (mg.width, mg.height)
+            except GridError:
+                canvas = None
+    decision = route_task(
+        canvas=canvas,
+        has_animation_spec=True,
+        has_anatomy=bool(sig.get("has_anatomy")),
+        has_layers=bool(sig.get("has_layers")),
+        has_choreography=bool(sig.get("has_choreography")),
+        has_repair_scope=bool(getattr(a, "repair_scope", None)),
+        visual_plan=vp_obj,
+        explicit_profile=prof_arg,
+    )
+    if decision.config.require_visual_plan and vp_obj is None:
+        raise VisualPlanError(
+            "missing-visual-plan: advanced profile requires visual_plan.json "
+            "(pass --visual-plan or create one with `pixelsmith plan init`)",
+            code="missing-visual-plan",
+        )
+    return decision, vp_path
+
+
+def _check_master_gate_for_anim(
+    spec,
+    vp_path: Optional[Path],
+    *,
+    require_gate: bool,
+    export_profile: bool,
+) -> Optional[dict]:
+    if not (require_gate or export_profile):
+        return None
+    master_path = (spec.dir / spec.master).resolve()
+    if not master_path.is_file():
+        return None
+    gate = verify_master_acceptance(
+        master_path,
+        visual_plan_path=vp_path if (vp_path and vp_path.is_file()) else None,
+    )
+    if gate["state"] == "FAIL":
+        raise VisualPlanError(f"{gate['code']}: {gate['message']}", code=gate["code"])
+    if gate["state"] == "INDETERMINATE" and require_gate:
+        raise VisualPlanError(f"{gate['code']}: {gate['message']}", code=gate["code"])
+    return gate
+
+
 def cmd_clean(a: argparse.Namespace) -> int:
+    if getattr(a, "profile", None):
+        prof = get_profile(a.profile)
+        _print(f"profile: {prof.name} (workflow: reference_assisted)")
     style = _load_style(a.style)
     brief = briefmod.apply_style(briefmod.load_brief(a.brief), style) if a.brief else None
     palette = load_palette(a.palette) if a.palette else _palette_from_style(style)
@@ -225,10 +382,34 @@ def cmd_show(a: argparse.Namespace) -> int:
 
 def cmd_lint(a: argparse.Namespace) -> int:
     g = load_grid(a.grid)
+    prof_arg = getattr(a, "profile", None)
+    vp_path = _find_visual_plan_path(getattr(a, "visual_plan", None), Path(a.grid).resolve().parent)
+    vp_obj = None
+    if vp_path and vp_path.is_file():
+        vp_obj = load_visual_plan(str(vp_path), palette=g.palette)
+    decision = None
+    if prof_arg:
+        decision = route_task(
+            canvas=(g.width, g.height),
+            visual_plan=vp_obj,
+            explicit_profile=prof_arg,
+        )
+        if decision.config.require_visual_plan and vp_obj is None:
+            raise VisualPlanError(
+                "missing-visual-plan: advanced profile requires visual_plan.json",
+                code="missing-visual-plan",
+            )
     rep = _drop_ignored(lint_grid(g), a.ignore)
+    if decision is not None:
+        rep["profile"] = decision.effective_profile
+        rep["escalations"] = list(decision.escalations)
+        rep["skipped_operations"] = list(decision.config.skipped_operations)
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
+        if decision is not None:
+            esc = f" (escalated: {'; '.join(decision.escalations)})" if decision.escalations else ""
+            _print(f"profile: {decision.effective_profile}{esc}")
         _print(format_report(rep, Path(a.grid).name))
     warns = [f for f in rep["findings"] if f["level"] == "warn"]
     return 1 if (a.strict and warns) else 0
@@ -335,20 +516,41 @@ def cmd_anim_retime(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_build(a: argparse.Namespace) -> int:
+    decision, vp_path = _resolve_anim_profile(a)
+    spec_sig = inspect_spec_for_routing(a.spec) if decision is not None else {}
+    eff_require_lock = bool(
+        a.require_lock or (decision is not None and decision.config.require_lock and spec_sig.get("has_anatomy"))
+    )
+    eff_trace = bool(
+        getattr(a, "trace", False)
+        or (decision is not None and decision.config.enable_trace)
+        or getattr(a, "repair_scope", None)
+    )
     hide_layers = list(a.hide_layers) if getattr(a, "hide_layers", None) else None
-    summary = build(
+    summary, spec, built_frames, cached_rep = build_with_resolved(
         a.spec,
         a.out,
         a.scale,
         a.columns,
         only_keys=a.keys_only,
         workspace_root=a.workspace_root,
-        require_lock=a.require_lock,
+        require_lock=eff_require_lock,
         hide_layers=hide_layers,
+        trace_enabled=eff_trace,
+        aseprite=bool(getattr(a, "aseprite", False)),
+    )
+    if decision is not None:
+        esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
+        _print(f"profile: {decision.effective_profile}{esc}")
+    gate = _check_master_gate_for_anim(
+        spec,
+        vp_path,
+        require_gate=bool(getattr(a, "require_master_acceptance", False)),
+        export_profile=bool(decision is not None and decision.effective_profile == "export"),
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "sheet", "json", "manifest", "layers_dir"):
+    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
         if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
@@ -358,12 +560,33 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
             _print(f"  {k}: {summary['files'][k]}{extra}")
     if summary.get("hidden_out_dir"):
         _print(f"  hidden: {summary['hidden_out_dir']}")
+    if decision is not None and decision.config.verify_deterministic_digest:
+        digest = compute_export_bundle_digest(summary["out_dir"], summary["files"])
+        summary["export_digest"] = digest
+        _print(f"  digest: sha256:{digest}")
+    if gate is not None and gate["state"] == "INDETERMINATE":
+        _print(f"INDETERMINATE [{gate['code']}] {gate['message']}")
+    if getattr(a, "repair_scope", None) and getattr(a, "before", None):
+        rscope = load_repair_scope(a.repair_scope)
+        bsnap = load_snapshot(a.before)
+        rrep = verify_repair_scope(
+            bsnap, built_frames, spec, rscope, scope_dir=Path(a.repair_scope).resolve().parent
+        )
+        _print(f"repair_scope: {rrep['state']} (in_scope={rrep['changed_in_scope_px']}px, underpaint_reveals={rrep['valid_underpaint_reveals_px']}px)")
+        for rf_f in rrep["findings"]:
+            _print(f"FAIL [{rf_f['code']}] {rf_f['message']}")
+        if rrep["state"] == "FAIL":
+            return 1
     if a.lint:
-        spec = load_spec(a.spec, workspace_root=a.workspace_root)
-        resolved = resolve_frames(spec)
-        lint_frames = keys_only(resolved) if a.keys_only else resolved
-        lint_spec = dataclasses.replace(spec, style="sketch") if a.keys_only else spec
-        rep = lint_animation(lint_spec, lint_frames)
+        if cached_rep is not None and not a.keys_only:
+            rep = {
+                "name": cached_rep["name"],
+                "metrics": dict(cached_rep["metrics"]),
+                "findings": [dict(f) for f in cached_rep["findings"]],
+            }
+        else:
+            lint_spec = dataclasses.replace(spec, style="sketch") if a.keys_only else spec
+            rep = lint_animation(lint_spec, built_frames)
         if summary.get("replay_findings"):
             rep["findings"].extend(summary["replay_findings"])
         rep = _drop_ignored(rep, a.ignore)
@@ -380,9 +603,20 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
 
 
 def cmd_anim_lint(a: argparse.Namespace) -> int:
-    if a.require_lock:
+    decision, vp_path = _resolve_anim_profile(a)
+    spec_sig = inspect_spec_for_routing(a.spec) if decision is not None else {}
+    eff_require_lock = bool(
+        a.require_lock or (decision is not None and decision.config.require_lock and spec_sig.get("has_anatomy"))
+    )
+    if eff_require_lock:
         verify_anatomy_lock(a.spec, workspace_root=a.workspace_root)
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    gate = _check_master_gate_for_anim(
+        spec,
+        vp_path,
+        require_gate=bool(getattr(a, "require_master_acceptance", False)),
+        export_profile=bool(decision is not None and decision.effective_profile == "export"),
+    )
     resolved = resolve_frames(spec)
     rep = lint_animation(spec, resolved)
     if getattr(a, "hide_layers", None):
@@ -391,7 +625,21 @@ def cmd_anim_lint(a: argparse.Namespace) -> int:
         _iso, replay_findings = verify_isolated_layer_replay(spec, resolved, a.hide_layers)
         rep["findings"].extend(replay_findings)
     rep = _drop_ignored(rep, a.ignore)
-    _print(json.dumps(rep, indent=2) if a.json else format_anim_report(rep))
+    if decision is not None:
+        rep["profile"] = decision.effective_profile
+        rep["escalations"] = list(decision.escalations)
+        rep["skipped_operations"] = list(decision.config.skipped_operations)
+    if gate is not None:
+        rep["master_acceptance"] = gate
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        if decision is not None:
+            esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
+            _print(f"profile: {decision.effective_profile}{esc}")
+        if gate is not None and gate["state"] == "INDETERMINATE":
+            _print(f"INDETERMINATE [{gate['code']}] {gate['message']}")
+        _print(format_anim_report(rep))
     warns = [f for f in rep["findings"] if f["level"] == "warn"]
     return 1 if (a.strict and warns) else 0
 
@@ -575,6 +823,455 @@ def cmd_brief_fill(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_plan_init(a: argparse.Namespace) -> int:
+    out_p = Path(a.output)
+    if out_p.exists() and not a.force:
+        raise VisualPlanError(f"{out_p} already exists (use --force to overwrite)", code="existing-file")
+    plan = init_visual_plan_from_brief(
+        brief_path=a.brief,
+        style_path=a.style,
+        anatomy_ref=a.anatomy,
+        layers_ref=a.layers,
+        profile=a.profile,
+    )
+    saved = save_visual_plan(plan, out_p)
+    _print(f"wrote {saved} ({plan['schema']}, profile={a.profile})")
+    return 0
+
+
+def cmd_plan_check(a: argparse.Namespace) -> int:
+    pal = load_palette(a.palette) if a.palette else None
+    plan = load_visual_plan(a.plan, palette=pal, workspace_root=a.workspace_root)
+    if a.json:
+        from .visual_plan import active_and_skipped_domains
+        active, skipped = active_and_skipped_domains(plan)
+        _print(json.dumps({
+            "schema": plan["schema"],
+            "valid": True,
+            "active_domains": active,
+            "skipped_domains": skipped,
+            "materials": sorted(plan["materials"].keys()),
+        }, indent=2))
+    else:
+        _print("OK: " + format_visual_plan(plan).splitlines()[0])
+    return 0
+
+
+def cmd_plan_show(a: argparse.Namespace) -> int:
+    plan = load_visual_plan(a.plan, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(plan, indent=2))
+    else:
+        _print(format_visual_plan(plan))
+    return 0
+
+
+def cmd_plan_route(a: argparse.Namespace) -> int:
+    canvas = a.size
+    has_ref = bool(a.has_ref)
+    has_anim = bool(a.spec)
+    has_anat = bool(a.anatomy)
+    has_layers = bool(a.layers)
+    has_choreo = bool(a.choreography)
+    vp_obj = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
+    if a.brief:
+        b = briefmod.effective(briefmod.load_brief(a.brief))
+        if canvas is None and b["general"].get("size"):
+            canvas = tuple(b["general"]["size"])
+        if b["init_image"].get("use"):
+            has_ref = True
+        if b["animation"].get("type"):
+            has_anim = True
+    if a.style and canvas is None:
+        st = _load_style(a.style)
+        if st.get("size"):
+            canvas = tuple(st["size"])
+    if a.spec:
+        sig = inspect_spec_for_routing(a.spec)
+        has_anat = has_anat or bool(sig.get("has_anatomy"))
+        has_layers = has_layers or bool(sig.get("has_layers"))
+        has_choreo = has_choreo or bool(sig.get("has_choreography"))
+    if vp_obj is not None:
+        if canvas is None and vp_obj["intent"].get("canvas"):
+            canvas = tuple(vp_obj["intent"]["canvas"])
+        if vp_obj["planes"]["mode"] in ("layered", "parallax"):
+            has_layers = True
+        if vp_obj["anatomy"]["mode"] in ("semantic_parts", "rigged"):
+            has_anat = True
+        if vp_obj["motion"]["mode"] == "animated":
+            has_anim = True
+    decision = route_task(
+        canvas=canvas,
+        has_reference_image=has_ref,
+        has_animation_spec=has_anim,
+        has_anatomy=has_anat,
+        has_layers=has_layers,
+        has_choreography=has_choreo,
+        has_repair_scope=bool(a.repair_scope),
+        visual_plan=vp_obj,
+        explicit_workflow=a.workflow,
+        explicit_profile=a.profile,
+        prior_qa_failed=bool(a.prior_qa_failed),
+    )
+    if a.json:
+        _print(json.dumps(decision.to_dict(), indent=2))
+    else:
+        esc = f" (escalated: {'; '.join(decision.escalations)})" if decision.escalations else ""
+        _print(f"workflow={decision.workflow} profile={decision.effective_profile}{esc}")
+        _print(f"active_domains ({len(decision.active_domains)}/9): {', '.join(decision.active_domains)}")
+        if decision.skipped_domains:
+            _print(f"skipped_domains: {', '.join(decision.skipped_domains)}")
+        _print(f"stages: {' -> '.join(decision.stages)}")
+    return 0
+
+
+def cmd_plan_verify_master_gate(a: argparse.Namespace) -> int:
+    res = verify_master_acceptance(
+        a.master,
+        acceptance_path=a.acceptance,
+        visual_plan_path=a.visual_plan,
+    )
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(f"{res['state']} [{res['code']}] {res['message']}")
+    if res["state"] == "FAIL":
+        return 1
+    if res["state"] == "INDETERMINATE" and a.strict:
+        return 1
+    return 0
+
+
+def cmd_trace(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    frames, op_table = resolve_frames_with_trace(spec)
+    res = query_trace(
+        spec, frames, op_table, a.frame,
+        at=a.at, region=a.region, layer=a.layer,
+    )
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(format_trace_query(res))
+    return 0
+
+
+def cmd_repair_snapshot(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    frames = resolve_frames(spec)
+    snap = capture_snapshot(spec, frames)
+    out_p = save_snapshot(snap, a.output)
+    _print(f"snapshot ({len(frames)} frames, {len(snap['layer_order'])} layers) -> {out_p}")
+    return 0
+
+
+def cmd_repair_check(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    frames, op_table = resolve_frames_with_trace(spec)
+    scope = load_repair_scope(a.scope)
+    before = load_snapshot(a.before)
+    rep = verify_repair_scope(
+        before, frames, spec, scope,
+        op_table=op_table,
+        scope_dir=Path(a.scope).resolve().parent,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"repair check: {rep['state']} (targets={rep['target_frames']}, "
+            f"downstream={rep['downstream_frames']}, in_scope={rep['changed_in_scope_px']}px, "
+            f"underpaint_reveals={rep['valid_underpaint_reveals_px']}px)"
+        )
+        for f in rep["findings"]:
+            _print(f"FAIL [{f['code']}] {f['message']}")
+    return 0 if rep["state"] == "PASS" else 1
+
+
+def cmd_qa(a: argparse.Namespace) -> int:
+    target = Path(a.target)
+    if target.is_dir() and (target / "spec.json").is_file():
+        target = target / "spec.json"
+    is_anim = target.suffix.lower() == ".json"
+    vp_obj = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
+    if is_anim:
+        spec = load_spec(str(target), workspace_root=a.workspace_root)
+        frames, op_table = resolve_frames_with_trace(spec)
+        rscope = load_repair_scope(a.repair_scope) if a.repair_scope else None
+        bsnap = load_snapshot(a.before) if a.before else None
+        rep = evaluate_anim_qa(
+            spec,
+            frames,
+            op_table=op_table,
+            visual_plan=vp_obj,
+            repair_scope=rscope,
+            before_snapshot=bsnap,
+            scope_dir=Path(a.repair_scope).resolve().parent if a.repair_scope else None,
+            acceptance_path=a.acceptance,
+            ignored_codes=a.ignore or (),
+        )
+    else:
+        grid = load_grid(str(target))
+        anat = load_anatomy(a.anatomy, workspace_root=a.workspace_root) if a.anatomy else None
+        lspec = load_layers(a.layers, workspace_root=a.workspace_root, anatomy_spec=anat) if a.layers else None
+        rep = evaluate_static_qa(
+            grid,
+            grid_path=target,
+            visual_plan=vp_obj,
+            anatomy_spec=anat,
+            layers_spec=lspec,
+            acceptance_path=a.acceptance,
+            ignored_codes=a.ignore or (),
+        )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(format_qa_report(rep))
+    t1_fail = rep["tier1_invariants"]["state"] == "FAIL"
+    t2_fail = rep["tier2_contracts"]["state"] == "FAIL"
+    t3_warn = rep["tier3_heuristics"]["state"] == "WARNING"
+    if t1_fail or t2_fail:
+        return 1
+    if a.strict and t3_warn:
+        return 1
+    return 0
+
+
+def cmd_choreo_init(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    if spec.anatomy is None:
+        raise ChoreoError("choreo init requires 'anatomy' in spec.json", code="invalid-spec-field")
+    out_p = Path(a.output) if a.output else (spec.dir / "choreography.json")
+    if out_p.exists() and not a.force:
+        raise ChoreoError(f"{out_p} already exists (use --force to overwrite)", code="existing-file")
+    plan = init_choreography(
+        spec=spec,
+        anatomy_rel=spec.anatomy,
+        action_class=a.action_class,
+        layers_rel=spec.layers,
+        visual_plan_rel=a.visual_plan,
+    )
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    _print(f"wrote {out_p} ({plan['schema']}, action_class={plan['action_class']}, {len(plan['beats'])} beats)")
+    return 0
+
+
+def cmd_choreo_check(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    choreo_p = Path(a.choreography) if a.choreography else (spec.dir / (spec.choreography or "choreography.json"))
+    frames = resolve_frames(spec)
+    choreo = load_choreography(
+        choreo_p,
+        anatomy_spec=spec.anatomy_spec,
+        valid_frame_ids={rf.spec.id for rf in frames},
+    )
+    rep = evaluate_choreo_qa(choreo, spec, frames)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"choreo ({rep['action_class']}): T2={rep['tier2_state']} T3={rep['tier3_state']} "
+            f"min_active_iou={rep['metrics'].get('min_active_iou_vs_f0')} "
+            f"body_part={rep['metrics'].get('body_participation')}"
+        )
+        for f in rep["findings"]:
+            _print(f"{f['level'].upper()} [{f['code']}] {f['message']}")
+    if rep["tier2_state"] == "FAIL":
+        return 1
+    if a.strict and rep["tier3_state"] == "WARNING":
+        return 1
+    return 0
+
+
+def cmd_choreo_silhouettes(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    frames = resolve_frames(spec)
+    choreo = None
+    if a.choreography or spec.choreography:
+        cp = Path(a.choreography) if a.choreography else (spec.dir / str(spec.choreography))
+        if cp.is_file():
+            choreo = load_choreography(cp, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in frames})
+    out_p = write_silhouette_strip(frames, a.output, scale=a.scale, choreo=choreo)
+    _print(f"silhouettes ({len(frames)} frames, x{a.scale}) -> {out_p}")
+    return 0
+
+
+def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    frames, op_table = resolve_frames_with_trace(spec)
+    choreo_p = None
+    choreo = None
+    if a.choreography or spec.choreography:
+        cand = Path(a.choreography) if a.choreography else (spec.dir / str(spec.choreography))
+        if cand.is_file():
+            choreo_p = cand
+            choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in frames})
+    vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
+    grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
+    qa_rep = evaluate_anim_qa(spec, frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
+    if choreo is not None:
+        ch_rep = evaluate_choreo_qa(choreo, spec, frames)
+        qa_rep["findings"].extend(ch_rep["findings"])
+        if ch_rep["tier2_state"] == "FAIL":
+            qa_rep["tier2_contracts"]["state"] = "FAIL"
+            qa_rep["tier2_contracts"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier2_contracts")
+        if ch_rep["tier3_state"] == "WARNING" and qa_rep["tier3_heuristics"]["state"] != "FAIL":
+            qa_rep["tier3_heuristics"]["state"] = "WARNING"
+            qa_rep["tier3_heuristics"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier3_heuristics")
+    out_dir = Path(a.out) if a.out else (spec.dir / "out" / "review_pack")
+    meta = generate_review_pack(
+        spec, frames, out_dir,
+        qa_report=qa_rep, choreo=choreo, choreo_path=choreo_p,
+        op_table=op_table, scale=a.scale,
+    )
+    _print(f"review_pack -> {meta['index_html']}")
+    return 0
+
+
+def cmd_choreo_verify_acceptance(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    choreo_p = Path(a.choreography) if a.choreography else ((spec.dir / spec.choreography) if spec.choreography else None)
+    res = verify_acceptance(spec, a.acceptance, choreo_path=choreo_p)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(f"{res['state']} [{res['code']}] {res['message']}")
+    return 0 if res["state"] == "PASS" else 1
+
+
+def cmd_ref_analyze(a: argparse.Namespace) -> int:
+    style = _load_style(a.style) if a.style else {}
+    if a.palette:
+        p_cand = Path(a.palette)
+        pal = load_grid(str(p_cand)).palette if (p_cand.is_file() and p_cand.suffix.lower() == ".pgrid") else load_palette(a.palette)
+    else:
+        pal = _palette_from_style(style)
+    pal_src = a.palette or (",".join(style["palette"]) if isinstance(style.get("palette"), list) else style.get("palette"))
+    size = a.size
+    remove_bg = bool(a.remove_bg)
+    if a.brief:
+        b = briefmod.effective(briefmod.apply_style(briefmod.load_brief(a.brief), style))
+        if size is None and b["general"].get("size"):
+            size = tuple(b["general"]["size"])
+        if pal is None and b["general"].get("palette") and not str(b["general"]["palette"]).lower().startswith("extract:"):
+            pal = load_palette(str(b["general"]["palette"]))
+            pal_src = str(b["general"]["palette"])
+        if not a.remove_bg and b["general"].get("remove_background"):
+            remove_bg = True
+    rep = analyze_reference(
+        a.image,
+        a.out,
+        palette=pal,
+        palette_source=pal_src,
+        colors=a.colors,
+        size=size,
+        scale=a.scale,
+        remove_bg=remove_bg,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"ref analyze ({rep['ingestion_verdict']}): {rep['ingestion']['source_size']} -> {rep['output_size']} "
+            f"| ramps={len(rep['materials'])} parts={len(rep['part_hypotheses'])} "
+            f"low_conf_px={rep['low_confidence_pixels']} light={rep['lighting']['value']}({rep['lighting']['band']})"
+        )
+        _print(f"  preview: {Path(a.out) / rep['artifacts']['preview_4panel']}")
+    return 0
+
+
+def cmd_ref_convert(a: argparse.Namespace) -> int:
+    meta = convert_ref_analysis(a.analysis, a.out, subject=a.subject)
+    if a.json:
+        _print(json.dumps(meta, indent=2))
+    else:
+        _print(
+            f"ref convert -> {a.out} (low_conf_px={meta['low_confidence_pixels']} marked '?' in master.parts, "
+            f"todos={meta['todo_count']})"
+        )
+    return 0
+
+
+def cmd_ref_pick(a: argparse.Namespace) -> int:
+    idx_p = a.index or str(Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md")
+    res = pick_visual_references(a.task, index_path=idx_p, max_results=a.max)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        if not res["matches"]:
+            _print(f"ref pick ({res['status']}): 0 matches for {a.task!r}")
+        for m in res["matches"]:
+            _print(f"{m['id']} [{m['category']}] ({m['redistribution']}): {m['image']} — {m['visual_lessons']}")
+    return 0
+
+
+def cmd_import_aseprite(a: argparse.Namespace) -> int:
+    meta = import_aseprite_to_dir(a.file, a.out, flatten_groups=bool(a.flatten_groups))
+    if a.json:
+        _print(json.dumps(meta, indent=2))
+    else:
+        w, h = meta["size"]
+        _print(
+            f"import-aseprite {w}x{h} ({meta['color_depth']}bpp, {len(meta['palette'])} colors, "
+            f"{meta['frames']} frames, {len(meta['layers'])} layers) -> {a.out}"
+        )
+    return 0
+
+
+def _print_domain_qa(rep: dict, *, as_json: bool, strict: bool) -> int:
+    if as_json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        sm = rep["summary"]
+        _print(
+            f"QA[{rep['kind']}] T1={sm['tier1_state']} T2={sm['tier2_state']} "
+            f"T3_warns={sm['tier3_warnings']} T4={sm['tier4_artistic']} indet={sm['indeterminate_count']}"
+        )
+        for f in rep["tier1_invariants"]:
+            _print(f"FAIL [T1:{f['code']}] {f['message']}")
+        for f in rep["tier2_contracts"]:
+            _print(f"FAIL [T2:{f['code']}] {f['message']}")
+        for f in rep["tier3_heuristics"]:
+            _print(f"WARN [T3:{f['code']}] {f['message']}")
+    if rep["summary"]["tier1_state"] == "FAIL" or rep["summary"]["tier2_state"] == "FAIL":
+        return 1
+    if strict and rep["summary"]["tier3_warnings"] > 0:
+        return 1
+    return 0
+
+
+def cmd_tile_check(a: argparse.Namespace) -> int:
+    g = load_grid(a.grid)
+    rep = check_tileset(g, tile_size=a.tile_size, seamless=not a.no_seamless, target_label=a.grid)
+    return _print_domain_qa(rep, as_json=a.json, strict=a.strict)
+
+
+def _parse_nine_slice(value: str) -> Tuple[int, int, int, int]:
+    parts = [p.strip() for p in value.split(",")]
+    if len(parts) != 4:
+        raise argparse.ArgumentTypeError("expected L,R,T,B (4 integers)")
+    return tuple(int(p) for p in parts)  # type: ignore[return-value]
+
+
+def cmd_ui_check(a: argparse.Namespace) -> int:
+    g = load_grid(a.grid)
+    states = [(Path(sp).stem, load_grid(sp)) for sp in (a.states or [])]
+    rep = check_ui_sprite(g, nine_slice=a.nine_slice, state_grids=states or None, target_label=a.grid)
+    return _print_domain_qa(rep, as_json=a.json, strict=a.strict)
+
+
+def cmd_bg_check(a: argparse.Namespace) -> int:
+    layers = [(Path(lp).stem, load_grid(lp)) for lp in a.layers]
+    rep = check_background(layers, seamless_x=not a.no_seamless_x, target_label=",".join(a.layers))
+    return _print_domain_qa(rep, as_json=a.json, strict=a.strict)
+
+
+def cmd_vfx_check(a: argparse.Namespace) -> int:
+    rep = check_vfx(a.target, oneshot=not a.looping, workspace_root=a.workspace_root)
+    return _print_domain_qa(rep, as_json=a.json, strict=a.strict)
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -655,6 +1352,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--bg-tol", type=int, default=40, help="background color tolerance (0-255, default 40)")
     s.add_argument("--preview", help="also write a scaled PNG preview here")
     s.add_argument("--preview-scale", type=int, default=8, help="scale for the --preview image")
+    s.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
     s.set_defaults(func=cmd_clean)
 
     s = sub.add_parser("to-grid", help="convert a sprite-resolution PNG to a .pgrid")
@@ -678,6 +1376,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("grid")
     s.add_argument("--json", action="store_true")
     s.add_argument("--strict", action="store_true", help="exit 1 on warnings")
+    s.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    s.add_argument("--visual-plan", help="optional visual_plan.json contract to validate against")
     s.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     s.set_defaults(func=cmd_lint)
 
@@ -721,6 +1421,13 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--no-lint", dest="lint", action="store_false")
     x.add_argument("--strict", action="store_true", help="exit 1 on lint warnings")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
+    x.add_argument("--require-master-acceptance", action="store_true", help="require hash-verified human master_acceptance.json")
+    x.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    x.add_argument("--visual-plan", help="optional visual_plan.json contract path")
+    x.add_argument("--trace", action="store_true", help="emit multi-hop provenance sidecars (.ptrace.npz, op_table.json, *_mcdiff.png)")
+    x.add_argument("--aseprite", action="store_true", help="also emit editable native .aseprite file")
+    x.add_argument("--repair-scope", help="verify repair_scope.json against --before snapshot")
+    x.add_argument("--before", help="pre-repair snapshot .npz created by `pixelsmith repair snapshot`")
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
@@ -741,6 +1448,13 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--json", action="store_true")
     x.add_argument("--strict", action="store_true")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
+    x.add_argument("--require-master-acceptance", action="store_true", help="require hash-verified human master_acceptance.json")
+    x.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    x.add_argument("--visual-plan", help="optional visual_plan.json contract path")
+    x.add_argument("--trace", action="store_true", help="emit multi-hop provenance sidecars (.ptrace.npz, op_table.json, *_mcdiff.png)")
+    x.add_argument("--aseprite", action="store_true", help="also emit editable native .aseprite file")
+    x.add_argument("--repair-scope", help="verify repair_scope.json against --before snapshot")
+    x.add_argument("--before", help="pre-repair snapshot .npz created by `pixelsmith repair snapshot`")
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify all-frame isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
@@ -803,6 +1517,206 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--json", action="store_true")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_layers_check_manifest)
+
+    s = sub.add_parser("plan", help="nine-domain Visual Contract (visual_plan.json), routing, and master gate")
+    pls = s.add_subparsers(dest="plcmd", required=True)
+    x = pls.add_parser("init", help="generate starter 9-domain visual_plan.json")
+    x.add_argument("-o", "--output", default="visual_plan.json", help="output visual_plan.json path")
+    x.add_argument("--brief", help="brief.json path")
+    x.add_argument("--style", help="style.json (or folder) path")
+    x.add_argument("--anatomy", help="relative anatomy.json reference")
+    x.add_argument("--layers", help="relative layers.json reference")
+    x.add_argument("--profile", choices=list(PROFILES), default="standard")
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(func=cmd_plan_init)
+    x = pls.add_parser("check", help="validate visual_plan.json schema, palette chars, and anatomy parts")
+    x.add_argument("plan")
+    x.add_argument("--palette", help="override palette to cross-check material palette_chars")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_plan_check)
+    x = pls.add_parser("show", help="print compact 9-domain visual_plan.json summary")
+    x.add_argument("plan")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_plan_show)
+    x = pls.add_parser("route", help="determine workflow, execution profile, escalations, and active domains")
+    x.add_argument("--brief", help="brief.json path")
+    x.add_argument("--style", help="style.json path")
+    x.add_argument("--spec", help="animation spec.json path")
+    x.add_argument("--anatomy", help="anatomy.json path")
+    x.add_argument("--layers", help="layers.json path")
+    x.add_argument("--choreography", help="choreography.json path")
+    x.add_argument("--repair-scope", help="repair_scope.json path")
+    x.add_argument("--visual-plan", help="visual_plan.json path")
+    x.add_argument("--size", type=_parse_size, help="canvas WxH")
+    x.add_argument("--has-ref", action="store_true", help="task includes a reference image")
+    x.add_argument("--workflow", choices=list(WORKFLOWS), help="explicit workflow override")
+    x.add_argument("--profile", choices=list(PROFILES), help="explicit profile override")
+    x.add_argument("--prior-qa-failed", action="store_true", help="prior QA run failed -> triggers escalation")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_plan_route)
+    x = pls.add_parser("verify-master-gate", help="verify SHA-256 bound master_acceptance.json gate")
+    x.add_argument("master")
+    x.add_argument("--acceptance", help="path to master_acceptance.json (default: beside master)")
+    x.add_argument("--visual-plan", help="path to visual_plan.json")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true", help="exit 1 on INDETERMINATE as well as FAIL")
+    x.set_defaults(func=cmd_plan_verify_master_gate)
+
+    s = sub.add_parser("trace", help="query multi-hop pixel provenance on a spec frame")
+    s.add_argument("spec")
+    s.add_argument("--frame", required=True, help="frame id (e.g. f3)")
+    s.add_argument("--at", type=_parse_point, help="pixel coordinate X,Y")
+    s.add_argument("--region", type=_parse_region, help="region X,Y,W,H")
+    s.add_argument("--layer", help="inspect a specific M2 layer instead of composite")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_trace)
+
+    s = sub.add_parser("repair", help="two-level repair scope snapshots and invariance checks")
+    rs = s.add_subparsers(dest="rcmd", required=True)
+    x = rs.add_parser("snapshot", help="capture pre-repair (frame, layer) raster snapshot (.npz)")
+    x.add_argument("spec")
+    x.add_argument("-o", "--output", required=True, help="output snapshot .npz path")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_repair_snapshot)
+    x = rs.add_parser("check", help="verify Level-1 layer scope lock and Level-2 FrameSpec.base DAG")
+    x.add_argument("spec")
+    x.add_argument("--scope", required=True, help="repair_scope.json path")
+    x.add_argument("--before", required=True, help="pre-repair snapshot .npz path")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_repair_check)
+
+    s = sub.add_parser("qa", help="four-tier epistemic QA report (Tier 1..4 + INDETERMINATE + audit)")
+    s.add_argument("target", help=".pgrid sprite or animation spec.json")
+    s.add_argument("--visual-plan", help="visual_plan.json contract")
+    s.add_argument("--anatomy", help="anatomy.json (for static .pgrid QA)")
+    s.add_argument("--layers", help="layers.json (for static .pgrid QA)")
+    s.add_argument("--repair-scope", help="repair_scope.json (with --before)")
+    s.add_argument("--before", help="pre-repair snapshot .npz")
+    s.add_argument("--acceptance", help="human acceptance JSON path")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--ignore", action="append", metavar="CODE")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--strict", action="store_true", help="also exit 1 on Tier-3 warnings")
+    s.set_defaults(func=cmd_qa)
+
+    s = sub.add_parser("choreo", help="Choreography V1 plans, motion QA, silhouettes, and HTML Look-Round Review Pack")
+    cs = s.add_subparsers(dest="ccmd", required=True)
+    x = cs.add_parser("init", help="scaffold pixelsmith-choreography/1 plan from spec.json + anatomy.json")
+    x.add_argument("spec")
+    x.add_argument("--action-class", choices=sorted(ACTION_CLASSES), default="slash")
+    x.add_argument("--visual-plan", help="relative visual_plan.json reference")
+    x.add_argument("-o", "--output", help="output choreography.json path")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--force", action="store_true")
+    x.set_defaults(func=cmd_choreo_init)
+    x = cs.add_parser("check", help="validate choreography.json and run action-specific motion QA")
+    x.add_argument("spec")
+    x.add_argument("--choreography", help="path to choreography.json (default: from spec or sibling)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_choreo_check)
+    x = cs.add_parser("silhouettes", help="render 1x + zoomed key-pose silhouette strip PNG")
+    x.add_argument("spec")
+    x.add_argument("-o", "--output", required=True)
+    x.add_argument("--choreography", help="optional choreography.json for beat phase labels")
+    x.add_argument("--scale", type=int, default=4)
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_choreo_silhouettes)
+    x = cs.add_parser("review-pack", help="generate self-contained HTML Look-Round Review Pack")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out", help="output review_pack directory")
+    x.add_argument("--choreography", help="optional choreography.json")
+    x.add_argument("--visual-plan", help="optional visual_plan.json")
+    x.add_argument("--scale", type=int, default=4)
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.set_defaults(func=cmd_choreo_review_pack)
+    x = cs.add_parser("verify-acceptance", help="verify hash-bound pixelsmith-acceptance/1 JSON")
+    x.add_argument("spec")
+    x.add_argument("acceptance")
+    x.add_argument("--choreography", help="optional choreography.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_choreo_verify_acceptance)
+
+    s = sub.add_parser("ref", help="Reference Intelligence decomposition, conversion, and task-scoped reference lookup")
+    rfs = s.add_subparsers(dest="rfcmd", required=True)
+    x = rfs.add_parser("analyze", help="analyze reference PNG -> ref_analysis.json, confidence map & 4-panel preview")
+    x.add_argument("image")
+    x.add_argument("-o", "--out", required=True, help="output analysis directory")
+    x.add_argument("--palette", help="locked palette preset, file, or comma-separated hex")
+    x.add_argument("--colors", type=int, default=16)
+    x.add_argument("--size", type=_parse_size)
+    x.add_argument("--scale", type=int)
+    x.add_argument("--brief", help="brief.json path")
+    x.add_argument("--style", help="style.json path")
+    x.add_argument("--remove-bg", action="store_true")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_ref_analyze)
+    x = rfs.add_parser("convert", help="convert reviewed ref_analysis.json -> master.pgrid, draft visual_plan.json & '?' master.parts")
+    x.add_argument("analysis", help="ref_analysis.json (or analysis directory)")
+    x.add_argument("-o", "--out", required=True, help="output sprite directory")
+    x.add_argument("--subject", help="optional subject name override")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_ref_convert)
+    x = rfs.add_parser("pick", help="pick <=3 task-scoped visual references from visual-index.md")
+    x.add_argument("--task", required=True, help="task description / keywords (e.g. 'sword attack')")
+    x.add_argument("--max", type=int, default=3, help="maximum references to return (1-3)")
+    x.add_argument("--index", help="optional visual-index.md path override")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_ref_pick)
+
+    s = sub.add_parser("import-aseprite", help="import a native .aseprite file into editable .pgrid frames/layers")
+    s.add_argument("file", help="path to .aseprite / .ase file")
+    s.add_argument("-o", "--out", required=True, help="output directory")
+    s.add_argument("--flatten-groups", action="store_true", help="flatten layer groups into z-ordered image layers")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_import_aseprite)
+
+    s = sub.add_parser("tile", help="tileset specialized game-art checks")
+    ts = s.add_subparsers(dest="tcmd", required=True)
+    x = ts.add_parser("check", help="validate tile grid divisibility, seamless edge wrap & repetition risks")
+    x.add_argument("grid", help="tileset .pgrid path")
+    x.add_argument("--tile-size", type=_parse_size, default=(16, 16), help="tile size WxH (default 16x16)")
+    x.add_argument("--no-seamless", action="store_true", help="skip seamless wrap edge continuity check")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_tile_check)
+
+    s = sub.add_parser("ui", help="UI sprite & 9-slice specialized game-art checks")
+    us = s.add_subparsers(dest="ucmd", required=True)
+    x = us.add_parser("check", help="validate 9-slice border stretch invariance, contrast ratio & state alignment")
+    x.add_argument("grid", help="base UI .pgrid path")
+    x.add_argument("--nine-slice", type=_parse_nine_slice, help="9-slice borders L,R,T,B")
+    x.add_argument("--state", dest="states", action="append", metavar="PGRID", help="additional UI state .pgrid (repeatable)")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_ui_check)
+
+    s = sub.add_parser("bg", help="parallax background specialized game-art checks")
+    bgs = s.add_subparsers(dest="bgcmd", required=True)
+    x = bgs.add_parser("check", help="validate FG/MG/BG depth separation and horizontal seamless wrap")
+    x.add_argument("layers", nargs="+", help="background plane .pgrid files ordered far -> near (BG MG FG)")
+    x.add_argument("--no-seamless-x", action="store_true", help="skip horizontal wrap seam check")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_bg_check)
+
+    s = sub.add_parser("vfx", help="VFX specialized game-art checks")
+    vs = s.add_subparsers(dest="vcmd", required=True)
+    x = vs.add_parser("check", help="validate VFX emissive hierarchy, one-shot dissipation & loop flag")
+    x.add_argument("target", help="VFX spec.json or .pgrid")
+    x.add_argument("--looping", action="store_true", help="allow looping ambient VFX instead of requiring one-shot dissipation")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.add_argument("--strict", action="store_true")
+    x.set_defaults(func=cmd_vfx_check)
     return p
 
 

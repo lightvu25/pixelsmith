@@ -67,10 +67,13 @@ Lint proves *consistency and structural invariants*, not artistic quality—alwa
 | Task / trigger | Load reference |
 |---|---|
 | Brief setup (`brief.json`) or ask protocol | `references/brief.md` |
+| Nine-domain `visual_plan.json`, routing, execution profiles, or master gate | `references/visual-planning.md` |
 | Image generation prompts or fixing `clean` issues | `references/reference-prompts.md` |
 | Static sprite / `.patch` commands or coordinate edits | `references/patch-format.md` |
 | Animation motion, timing, or resolving lint codes | `references/animation-principles.md` |
 | Multi-part `anatomy.json` / `layers.json`, locks, manifests, security | `references/anatomy-and-layers.md` |
 | Sprite readability, anatomical separation, pixel clusters, materials, or inspection order | `references/visual-discipline.md` |
+| Material ramps, directional lighting, pillow-shading, or dither policy | `references/palette-and-shading.md` |
+| Failure modes, provenance tracing, bounded repair scopes, or Choreography V1 checks | `references/pixel-art-failure-modes.md` |
 | Complete game-art references & task routing (UI, Background, Tilemap, ColorPalette, Material Rendering, Pixel Clusters Shading, Silhouette, Animation, VFX) | `references/visual-index.md` |
 | Unity import (PPU, pivots, events) or Aseprite handoff | `references/unity-export.md` |

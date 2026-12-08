@@ -1,0 +1,8 @@
+{
+  "id": "B19",
+  "pilot_id": "P09",
+  "split": "dev",
+  "track": "T4_animation",
+  "source_spec": "examples/tree_enemy_remediated/anims/claw_strike_vslice/spec.json",
+  "description": "Gate Q target: remediated tree_enemy claw_strike_vslice (authored in W4)"
+}

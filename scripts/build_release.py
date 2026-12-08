@@ -210,7 +210,11 @@ def build_unity_experimental_zip(repo_root: Path, out_dir: Path, version: str) -
     if not (unity_dir / "package.json").is_file():
         raise FileNotFoundError(f"missing unity package.json: {unity_dir / 'package.json'}")
 
-    entries = _collect_tree_entries(unity_dir, "pixelsmith-unity")
+    entries = [
+        (arcname, data)
+        for arcname, data in _collect_tree_entries(unity_dir, "pixelsmith-unity")
+        if "tests" not in [seg.lower() for seg in Path(arcname).parts[1:-1]]
+    ]
     install_txt = (
         f"Pixelsmith Unity Importer — Optional & Experimental (v{version})\n"
         "===============================================================\n\n"
@@ -495,7 +499,10 @@ def verify_unity_zip(zip_path: Path, repo_root: Path) -> dict:
     expected_rel = sorted(
         p.relative_to(unity_src).as_posix()
         for p in unity_src.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.name not in SKIP_BASENAMES
+        if p.is_file()
+        and "__pycache__" not in p.parts
+        and "tests" not in [seg.lower() for seg in p.relative_to(unity_src).parts[:-1]]
+        and p.name not in SKIP_BASENAMES
     )
 
     with zipfile.ZipFile(zip_path, "r") as zf:

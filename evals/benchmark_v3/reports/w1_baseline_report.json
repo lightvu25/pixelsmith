@@ -1,0 +1,287 @@
+{
+  "schema": "pixelsmith-benchmark-report/1",
+  "wave": "W1_BASELINE",
+  "registry": {
+    "ok": true,
+    "master_count": 30,
+    "pilot_count": 12,
+    "splits": {
+      "dev": 10,
+      "val": 10,
+      "held_out": 10
+    },
+    "pilot_splits": {
+      "dev": 5,
+      "val": 4,
+      "held_out": 3
+    }
+  },
+  "freeze": {
+    "ok": true,
+    "frozen_files": 19,
+    "held_out_pilot_tasks": 3
+  },
+  "pilot_results": [
+    {
+      "id": "B01",
+      "pilot_id": "P01",
+      "track": "T1_static_creation",
+      "split": "dev",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "WARNING",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [
+        "orphan-pixels"
+      ],
+      "opaque_pixels": 112,
+      "orphans": 2
+    },
+    {
+      "id": "B03",
+      "pilot_id": "P02",
+      "track": "T1_static_creation",
+      "split": "val",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "opaque_pixels": 350,
+      "orphans": 0
+    },
+    {
+      "id": "B05",
+      "pilot_id": "P03",
+      "track": "T1_static_creation",
+      "split": "held_out",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "opaque_pixels": 222,
+      "orphans": 0
+    },
+    {
+      "id": "B08",
+      "pilot_id": "P04",
+      "track": "T2_reference_clean",
+      "split": "dev",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "WARNING",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [
+        "orphan-pixels"
+      ],
+      "opaque_pixels": 6655,
+      "orphans": 10
+    },
+    {
+      "id": "B13",
+      "pilot_id": "P05",
+      "track": "T3_edit_repair",
+      "split": "dev",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "frame_count": 6
+    },
+    {
+      "id": "B14",
+      "pilot_id": "P06",
+      "track": "T3_edit_repair",
+      "split": "val",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "frame_count": 8
+    },
+    {
+      "id": "B16",
+      "pilot_id": "P07",
+      "track": "T3_edit_repair",
+      "split": "val",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "PASS",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "opaque_pixels": 248,
+      "orphans": 0
+    },
+    {
+      "id": "B17",
+      "pilot_id": "P08",
+      "track": "T3_edit_repair",
+      "split": "held_out",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "INDETERMINATE",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "frame_count": 2
+    },
+    {
+      "id": "B19",
+      "pilot_id": "P09",
+      "track": "T4_animation",
+      "split": "dev",
+      "status": "ARTIFACT_UNAVAILABLE_PENDING_W4",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "INDETERMINATE"
+      },
+      "notes": [
+        "source_spec not yet authored: examples/tree_enemy_remediated/anims/claw_strike_vslice/spec.json"
+      ]
+    },
+    {
+      "id": "B20",
+      "pilot_id": "P10",
+      "track": "T4_animation",
+      "split": "dev",
+      "status": "ARTIFACT_UNAVAILABLE_PENDING_W4",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "INDETERMINATE"
+      },
+      "notes": [
+        "source_spec not yet authored: examples/player_rigged/anims/sword_slash/spec.json"
+      ]
+    },
+    {
+      "id": "B21",
+      "pilot_id": "P11",
+      "track": "T4_animation",
+      "split": "val",
+      "status": "ARTIFACT_UNAVAILABLE_PENDING_W4",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "INDETERMINATE",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "INDETERMINATE"
+      },
+      "notes": [
+        "source_spec not yet authored: examples/player_rigged/anims/idle_breathe/spec.json"
+      ]
+    },
+    {
+      "id": "B23",
+      "pilot_id": "P12",
+      "track": "T4_animation",
+      "split": "held_out",
+      "status": "READY",
+      "axes": {
+        "visual_quality": "PENDING_HUMAN_REVIEW",
+        "silhouette_recognizability": "INDETERMINATE",
+        "anatomy_attachment": "PASS",
+        "pixel_cleanliness": "INDETERMINATE",
+        "editability_provenance": "INDETERMINATE",
+        "repair_safety": "INDETERMINATE",
+        "animation_readability": "PENDING_HUMAN_REVIEW",
+        "regression_fault_rates": "INDETERMINATE",
+        "reproducibility": "PASS"
+      },
+      "notes": [],
+      "baseline_lint_warnings": [],
+      "frame_count": 3
+    }
+  ]
+}

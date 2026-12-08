@@ -1,0 +1,2 @@
+move_part front_arm by 0,-1 --with-children
+move_part scarf by 0,-1 --self-only --under

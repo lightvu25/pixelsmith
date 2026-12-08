@@ -22,5 +22,11 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: pip install -e ".[dev]"
       - run: pytest -q
+      - name: Verify POSIX kernel dir_fd test runs (not skipped) on Linux/macOS
+        if: runner.os != 'Windows'
+        run: |
+          out=$(pytest -rA tests/test_export_m3.py -k test_m3_real_posix_kernel_dir_fd_and_symlink_blocking)
+          echo "$out"
+          echo "$out" | grep -q "1 passed"
       - name: Example animation must lint clean in strict mode
         run: pixelsmith anim build examples/slime/anims/idle/spec.json -o build-out --strict

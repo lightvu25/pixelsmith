@@ -1,0 +1,29 @@
+{
+  "name": "b23_quadruped_trot",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "loop": true,
+  "style": "limited",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 120,
+      "kind": "key"
+    }
+  ]
+}

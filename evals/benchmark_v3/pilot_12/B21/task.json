@@ -1,0 +1,8 @@
+{
+  "id": "B21",
+  "pilot_id": "P11",
+  "split": "val",
+  "track": "T4_animation",
+  "source_spec": "examples/player_rigged/anims/idle_breathe/spec.json",
+  "description": "Gate Q target: player_rigged idle_breathe (authored in W4)"
+}

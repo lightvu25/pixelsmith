@@ -1,0 +1,66 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "tree enemy claw_reach_layered underpaint seam repair",
+    "role": "enemy_boss_animation_repair",
+    "viewing_scale": "1x",
+    "canvas": [128, 128],
+    "hard_constraints": [
+      "repair-bounded-to-shoulder-underpaint-seam",
+      "zero-unrelated-pixel-mutation",
+      "zero-new-underpaint-boundary-orphans"
+    ],
+    "acceptance_criteria": [
+      "trunk pixel (45,71) no longer isolated as 1px orphan on f1-f5",
+      "fg_limbs layer remains byte-identical across all frames"
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "layers_ref": "../../../../examples/tree_enemy/layers.json",
+    "depth_order": ["bg_limbs", "body", "fg_limbs", "canopy"]
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "anatomy_ref": "../../../../examples/tree_enemy/anatomy.json",
+    "parts_summary": ["trunk", "right_forearm", "right_hand"],
+    "attachment_notes": "moving right_forearm left exposes body underpainting at x=44..45, y=70..71"
+  },
+  "shape": {
+    "silhouette_goal": "continuous trunk edge behind swinging right shoulder",
+    "key_readability_features": ["unbroken bark edge along right shoulder reveal"]
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": ["trunk shoulder socket", "right forearm"]
+  },
+  "materials": {
+    "bark": {
+      "palette_chars": ["0", "1", "2", "3", "4"],
+      "surface_class": "bark",
+      "assigned_parts": ["trunk", "right_forearm", "right_hand"]
+    }
+  },
+  "palette_light": {
+    "palette_source": "sweetie16",
+    "light_dir": "top-left",
+    "outline_mode": "selective"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "contiguous bark shadow cluster across revealed shoulder underpaint; 0 new 1px seam orphans",
+    "dither_policy": "none",
+    "intentional_1px": [
+      {
+        "label": "face_eye_glints",
+        "part": "head_face",
+        "coords": [[70, 61], [80, 61], [81, 61], [80, 62]],
+        "reason": "intentional glowing eye specular highlights inside head_face"
+      }
+    ]
+  },
+  "motion": {
+    "mode": "animated",
+    "action_intent": "bounded repair of underpaint reveal during right-arm claw reach",
+    "anticipated_clearance_parts": ["right_forearm", "trunk"]
+  }
+}

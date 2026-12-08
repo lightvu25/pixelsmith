@@ -1,0 +1,16 @@
+{
+  "schema": "pixelsmith-scorecard-schema/1",
+  "non_collapsing_policy": "Results MUST report all 9 axes independently. Never average or collapse into a single scalar score.",
+  "allowed_states": ["PASS", "FAIL", "WARNING", "INDETERMINATE", "PENDING_HUMAN_REVIEW"],
+  "axes": {
+    "visual_quality": {"tier": 4, "unit": "human_rating_1_to_5", "gate_q_min": 4.0},
+    "silhouette_recognizability": {"tier": "3+4", "unit": "1x_recognition_and_key_iou"},
+    "anatomy_attachment": {"tier": "2+4", "unit": "tier2_pass_rate_and_grip_contact"},
+    "pixel_cleanliness": {"tier": "2+3+4", "unit": "stray_and_material_defect_count"},
+    "editability_provenance": {"tier": 1, "unit": "non_unknown_pixel_pct"},
+    "repair_safety": {"tier": 2, "unit": "out_of_scope_leaked_px"},
+    "animation_readability": {"tier": "3+4", "unit": "motion_rating_1_to_5_and_phase_clarity"},
+    "regression_fault_rates": {"tier": "1-3", "unit": "mutant_recall_and_clean_fp_rate"},
+    "reproducibility": {"tier": 1, "unit": "deterministic_rebuild_match_pct"}
+  }
+}

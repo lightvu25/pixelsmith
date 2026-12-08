@@ -1,0 +1,23 @@
+{
+  "name": "b17_arm_slide",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "loop": false,
+  "style": "sketch",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 120,
+      "kind": "key"
+    }
+  ]
+}

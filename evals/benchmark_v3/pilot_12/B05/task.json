@@ -1,0 +1,8 @@
+{
+  "id": "B05",
+  "pilot_id": "P03",
+  "split": "held_out",
+  "track": "T1_static_creation",
+  "source_grid": "master.pgrid",
+  "description": "Held-out 32x32 retro sci-fi drone static sprite"
+}
