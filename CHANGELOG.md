@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
+
+- **Motion Operator System (`motion_plan.py`, `motion_ops.py`)**: Added opt-in hybrid `pixelsmith-motion-plan/1` procedural motion pipeline inside `anim.py::resolve_frames()`, displacement-space RK4 spring solver with fixed-lattice hysteresis, `anchored_shear`/`squash_stretch`/`wave_ripple`/`micro_motion`/`motion_field` operators, `LINEAGE_LOCAL_DEFORM = 10` provenance tracking, preset motion layer profiles, and `pixelsmith motion init|check|bake`.
 
 Semantic anatomy, render layers with underpainting, layered PNG export (`M3-A`), and motion analysis (verified on Windows + Python 3.14; live `.aseprite` export remains deferred; visual motion quality remains pending human review where noted).
 

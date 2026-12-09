@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pixelsmith"
-version = "0.2.0"
+version = "1.1.0"
 description = "Deterministic tools and an agent skill that let AI agents draw clean, consistent, animated pixel art for Aseprite and Unity."
 readme = "README.md"
 license = { text = "MIT" }
