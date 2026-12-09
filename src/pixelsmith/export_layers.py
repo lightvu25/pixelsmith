@@ -31,6 +31,7 @@ from .anatomy import (
     verify_entry_contained,
 )
 from .grid import Grid
+from .safety import StagedPackagePublisher
 from .palette import to_hex
 
 MANIFEST_SCHEMA = "pixelsmith-layer-manifest/1"
@@ -813,7 +814,12 @@ def _windows_ancestor_chain(path_abs: Path) -> List[Path]:
 
 
 class _WindowsValidatedExportSession:
-    """Isolated export-root writer/verifier for Windows (explicitly non-race-free vs concurrent attackers)."""
+    """Isolated export-root writer/verifier for Windows backed by same-volume whole-package staging (ED-02).
+
+    All package payloads are written and verified inside `<out_dir.parent>/.ps_stage_*` before
+    publication. First-time publication uses `SINGLE_RENAME_FIRST_PUBLISH`; replacing an existing
+    non-empty directory uses `BEST_EFFORT_ROLLBACK_SWAP` with `.ps_backup_*` recovery.
+    """
 
     def __init__(self, out_dir: Path | str) -> None:
         raw_str = os.fspath(out_dir)
@@ -825,48 +831,35 @@ class _WindowsValidatedExportSession:
                 f"untrusted-workspace-root: filesystem root {out_abs} is forbidden",
                 code="untrusted-workspace-root",
             )
-        chain = _windows_ancestor_chain(out_abs)
-        for prefix in chain:
-            if prefix.exists():
-                if is_symlink_or_junction(prefix):
-                    raise SpecError(
-                        f"path-escapes-trusted-root: symlink/junction ancestor or root {prefix}",
-                        code="path-escapes-trusted-root",
-                    )
-                if not prefix.is_dir():
-                    raise SpecError(
-                        f"path-escapes-trusted-root: {prefix} is not a directory",
-                        code="path-escapes-trusted-root",
-                    )
-            else:
-                try:
-                    os.mkdir(prefix)
-                except FileExistsError:
-                    pass
-                if is_symlink_or_junction(prefix) or not prefix.is_dir():
-                    raise SpecError(
-                        f"path-escapes-trusted-root: created directory {prefix} failed validation",
-                        code="path-escapes-trusted-root",
-                    )
-
-        isolated_root = out_abs.resolve(strict=True)
-        if isolated_root == isolated_root.parent:
-            raise SpecError(
-                "untrusted-workspace-root: resolved export root equals drive root",
-                code="untrusted-workspace-root",
-            )
-        self._out_abs = out_abs
-        self._root = isolated_root
+        self._publisher = StagedPackagePublisher(out_abs)
+        self._target_abs = self._publisher.target_dir
+        self._out_abs = self._publisher.stage_dir
+        self._root = self._out_abs.resolve(strict=True)
+        self.publication_mode: Optional[str] = None
 
     @property
     def root_path(self) -> Path:
+        return self._target_abs
+
+    @property
+    def stage_path(self) -> Path:
         return self._out_abs
 
     def __enter__(self) -> "_WindowsValidatedExportSession":
         return self
 
+    def commit(self) -> str:
+        self.publication_mode = self._publisher.commit()
+        return self.publication_mode
+
+    def abort(self) -> None:
+        self._publisher.abort()
+
     def __exit__(self, exc_type, exc, tb) -> None:
-        pass
+        if exc_type is not None:
+            self.abort()
+        else:
+            self.commit()
 
     def _ensure_dir(self, rel_dir_parts: Sequence[str]) -> Path:
         cur = self._out_abs
@@ -1024,7 +1017,7 @@ class _WindowsValidatedExportSession:
 
 @contextmanager
 def open_isolated_export_session(out_dir: Path | str) -> Iterator[Any]:
-    """Open platform-appropriate isolated export-root session, always closing descriptors."""
+    """Open platform-appropriate isolated export-root session, committing on clean exit or aborting on error."""
     if _use_posix_dir_fd():
         sess = _PosixPinnedExportSession(out_dir)
     elif os.name == "nt":
@@ -1034,9 +1027,17 @@ def open_isolated_export_session(out_dir: Path | str) -> Iterator[Any]:
             "untrusted-workspace-root: unsupported platform without POSIX dir_fd support",
             code="untrusted-workspace-root",
         )
+    failed = False
     try:
         yield sess
+    except BaseException:
+        failed = True
+        if hasattr(sess, "abort"):
+            sess.abort()
+        raise
     finally:
+        if not failed and hasattr(sess, "commit"):
+            sess.commit()
         if hasattr(sess, "close"):
             sess.close()
 
@@ -1074,13 +1075,14 @@ def write_layered_bundle_in_session(
             layer_grid = Grid(fr.m2_state.layer_colors[ldef.id], fr.grid.palette)
             session.write_atomic_bytes(("layers", ldef.id), f"frame_{idx:03d}.png", png_bytes(layer_grid.to_image(1)))
 
-    session.write_atomic_bytes((), "manifest.json", manifest_bytes)
     session.write_atomic_bytes((), f"{spec.name}.png", sheet_png_bytes)
     session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
     session.write_atomic_bytes((), f"{spec.name}.gif", gif_bytes)
     session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_bytes)
     if diff_bytes is not None:
         session.write_atomic_bytes((), f"{spec.name}_diff.png", diff_bytes)
+    # Write manifest.json LAST inside staging once all payloads are flushed
+    session.write_atomic_bytes((), "manifest.json", manifest_bytes)
 
 
 def write_failure_crops_in_session(

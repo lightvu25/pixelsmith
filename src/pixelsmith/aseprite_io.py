@@ -24,6 +24,14 @@ import numpy as np
 from .anatomy import SpecError
 from .grid import TRANSPARENT, Grid
 from .palette import MAX_COLORS, RGB, to_hex
+from .safety import (
+    MAX_ASEPRITE_BYTES,
+    MAX_ZLIB_OUTPUT_BYTES,
+    decompress_zlib_bounded,
+    sanitize_layer_filename,
+    validate_canvas_bounds,
+    validate_file_size,
+)
 
 ASE_HEADER_MAGIC = 0xA5E0
 ASE_FRAME_MAGIC = 0xF1FA
@@ -363,6 +371,13 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
     p = Path(path)
     if not p.is_file():
         raise AsepriteFormatError(f"missing-referenced-file: {p}", code="missing-referenced-file")
+    validate_file_size(
+        p.stat().st_size,
+        max_bytes=MAX_ASEPRITE_BYTES,
+        label=str(p.name),
+        err_cls=AsepriteFormatError,
+        code="corrupt-aseprite-chunk",
+    )
     buf = p.read_bytes()
     n_bytes = len(buf)
     if n_bytes < 128:
@@ -414,6 +429,14 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
             f"corrupt-aseprite-chunk: invalid dimensions {width}x{height} or frames={n_frames} at offset 6",
             code="corrupt-aseprite-chunk",
         )
+    validate_canvas_bounds(
+        int(width),
+        int(height),
+        frames=int(n_frames),
+        label=str(p.name),
+        err_cls=AsepriteFormatError,
+        code="corrupt-aseprite-chunk",
+    )
 
     layer_opacity_valid = bool(flags & 1)
     raw_layers: List[AsepriteLayerInfo] = []
@@ -575,17 +598,22 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                             code="corrupt-aseprite-chunk",
                         )
                     cw, ch = struct.unpack_from("<HH", buf, cp)
+                    bpp = 1 if color_depth == 8 else 4
+                    expected_len = int(cw) * int(ch) * bpp
+                    if expected_len > MAX_ZLIB_OUTPUT_BYTES:
+                        raise AsepriteFormatError(
+                            f"corrupt-aseprite-chunk: cel size {cw}x{ch} ({expected_len} bytes) exceeds safety bound in frame {fi} layer {l_idx} at offset {c_off}",
+                            code="corrupt-aseprite-chunk",
+                        )
                     raw_pix = buf[cp + 4 : p_end]
                     if cel_type == CEL_TYPE_COMPRESSED:
-                        try:
-                            raw_pix = zlib.decompress(raw_pix)
-                        except zlib.error as exc:
-                            raise AsepriteFormatError(
-                                f"corrupt-aseprite-chunk: zlib decompression failed in frame {fi} layer {l_idx} at offset {c_off}: {exc}",
-                                code="corrupt-aseprite-chunk",
-                            ) from exc
-                    bpp = 1 if color_depth == 8 else 4
-                    expected_len = cw * ch * bpp
+                        raw_pix = decompress_zlib_bounded(
+                            raw_pix,
+                            max_output_bytes=max(1, expected_len),
+                            err_cls=AsepriteFormatError,
+                            code="corrupt-aseprite-chunk",
+                            context=f"frame {fi} layer {l_idx} at offset {c_off}",
+                        )
                     if len(raw_pix) != expected_len:
                         raise AsepriteFormatError(
                             f"corrupt-aseprite-chunk: cel pixel byte count {len(raw_pix)} != {expected_len} in frame {fi} layer {l_idx} at offset {c_off}",
@@ -682,21 +710,8 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
     rgb_map_32bit: Dict[RGB, int] = {}
 
     if color_depth == 8:
-        # Build canonical palette from palette entries (excluding transparent_index)
-        max_pal_idx = max(raw_palette.keys()) if raw_palette else (num_colors - 1)
-        for pi in range(max_pal_idx + 1):
-            if pi == transparent_index:
-                continue
-            rgba = raw_palette.get(pi)
-            if rgba is None:
-                continue
-            if len(palette) >= MAX_COLORS:
-                # Only fail if this extra color is actually used in pixel data
-                continue
-            idx_map_8bit[pi] = len(palette)
-            palette.append((rgba[0], rgba[1], rgba[2]))
-        # Check if any pixel references an index beyond the 62-color limit
-        used_extra = set()
+        # Scan actually used non-transparent pixel indices first (handles sparse palettes & 256-slot palettes cleanly)
+        used_raw_indices: set[int] = set()
         for fi in range(n_frames):
             for linfo in image_layers:
                 rc = _resolve_cel(fi, linfo.index)
@@ -705,13 +720,32 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                 _x, _y, _cw, _ch, raw_pix = rc
                 arr = np.frombuffer(raw_pix, dtype=np.uint8)
                 for u in np.unique(arr).tolist():
-                    if u != transparent_index and u not in idx_map_8bit:
-                        used_extra.add(int(u))
-        if used_extra:
+                    if int(u) != transparent_index:
+                        used_raw_indices.add(int(u))
+
+        if len(used_raw_indices) > MAX_COLORS:
             raise AsepriteFormatError(
-                f"palette-exceeds-62: sprite uses >{MAX_COLORS} distinct opaque indexed colors; run `pixelsmith clean --colors 16`",
+                f"palette-exceeds-62: sprite uses {len(used_raw_indices)} > {MAX_COLORS} distinct opaque indexed colors; run `pixelsmith clean --colors 16`",
                 code="palette-exceeds-62",
             )
+
+        # Iterate sorted existing palette keys (never range(max_key + 1) which can hang on sparse keys)
+        declared_non_trans = [pi for pi in sorted(raw_palette.keys()) if pi != transparent_index]
+        if len(declared_non_trans) <= MAX_COLORS and used_raw_indices.issubset(set(declared_non_trans)):
+            chosen_indices = declared_non_trans
+        else:
+            chosen_indices = sorted(used_raw_indices)
+
+        for pi in chosen_indices:
+            rgba = raw_palette.get(pi)
+            if rgba is None:
+                # Pixel references an index missing from palette chunk; fail closed
+                raise AsepriteFormatError(
+                    f"corrupt-aseprite-chunk: pixel references undefined palette index {pi}",
+                    code="corrupt-aseprite-chunk",
+                )
+            idx_map_8bit[pi] = len(palette)
+            palette.append((rgba[0], rgba[1], rgba[2]))
     else:
         # 32-bit RGBA: collect unique opaque colors (alpha >= 128)
         for fi in range(n_frames):
@@ -829,9 +863,10 @@ def import_aseprite_to_dir(
             frame_paths.append(str(fp))
 
     layer_dirs: Dict[str, List[str]] = {}
+    used_layer_dir_names: set[str] = set()
     if len(doc.layers) > 1:
         for lname, lgrids in doc.layer_grids.items():
-            safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in lname)
+            safe = sanitize_layer_filename(lname, used=used_layer_dir_names, fallback="layer")
             ldir = out / "layers" / safe
             ldir.mkdir(parents=True, exist_ok=True)
             lpaths: List[str] = []

@@ -623,17 +623,28 @@ def save_trace_bundle(
     op_table: BuildOpTable,
     *,
     motion_ctx: Optional[Any] = None,
+    session: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Write `trace/op_table.json` and compact delta-encoded `trace/<name>_kk.ptrace.npz` per frame."""
+    import io
+
     tdir = Path(out_dir) / "trace"
-    tdir.mkdir(parents=True, exist_ok=True)
     ops_path = tdir / "op_table.json"
-    ops_path.write_text(json.dumps(op_table.to_dict(), indent=2) + "\n", encoding="utf-8")
+    ops_bytes = (json.dumps(op_table.to_dict(), indent=2) + "\n").encode("utf-8")
+    if session is not None:
+        session.write_atomic_bytes(("trace",), "op_table.json", ops_bytes)
+    else:
+        tdir.mkdir(parents=True, exist_ok=True)
+        ops_path.write_bytes(ops_bytes)
 
     motion_state_path: Optional[str] = None
     if motion_ctx is not None:
         mp = tdir / "motion_state.json"
-        mp.write_text(json.dumps(motion_ctx.to_dict(), indent=2) + "\n", encoding="utf-8")
+        mp_bytes = (json.dumps(motion_ctx.to_dict(), indent=2) + "\n").encode("utf-8")
+        if session is not None:
+            session.write_atomic_bytes(("trace",), "motion_state.json", mp_bytes)
+        else:
+            mp.write_bytes(mp_bytes)
         motion_state_path = str(mp)
 
     npz_paths: List[str] = []
@@ -657,8 +668,14 @@ def save_trace_bundle(
                     payload[f"l{l_idx}_op_id"] = ll.op_id_grid
                     payload[f"l{l_idx}_class"] = ll.lineage_class
                     payload[f"l{l_idx}_origin_delta"] = _encode_origin_delta(ll.root_origin_xy)
-        fp = tdir / f"{spec.name}_{idx:02d}.ptrace.npz"
-        np.savez_compressed(str(fp), **payload)
+        fname = f"{spec.name}_{idx:02d}.ptrace.npz"
+        fp = tdir / fname
+        if session is not None:
+            buf = io.BytesIO()
+            np.savez_compressed(buf, **payload)
+            session.write_atomic_bytes(("trace",), fname, buf.getvalue())
+        else:
+            np.savez_compressed(str(fp), **payload)
         npz_paths.append(str(fp))
 
     return {"op_table": str(ops_path), "frames": npz_paths, "motion_state": motion_state_path}

@@ -93,9 +93,10 @@ def validate_repair_scope(raw: Any, *, scope_dir: Optional[Path] = None) -> Dict
             _validate_rects(pcm, "permitted_coupled_mask")
         elif isinstance(pcm, str):
             if scope_dir is not None:
-                mp = (scope_dir / pcm).resolve()
-                if not mp.is_file():
-                    raise RepairScopeError(f"missing-referenced-file: permitted_coupled_mask {pcm!r}", code="missing-referenced-file")
+                from .anatomy import resolve_contained_file
+
+                sroot = Path(scope_dir).resolve(strict=True)
+                resolve_contained_file(sroot, pcm, sroot, sroot, max_leading_up=0, err_cls=RepairScopeError)
         else:
             raise RepairScopeError(
                 "invalid-field-type: permitted_coupled_mask must be a list of [x,y,w,h] rects or .mask path",

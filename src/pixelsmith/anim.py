@@ -341,10 +341,17 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
     elif spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
         from .motion_plan import load_motion_plan
 
+        w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        _res_sp, res_dir_flat = verify_entry_contained(p, w_root, err_cls=SpecError)
+        master_p_flat = resolve_contained_file(res_dir_flat, spec.master, w_root, w_root, max_leading_up=2, err_cls=SpecError)
+        flat_root = master_p_flat.parent.resolve(strict=True)
+        for fs in frames:
+            if fs.override_patch is not None:
+                resolve_contained_file(res_dir_flat, fs.override_patch, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
         if spec.motion_plan is not None:
-            mp_p = (p.parent / spec.motion_plan).resolve()
+            mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
             vp_obj = None
-            vp_cand = (p.parent / spec.master).resolve().parent / "visual_plan.json"
+            vp_cand = flat_root / "visual_plan.json"
             if vp_cand.is_file():
                 try:
                     vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
@@ -912,15 +919,17 @@ def build_with_resolved(
                     session, frames, list(cached_lint_report["findings"]) + replay_findings, out
                 )
 
-            session.verify_isolated_export()
+            trace_info = None
+            mc_diff_path: Optional[Path] = None
+            if trace_enabled and op_table is not None:
+                trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx, session=session)
+                if len(frames) >= 2:
+                    mc_diff_path = out / f"{spec.name}_mcdiff.png"
+                    mc_buf = io.BytesIO()
+                    write_mc_diff_sheet(frames, mc_buf, sc)
+                    session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
 
-        trace_info = None
-        mc_diff_path: Optional[Path] = None
-        if trace_enabled and op_table is not None:
-            trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx)
-            if len(frames) >= 2:
-                mc_diff_path = out / f"{spec.name}_mcdiff.png"
-                write_mc_diff_sheet(frames, mc_diff_path, sc)
+            session.verify_isolated_export()
 
         summary = {
             "name": spec.name,
@@ -951,40 +960,57 @@ def build_with_resolved(
     if hide_layers:
         raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
 
-    (out / "frames").mkdir(parents=True, exist_ok=True)
-    for i, f in enumerate(frames):
-        f.grid.to_image(1).save(out / "frames" / f"{spec.name}_{i:02d}.png")
-        pgrid_txt = f.grid.to_text()
-        if trace_enabled:
-            # Comment-safe header reference ignored by Grid.from_text
-            pgrid_txt = pgrid_txt.replace("---\n", f"# trace-ref: trace/{spec.name}_{i:02d}.ptrace.npz\n---\n", 1)
-        (out / "frames" / f"{spec.name}_{i:02d}.pgrid").write_text(pgrid_txt, encoding="utf-8")
-    size = write_sheet(frames, sheet_png, columns)
-    (out / f"{spec.name}.json").write_text(
-        json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2), encoding="utf-8"
-    )
-    gif_frames = write_gif(frames, out / f"{spec.name}.gif", sc, spec.loop, direction=spec.direction)
-    write_contact_sheet(frames, out / f"{spec.name}_contact.png", sc)
-    write_diff_sheet(frames, diff_path, sc)
-    ase_flat_path: Optional[Path] = None
+    sheet_buf = io.BytesIO()
+    size = write_sheet(frames, sheet_buf, columns)
+    sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+    gif_buf = io.BytesIO()
+    gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
+    contact_buf = io.BytesIO()
+    write_contact_sheet(frames, contact_buf, sc)
+    diff_bytes: Optional[bytes] = None
+    if len(frames) >= 2:
+        diff_buf = io.BytesIO()
+        write_diff_sheet(frames, diff_buf, sc)
+        diff_bytes = diff_buf.getvalue()
+    ase_flat_path: Optional[Path] = (out / f"{spec.name}.aseprite") if aseprite else None
+    ase_flat_bytes: Optional[bytes] = None
     if aseprite:
-        from .aseprite_io import write_aseprite
-        ase_flat_path = write_aseprite(spec, frames, out / f"{spec.name}.aseprite")
+        from .aseprite_io import encode_aseprite_bytes
+        ase_flat_bytes = encode_aseprite_bytes(spec, frames)
 
     trace_info = None
     mc_diff_path = None
-    if trace_enabled and op_table is not None:
-        trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx)
-        if len(frames) >= 2:
-            mc_diff_path = out / f"{spec.name}_mcdiff.png"
-            write_mc_diff_sheet(frames, mc_diff_path, sc)
-
     crops = []
-    if spec.anatomy_spec is not None and not only_keys:
-        from .animlint import lint_animation
+    with open_isolated_export_session(out) as session:
+        for i, f in enumerate(frames):
+            f_buf = io.BytesIO()
+            f.grid.to_image(1).save(f_buf, format="PNG")
+            session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.png", f_buf.getvalue())
+            pgrid_txt = f.grid.to_text()
+            if trace_enabled:
+                # Comment-safe header reference ignored by Grid.from_text
+                pgrid_txt = pgrid_txt.replace("---\n", f"# trace-ref: trace/{spec.name}_{i:02d}.ptrace.npz\n---\n", 1)
+            session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.pgrid", pgrid_txt.encode("utf-8"))
+        session.write_atomic_bytes((), f"{spec.name}.png", sheet_buf.getvalue())
+        session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
+        session.write_atomic_bytes((), f"{spec.name}.gif", gif_buf.getvalue())
+        session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_buf.getvalue())
+        if diff_bytes is not None:
+            session.write_atomic_bytes((), f"{spec.name}_diff.png", diff_bytes)
+        if ase_flat_bytes is not None:
+            session.write_atomic_bytes((), f"{spec.name}.aseprite", ase_flat_bytes)
+        if trace_enabled and op_table is not None:
+            trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx, session=session)
+            if len(frames) >= 2:
+                mc_diff_path = out / f"{spec.name}_mcdiff.png"
+                mc_buf = io.BytesIO()
+                write_mc_diff_sheet(frames, mc_buf, sc)
+                session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
+        if spec.anatomy_spec is not None and not only_keys:
+            from .animlint import lint_animation
 
-        cached_lint_report = lint_animation(spec, frames)
-        crops = render_failure_crops(frames, list(cached_lint_report["findings"]), out)
+            cached_lint_report = lint_animation(spec, frames)
+            crops = write_failure_crops_in_session(session, frames, list(cached_lint_report["findings"]), out)
     summary = {
         "name": spec.name,
         "frames": len(frames),

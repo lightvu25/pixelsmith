@@ -540,17 +540,24 @@ def convert_ref_analysis(
     if data.get("schema") != REF_ANALYSIS_SCHEMA:
         raise RefIntelError(f"invalid ref_analysis schema {data.get('schema')!r}", code="invalid-spec-field")
 
-    src_dir = ap.parent
+    from .anatomy import resolve_contained_file
+
+    src_dir = ap.parent.resolve(strict=True)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    # 1. Copy locked-palette master.pgrid
-    grid = load_grid(str(src_dir / data["artifacts"]["snapped_pgrid"]))
+    # 1. Copy locked-palette master.pgrid (contained strictly inside src_dir)
+    snapped_p = resolve_contained_file(
+        src_dir, data["artifacts"]["snapped_pgrid"], src_dir, src_dir, max_leading_up=0, err_cls=RefIntelError
+    )
+    grid = load_grid(str(snapped_p))
     master_p = out / "master.pgrid"
     grid.save(str(master_p))
 
     # 2. Copy draft master.parts preserving explicit `?` (PART_UNKNOWN) on low-confidence (<0.70) pixels!
-    draft_parts_src = src_dir / data["artifacts"]["draft_parts"]
+    draft_parts_src = resolve_contained_file(
+        src_dir, data["artifacts"]["draft_parts"], src_dir, src_dir, max_leading_up=0, err_cls=RefIntelError
+    )
     parts_p = out / "master.parts"
     parts_p.write_text(draft_parts_src.read_text(encoding="utf-8"), encoding="utf-8")
 
