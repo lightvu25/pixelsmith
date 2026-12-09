@@ -10,10 +10,11 @@ from PIL import Image
 
 RGB = Tuple[int, int, int]
 
-# Characters used to address palette entries inside text grids. '.' is
-# always transparent, '~' is reserved for "keep" inside patches.
+# Characters used to address palette entries inside legacy text grids (`.pgrid`).
+# '.' is always transparent, '~' is reserved for "keep" inside patches.
 CHARSET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-MAX_COLORS = len(CHARSET)
+MAX_COLORS = len(CHARSET)  # Legacy .pgrid limit (62)
+MAX_INDEXED_COLORS = 255   # 8-bit indexed limit with index 0 reserved for transparency (256 total slots)
 
 PRESETS = {
     "pico8": [
@@ -64,8 +65,12 @@ def _read_palette_file(path: Path) -> List[RGB]:
     return colors
 
 
-def load_palette(spec: str) -> List[RGB]:
-    """Load a palette from a preset name, a file (.hex/.txt/.gpl) or 'a,b,c' hex list."""
+def load_palette(spec: str, *, max_colors: int | None = MAX_COLORS) -> List[RGB]:
+    """Load a palette from a preset name, a file (.hex/.txt/.gpl) or 'a,b,c' hex list.
+
+    `max_colors` defaults to `MAX_COLORS` (62) for legacy `.pgrid` compatibility; pass
+    `max_colors=MAX_INDEXED_COLORS` (255) for indexed PNG/Aseprite or `None` for uncapped lists.
+    """
     if spec.lower() in PRESETS:
         colors = [parse_hex(h) for h in PRESETS[spec.lower()]]
     elif Path(spec).exists():
@@ -85,9 +90,66 @@ def load_palette(spec: str) -> List[RGB]:
             unique.append(c)
     if not unique:
         raise ValueError(f"palette {spec!r} contains no colors")
-    if len(unique) > MAX_COLORS:
-        raise ValueError(f"palette has {len(unique)} colors; the maximum is {MAX_COLORS}")
+    if max_colors is not None and len(unique) > max_colors:
+        raise ValueError(f"palette has {len(unique)} colors; the maximum is {max_colors}")
     return unique
+
+
+def encode_indexed_png_bytes(
+    indices: np.ndarray,
+    palette: Sequence[RGB],
+    *,
+    transparent_index: int = 0,
+) -> bytes:
+    """Encode an `(H, W)` int16 index grid (`-1` transparent, `0..N-1` palette) as a true palettized `P`-mode PNG.
+
+    Index 0 is reserved for transparency; opaque entry `k` maps to `k + 1` (up to 255 opaque colors).
+    """
+    import io
+
+    if len(palette) > MAX_INDEXED_COLORS:
+        raise ValueError(f"indexed PNG supports at most {MAX_INDEXED_COLORS} opaque colors (got {len(palette)})")
+    arr = np.asarray(indices, dtype=np.int16)
+    if arr.ndim != 2:
+        raise ValueError(f"expected 2D index grid, got shape {arr.shape}")
+    mapped = np.where(arr < 0, transparent_index, arr + 1).astype(np.uint8)
+    img = Image.fromarray(mapped, mode="P")
+    flat_pal: List[int] = [0, 0, 0]
+    for r, g, b in palette:
+        flat_pal.extend((int(r), int(g), int(b)))
+    if len(flat_pal) < 256 * 3:
+        flat_pal.extend([0] * (256 * 3 - len(flat_pal)))
+    img.putpalette(flat_pal)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", transparency=transparent_index)
+    return buf.getvalue()
+
+
+def encode_rgba_png_bytes(rgba: np.ndarray) -> bytes:
+    """Encode an `(H, W, 4)` uint8 RGBA array as a lossless 32-bit RGBA PNG (zero silent quantization)."""
+    import io
+
+    arr = np.asarray(rgba, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        raise ValueError(f"expected (H, W, 4) RGBA array, got shape {arr.shape}")
+    buf = io.BytesIO()
+    Image.fromarray(arr, mode="RGBA").save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def indexed_to_rgba(indices: np.ndarray, palette: Sequence[RGB]) -> np.ndarray:
+    """Convert `(H, W)` int16 index grid (`-1` transparent) + palette into `(H, W, 4)` uint8 RGBA."""
+    arr = np.asarray(indices, dtype=np.int16)
+    h, w = arr.shape
+    out = np.zeros((h, w, 4), dtype=np.uint8)
+    if not palette:
+        return out
+    lut = np.zeros((len(palette), 4), dtype=np.uint8)
+    for i, (r, g, b) in enumerate(palette):
+        lut[i] = (int(r), int(g), int(b), 255)
+    mask = (arr >= 0) & (arr < len(palette))
+    out[mask] = lut[arr[mask]]
+    return out
 
 
 def srgb_to_lab(rgb: np.ndarray) -> np.ndarray:
