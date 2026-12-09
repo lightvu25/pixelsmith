@@ -60,6 +60,7 @@ from .lint import format_report, lint_grid
 from .palette import PRESETS, extract_palette, load_palette, to_hex
 from .patch import PatchError, apply_patch
 from .profiles import (
+    PROFILE_CHOICES,
     PROFILES,
     WORKFLOWS,
     compute_export_bundle_digest,
@@ -621,16 +622,45 @@ def cmd_anim_lint(a: argparse.Namespace) -> int:
         require_gate=bool(getattr(a, "require_master_acceptance", False)),
         export_profile=bool(decision is not None and decision.effective_profile == "export"),
     )
-    resolved = resolve_frames(spec)
+    need_trace = bool(
+        getattr(a, "trace", False)
+        or getattr(a, "repair_scope", None)
+        or (decision is not None and decision.config.enable_trace)
+    )
+    op_table = None
+    if need_trace:
+        resolved, op_table = resolve_frames_with_trace(spec)
+    else:
+        resolved = resolve_frames(spec)
     rep = lint_animation(spec, resolved)
     if getattr(a, "hide_layers", None):
         if spec.layers_spec is None:
             raise SpecError("--hide-layer requires layers.json in spec.json", code="invalid-spec-field")
         _iso, replay_findings = verify_isolated_layer_replay(spec, resolved, a.hide_layers)
         rep["findings"].extend(replay_findings)
+
+    repair_failed = False
+    if getattr(a, "repair_scope", None):
+        if not getattr(a, "before", None):
+            raise SpecError("--repair-scope requires --before <snapshot.npz>", code="invalid-spec-field")
+        rscope = load_repair_scope(a.repair_scope)
+        bsnap = load_snapshot(a.before)
+        rrep = verify_repair_scope(
+            bsnap,
+            resolved,
+            spec,
+            rscope,
+            op_table=op_table,
+            scope_dir=Path(a.repair_scope).resolve().parent,
+        )
+        rep["repair_scope"] = rrep
+        rep["findings"].extend(rrep["findings"])
+        repair_failed = rrep["state"] == "FAIL"
+
     rep = _drop_ignored(rep, a.ignore)
     if decision is not None:
         rep["profile"] = decision.effective_profile
+        rep["tier"] = decision.config.tier
         rep["escalations"] = list(decision.escalations)
         rep["skipped_operations"] = list(decision.config.skipped_operations)
     if gate is not None:
@@ -643,7 +673,15 @@ def cmd_anim_lint(a: argparse.Namespace) -> int:
             _print(f"profile: {decision.effective_profile}{esc}")
         if gate is not None and gate["state"] == "INDETERMINATE":
             _print(f"INDETERMINATE [{gate['code']}] {gate['message']}")
+        if rep.get("repair_scope") is not None:
+            rrep = rep["repair_scope"]
+            _print(
+                f"repair_scope: {rrep['state']} (in_scope={rrep['changed_in_scope_px']}px, "
+                f"underpaint_reveals={rrep['valid_underpaint_reveals_px']}px)"
+            )
         _print(format_anim_report(rep))
+    if repair_failed:
+        return 1
     warns = [f for f in rep["findings"] if f["level"] == "warn"]
     return 1 if (a.strict and warns) else 0
 
@@ -1000,19 +1038,51 @@ def cmd_qa(a: argparse.Namespace) -> int:
     vp_obj = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
     if is_anim:
         spec = load_spec(str(target), workspace_root=a.workspace_root)
-        frames, op_table = resolve_frames_with_trace(spec)
+        if vp_obj is None and spec.sprite_root is not None:
+            vp_cand = spec.sprite_root / "visual_plan.json"
+            if vp_cand.is_file():
+                vp_obj = load_visual_plan(str(vp_cand), workspace_root=a.workspace_root)
+
+        choreo_obj = None
+        ch_arg = getattr(a, "choreography", None) or spec.choreography
+        if ch_arg:
+            ch_p = Path(ch_arg) if getattr(a, "choreography", None) else (spec.dir / ch_arg)
+            if ch_p.is_file():
+                choreo_obj = load_choreography(
+                    str(ch_p),
+                    anatomy_spec=spec.anatomy_spec,
+                    valid_frame_ids={f.id for f in spec.frames},
+                )
+
+        motion_ctx = None
+        if spec.motion_plan_spec is not None:
+            op_table = _make_op_table(spec)
+            frames, motion_ctx = resolve_frames_with_motion_context(
+                spec, trace_enabled=True, op_table=op_table, visual_plan=vp_obj
+            )
+        else:
+            frames, op_table = resolve_frames_with_trace(spec)
+
         rscope = load_repair_scope(a.repair_scope) if a.repair_scope else None
         bsnap = load_snapshot(a.before) if a.before else None
+        grips = (
+            choreo_obj.get("motion_contract", {}).get("grip_contacts")
+            if isinstance(choreo_obj, dict)
+            else None
+        )
         rep = evaluate_anim_qa(
             spec,
             frames,
             op_table=op_table,
             visual_plan=vp_obj,
+            grip_contracts=grips,
             repair_scope=rscope,
             before_snapshot=bsnap,
             scope_dir=Path(a.repair_scope).resolve().parent if a.repair_scope else None,
             acceptance_path=a.acceptance,
             ignored_codes=a.ignore or (),
+            motion_ctx=motion_ctx,
+            choreo=choreo_obj,
         )
     else:
         grid = load_grid(str(target))
@@ -1437,7 +1507,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--bg-tol", type=int, default=40, help="background color tolerance (0-255, default 40)")
     s.add_argument("--preview", help="also write a scaled PNG preview here")
     s.add_argument("--preview-scale", type=int, default=8, help="scale for the --preview image")
-    s.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    s.add_argument("--profile", choices=list(PROFILE_CHOICES), help="execution tier (iterate | review | deliver; legacy: quick | standard | advanced | export)")
     s.set_defaults(func=cmd_clean)
 
     s = sub.add_parser("to-grid", help="convert a sprite-resolution PNG to a .pgrid")
@@ -1461,7 +1531,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("grid")
     s.add_argument("--json", action="store_true")
     s.add_argument("--strict", action="store_true", help="exit 1 on warnings")
-    s.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    s.add_argument("--profile", choices=list(PROFILE_CHOICES), help="execution tier (iterate | review | deliver; legacy: quick | standard | advanced | export)")
     s.add_argument("--visual-plan", help="optional visual_plan.json contract to validate against")
     s.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     s.set_defaults(func=cmd_lint)
@@ -1507,7 +1577,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true", help="exit 1 on lint warnings")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
     x.add_argument("--require-master-acceptance", action="store_true", help="require hash-verified human master_acceptance.json")
-    x.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    x.add_argument("--profile", choices=list(PROFILE_CHOICES), help="execution tier (iterate | review | deliver; legacy: quick | standard | advanced | export)")
     x.add_argument("--visual-plan", help="optional visual_plan.json contract path")
     x.add_argument("--trace", action="store_true", help="emit multi-hop provenance sidecars (.ptrace.npz, op_table.json, *_mcdiff.png)")
     x.add_argument("--aseprite", action="store_true", help="also emit editable native .aseprite file")
@@ -1534,7 +1604,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--strict", action="store_true")
     x.add_argument("--require-lock", action="store_true", help="require valid anatomy.lock.json (non-ignorable)")
     x.add_argument("--require-master-acceptance", action="store_true", help="require hash-verified human master_acceptance.json")
-    x.add_argument("--profile", choices=list(PROFILES), help="execution profile (quick | standard | advanced | export)")
+    x.add_argument("--profile", choices=list(PROFILE_CHOICES), help="execution tier (iterate | review | deliver; legacy: quick | standard | advanced | export)")
     x.add_argument("--visual-plan", help="optional visual_plan.json contract path")
     x.add_argument("--trace", action="store_true", help="emit multi-hop provenance sidecars (.ptrace.npz, op_table.json, *_mcdiff.png)")
     x.add_argument("--aseprite", action="store_true", help="also emit editable native .aseprite file")
@@ -1611,7 +1681,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--style", help="style.json (or folder) path")
     x.add_argument("--anatomy", help="relative anatomy.json reference")
     x.add_argument("--layers", help="relative layers.json reference")
-    x.add_argument("--profile", choices=list(PROFILES), default="standard")
+    x.add_argument("--profile", choices=list(PROFILE_CHOICES), default="standard")
     x.add_argument("--force", action="store_true")
     x.set_defaults(func=cmd_plan_init)
     x = pls.add_parser("check", help="validate visual_plan.json schema, palette chars, and anatomy parts")
@@ -1638,7 +1708,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--size", type=_parse_size, help="canvas WxH")
     x.add_argument("--has-ref", action="store_true", help="task includes a reference image")
     x.add_argument("--workflow", choices=list(WORKFLOWS), help="explicit workflow override")
-    x.add_argument("--profile", choices=list(PROFILES), help="explicit profile override")
+    x.add_argument("--profile", choices=list(PROFILE_CHOICES), help="explicit profile/tier override")
     x.add_argument("--prior-qa-failed", action="store_true", help="prior QA run failed -> triggers escalation")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.add_argument("--json", action="store_true")
@@ -1679,6 +1749,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("qa", help="four-tier epistemic QA report (Tier 1..4 + INDETERMINATE + audit)")
     s.add_argument("target", help=".pgrid sprite or animation spec.json")
     s.add_argument("--visual-plan", help="visual_plan.json contract")
+    s.add_argument("--choreography", help="optional choreography.json contract (auto-detected from spec if omitted)")
     s.add_argument("--anatomy", help="anatomy.json (for static .pgrid QA)")
     s.add_argument("--layers", help="layers.json (for static .pgrid QA)")
     s.add_argument("--repair-scope", help="repair_scope.json (with --before)")

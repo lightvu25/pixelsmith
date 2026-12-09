@@ -16,6 +16,33 @@ from .visual_plan import active_and_skipped_domains, authoring_stages, load_visu
 
 WORKFLOWS = ("direct_pixel", "reference_assisted", "animation", "repair")
 PROFILES = ("quick", "standard", "advanced", "export")
+EXECUTION_TIERS = ("iterate", "review", "deliver")
+PROFILE_ALIASES: Dict[str, str] = {
+    "iterate": "standard",
+    "review": "advanced",
+    "deliver": "export",
+}
+PROFILE_TO_TIER: Dict[str, str] = {
+    "quick": "iterate",
+    "standard": "iterate",
+    "iterate": "iterate",
+    "advanced": "review",
+    "review": "review",
+    "export": "deliver",
+    "deliver": "deliver",
+}
+PROFILE_CHOICES = (*EXECUTION_TIERS, *PROFILES)
+
+
+def canonical_tier(name: str) -> str:
+    """Map any profile name or alias (`iterate`/`review`/`deliver`/`quick`/`standard`/`advanced`/`export`) to its 3-tier behavioral level."""
+    key = name.strip().lower()
+    if key not in PROFILE_TO_TIER:
+        raise SpecError(
+            f"unknown profile {name!r}; choose from: {', '.join(PROFILE_CHOICES)}",
+            code="invalid-spec-field",
+        )
+    return PROFILE_TO_TIER[key]
 
 
 @dataclass(frozen=True)
@@ -37,6 +64,7 @@ class ProfileConfig:
     verify_deterministic_digest: bool
     skipped_operations: Tuple[str, ...] = ()
     required_validations: Tuple[str, ...] = ()
+    tier: str = "iterate"
 
 
 PROFILE_CONFIGS: Dict[str, ProfileConfig] = {
@@ -64,6 +92,7 @@ PROFILE_CONFIGS: Dict[str, ProfileConfig] = {
             "release_export_digest",
         ),
         required_validations=("tier1_invariants", "tier3_lightweight_checks"),
+        tier="iterate",
     ),
     "standard": ProfileConfig(
         name="standard",
@@ -83,6 +112,7 @@ PROFILE_CONFIGS: Dict[str, ProfileConfig] = {
         verify_deterministic_digest=False,
         skipped_operations=("multi_hop_trace_sidecars", "html_review_pack", "release_export_digest"),
         required_validations=("tier1_invariants", "tier2_declared_contracts", "tier3_calibrated_warnings", "tier4_visual_checklist"),
+        tier="iterate",
     ),
     "advanced": ProfileConfig(
         name="advanced",
@@ -109,6 +139,7 @@ PROFILE_CONFIGS: Dict[str, ProfileConfig] = {
             "tier3_full_evidence_crops",
             "tier4_html_look_round_review",
         ),
+        tier="review",
     ),
     "export": ProfileConfig(
         name="export",
@@ -136,14 +167,16 @@ PROFILE_CONFIGS: Dict[str, ProfileConfig] = {
             "tier4_acceptance_record_check",
             "reproducibility_digest",
         ),
+        tier="deliver",
     ),
 }
 
 
 def get_profile(name: str) -> ProfileConfig:
     key = name.strip().lower()
+    key = PROFILE_ALIASES.get(key, key)
     if key not in PROFILE_CONFIGS:
-        raise SpecError(f"unknown profile {name!r}; choose from: {', '.join(PROFILES)}", code="invalid-spec-field")
+        raise SpecError(f"unknown profile {name!r}; choose from: {', '.join(PROFILE_CHOICES)}", code="invalid-spec-field")
     return PROFILE_CONFIGS[key]
 
 
@@ -317,17 +350,18 @@ def inspect_spec_for_routing(spec_path: str | Path) -> Dict[str, Any]:
 
 
 def compute_export_bundle_digest(out_dir: str | Path, files: Dict[str, Any]) -> str:
-    """Compute a deterministic SHA-256 digest over exported animation deliverables."""
+    """Compute a deterministic SHA-256 digest over exported animation/asset deliverables (incl. GIF & .aseprite)."""
     root = Path(out_dir).resolve()
     entries: List[Tuple[str, Path]] = []
-    for key in ("sheet", "json", "manifest"):
+    for key in ("sheet", "json", "manifest", "gif", "aseprite", "apng", "composite_png"):
         fp = files.get(key)
         if fp and Path(fp).is_file():
             entries.append((key, Path(fp)))
-    frames_dir = root / "frames"
-    if frames_dir.is_dir():
-        for png in sorted(frames_dir.glob("*.png")):
-            entries.append((f"frames/{png.name}", png))
+    for sub_name in ("frames", "composite_frames"):
+        sub_dir = root / sub_name
+        if sub_dir.is_dir():
+            for png in sorted(sub_dir.glob("*.png")):
+                entries.append((f"{sub_name}/{png.name}", png))
     layers_dir = files.get("layers_dir")
     if layers_dir and Path(layers_dir).is_dir():
         ld = Path(layers_dir)
