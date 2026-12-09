@@ -426,3 +426,61 @@ def test_r02_m1_pass2b_deform_flat_field_id_and_micro_motion_qa_exemption(tmp_pa
             # Part b pixels remained intact (not overwritten!)
             assert (fr_c[1].grid.data[6:10, 8:12] == 7).all()
 
+
+def test_harmonic_cycles_per_loop_closes_seam_and_edt_matches_exact():
+    """R2b: harmonic `cycles_per_loop` closes `T_loop` cleanly, and O(H*W) EDT matches exact pairwise."""
+    import math
+    from pixelsmith.anatomy import _d_cell, edt2_squared
+    from pixelsmith.motion_ops import _compute_wave_ripple_shifts, sample_continuous_field_accel
+
+    # 1. Exact periodic closure at t=0 and t=t_loop (non-integer loop duration 0.72s!)
+    t_loop = 0.72
+    fld = {"id": "wind_h", "kind": "wind", "strength": 1.5, "gust_amp": 4.0, "cycles_per_loop": 2, "phase_rad": 0.35}
+    a0 = sample_continuous_field_accel([fld], 0.0, t_loop=t_loop)
+    aT = sample_continuous_field_accel([fld], t_loop, t_loop=t_loop)
+    assert abs(a0 - aT) < 1e-12
+
+    dop = {
+        "axis": "x",
+        "anchor_edge": "bottom",
+        "anchor_lock_lines": 1,
+        "amplitude_px": 3.0,
+        "wavelength_px": 10.0,
+        "cycles_per_loop": 1,
+        "phase_rad": 0.2,
+        "slope_clamp": 2,
+    }
+    s0 = _compute_wave_ripple_shifts(list(range(16)), dop, 0.0, t_loop=t_loop)
+    sT = _compute_wave_ripple_shifts(list(range(16)), dop, t_loop, t_loop=t_loop)
+    assert s0 == sT
+
+    # 2. Exact O(H*W) EDT & _d_cell parity against brute force + 240x180 scale check
+    rng = np.random.default_rng(19)
+    for _ in range(10):
+        a = np.zeros((48, 48), dtype=bool)
+        b = np.zeros((48, 48), dtype=bool)
+        a[rng.integers(0, 48, 20), rng.integers(0, 48, 20)] = True
+        b[rng.integers(0, 48, 20), rng.integers(0, 48, 20)] = True
+        ya, xa = np.nonzero(a)
+        yb, xb = np.nonzero(b)
+        dx = np.maximum(0, np.abs(xa[:, None] - xb[None, :]) - 1)
+        dy = np.maximum(0, np.abs(ya[:, None] - yb[None, :]) - 1)
+        brute = float(np.sqrt(dx * dx + dy * dy).min())
+        assert abs(_d_cell(a, b) - brute) < 1e-12
+
+    # 240x180 dense masks (would OOM under naive pairwise broadcasting)
+    a_big = np.zeros((180, 240), dtype=bool)
+    b_big = np.zeros((180, 240), dtype=bool)
+    a_big[10:90, 10:110] = True
+    b_big[110:175, 130:230] = True
+    assert abs(_d_cell(a_big, b_big) - math.hypot(20, 20)) < 1e-12
+    # Also test W > 512 Felzenszwalb-Huttenlocher exact branch!
+    wide = np.zeros((8, 520), dtype=bool)
+    wide[3, 10] = True
+    wide[6, 500] = True
+    d2 = edt2_squared(wide)
+    assert int(d2[3, 10]) == 0
+    assert int(d2[3, 15]) == 25
+    assert int(d2[6, 510]) == 100
+
+

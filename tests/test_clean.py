@@ -130,3 +130,28 @@ def test_full_pipeline_with_background_and_auto_palette(slime_master):
 def test_core_option_is_validated(slime_master):
     with pytest.raises(GridError, match="core"):
         clean_image(dirty_image(slime_master), palette=slime_master.palette, size=(16, 16), core=0)
+
+
+def test_detect_scale_large_banded_scene_is_fast_and_accurate():
+    """R2b regression: 960x720 banded scene (240x180 * 4) must detect scale=4 quickly, not 48."""
+    import time
+
+    base = np.zeros((180, 240), dtype=np.int16)
+    base[:90, :] = 0
+    base[90:130, :] = 1
+    base[130:, :] = 2
+    rng = np.random.default_rng(7)
+    base[70:110, 100:140] = rng.integers(3, 10, size=(40, 40), dtype=np.int16)
+    base[20:36, 30:70] = 11
+    base[22:34, 34:66] = 12
+    base[100:140, 20:36] = 13
+    base[104:136, 22:34:2] = 14
+    big = np.repeat(np.repeat(base, 4, axis=0), 4, axis=1)
+    assert big.shape == (720, 960)
+
+    t0 = time.perf_counter()
+    scale = detect_scale(big, 16, max_scale=48)
+    elapsed = time.perf_counter() - t0
+    assert scale == 4
+    assert elapsed < 3.0, f"detect_scale took {elapsed:.2f}s on 960x720"
+

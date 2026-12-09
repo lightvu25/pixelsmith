@@ -349,10 +349,11 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                         int(round(float(xb0.mean() - xa0.mean()))),
                         int(round(float(yb0.mean() - ya0.mean()))),
                     )
-            yp, xp = np.nonzero(prev_d >= 0)
             ya, xa = np.nonzero((cur_d >= 0) & (prev_d < 0))
-            if len(xp) > 0 and len(xa) >= 3:
-                dists = np.hypot(xa[:, None] - xp[None, :], ya[:, None] - yp[None, :]).min(axis=1)
+            if bool((prev_d >= 0).any()) and len(xa) >= 3:
+                from .anatomy import edt2_squared
+
+                dists = np.sqrt(edt2_squared(prev_d >= 0)[ya, xa].astype(np.float64))
                 if int((dists > step_budget).sum()) >= 3:
                     w_idx = int(dists.argmax())
                     add(

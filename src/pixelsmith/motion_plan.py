@@ -93,6 +93,7 @@ _FIELD_OPT = {
     "pingpong_event_mode",
     "wavelength_px",
     "speed_hz",
+    "cycles_per_loop",
 }
 
 _COMPLIANCE_REQ = {"class"}
@@ -167,6 +168,7 @@ _SQUASH_OPT = {
 _WAVE_REQ = {"axis", "anchor_edge", "anchor_lock_lines", "amplitude_px", "wavelength_px"}
 _WAVE_OPT = {
     "speed_hz",
+    "cycles_per_loop",
     "phase_rad",
     "field_id",
     "slope_clamp",
@@ -375,6 +377,9 @@ def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any
     for nk in ("strength", "gust_amp", "gust_freq_hz", "phase_rad", "wavelength_px", "speed_hz"):
         if nk in obj and obj[nk] is not None and not is_num_strict(obj[nk]):
             raise MotionPlanError(f"{label}.{nk} must be numeric", code="invalid-field-type")
+    if "cycles_per_loop" in obj and obj["cycles_per_loop"] is not None:
+        if not is_int_strict(obj["cycles_per_loop"]) or int(obj["cycles_per_loop"]) < 1:
+            raise MotionPlanError(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
     if kind == "impulse":
         if "tau_s" not in obj or not is_num_strict(obj["tau_s"]) or float(obj["tau_s"]) <= 0.0:
             raise MotionPlanError(f"{label} (impulse) requires tau_s > 0", code="invalid-spec-field")
@@ -641,6 +646,9 @@ def validate_motion_plan(
                 raise MotionPlanError(f"{label}.amplitude_px must be >= 0", code="invalid-spec-field")
             if not is_num_strict(op["wavelength_px"]) or float(op["wavelength_px"]) <= 0.0:
                 raise MotionPlanError(f"{label}.wavelength_px must be > 0", code="invalid-spec-field")
+            if "cycles_per_loop" in op and op["cycles_per_loop"] is not None:
+                if not is_int_strict(op["cycles_per_loop"]) or int(op["cycles_per_loop"]) < 1:
+                    raise MotionPlanError(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
             if op.get("field_id") is not None and op["field_id"] not in field_ids:
                 raise MotionPlanError(f"{label}.field_id unknown field {op['field_id']!r}", code="unknown-reference-id")
             op.setdefault("slope_clamp", 1)

@@ -80,7 +80,10 @@ def sample_continuous_field_accel(
         if kind == "wind":
             base = float(fld.get("strength", 0.0))
             gust = float(fld.get("gust_amp", 0.0))
-            freq = float(fld.get("gust_freq_hz", 1.5))
+            if fld.get("cycles_per_loop") is not None and t_loop is not None and t_loop > 0.0:
+                freq = float(fld["cycles_per_loop"]) / float(t_loop)
+            else:
+                freq = float(fld.get("gust_freq_hz", 1.5))
             phase = float(fld.get("phase_rad", 0.0))
             total += base + gust * math.sin(2.0 * math.pi * freq * t + phase)
         elif kind == "gravity":
@@ -88,7 +91,10 @@ def sample_continuous_field_accel(
         elif kind == "water_current":
             base = float(fld.get("strength", 0.0))
             gust = float(fld.get("gust_amp", 0.0))
-            freq = float(fld.get("speed_hz", 1.0))
+            if fld.get("cycles_per_loop") is not None and t_loop is not None and t_loop > 0.0:
+                freq = float(fld["cycles_per_loop"]) / float(t_loop)
+            else:
+                freq = float(fld.get("speed_hz", 1.0))
             phase = float(fld.get("phase_rad", 0.0))
             total += base + gust * math.sin(2.0 * math.pi * freq * t + phase)
         elif kind == "impulse":
@@ -117,6 +123,7 @@ def _integrate_segment_rk4(
     dt_max: float = 0.005,
     dt_q: Optional[float] = 0.005,
     lattice_origin: float = 0.0,
+    t_loop: Optional[float] = None,
 ) -> Tuple[float, float, int]:
     """Integrate displacement-space ODE on [t_start, t_end] with exact event & lattice splits."""
     dt_frame = t_end - t_start
@@ -150,7 +157,7 @@ def _integrate_segment_rk4(
                 pa = p0 + vp * (t - t_start)
                 af = sum(amp * math.exp(-max(0.0, t - te) / tau) for (te, amp, tau) in active_ev)
                 if fields:
-                    af += sample_continuous_field_accel(fields, t)
+                    af += sample_continuous_field_accel(fields, t, t_loop=t_loop)
                 acc = (
                     -(omega0 ** 2) * (yy - pa)
                     - 2.0 * zeta_rel * omega0 * (uu - vp)
@@ -272,7 +279,7 @@ def solve_spring_cyclic_rk4(
             y, u, q = _integrate_segment_rk4(
                 y, u, q, t_cur, t_next, float(p_knots[k]), float(p_knots[(k + 1) % n]),
                 omega0, zeta_rel, zeta_drag, gain, max_disp, h, period_ev,
-                fields=fields, dt_max=dt_max, dt_q=dt_q, lattice_origin=0.0,
+                fields=fields, dt_max=dt_max, dt_q=dt_q, lattice_origin=0.0, t_loop=t_loop,
             )
             t_cur = t_next
 
@@ -763,6 +770,8 @@ def _compute_wave_ripple_shifts(
     dop: Dict[str, Any],
     t_start_s: float,
     field_val: float = 0.0,
+    *,
+    t_loop: Optional[float] = None,
 ) -> Dict[int, int]:
     """Compute slope-clamped scanline wave ripple shifts along a scanline axis."""
     if not scan_coords:
@@ -772,7 +781,10 @@ def _compute_wave_ripple_shifts(
     lock_n = max(1, min(int(dop["anchor_lock_lines"]), max(1, (c_max - c_min + 1) - 1)))
     amp = float(dop["amplitude_px"])
     wl = float(dop["wavelength_px"])
-    spd = float(dop.get("speed_hz", 1.0))
+    if dop.get("cycles_per_loop") is not None and t_loop is not None and t_loop > 0.0:
+        spd = float(dop["cycles_per_loop"]) / float(t_loop)
+    else:
+        spd = float(dop.get("speed_hz", 1.0))
     ph = float(dop.get("phase_rad", 0.0))
     if dop.get("field_id"):
         amp *= (1.0 + 0.02 * field_val)
@@ -1763,10 +1775,11 @@ def evaluate_motion_pipeline(
     t_starts = [0.0]
     for d in durs_ms[:-1]:
         t_starts.append(t_starts[-1] + d / 1000.0)
+    t_loop = sum(float(d) for d in durs_ms) / 1000.0
     for fld in fields:
         if fld["kind"] != "impulse":
             ctx.field_samples[fld["id"]] = [
-                round(sample_continuous_field_accel([fld], tk), 6) for tk in t_starts
+                round(sample_continuous_field_accel([fld], tk, t_loop=t_loop), 6) for tk in t_starts
             ]
 
     # ---------------- PASS 2b: Local Deformations (`anchored_shear`, `squash_stretch`, `wave_ripple`) ----------------
@@ -1851,7 +1864,7 @@ def evaluate_motion_pipeline(
                     fval = ctx.field_samples[dop["field_id"]][k] if (dop.get("field_id") and dop["field_id"] in ctx.field_samples) else 0.0
                     shifts = _compute_wave_ripple_shifts(
                         ys.tolist() if dop["axis"] == "x" else xs.tolist(),
-                        dop, t_starts[k], field_val=fval,
+                        dop, t_starts[k], field_val=fval, t_loop=t_loop,
                     )
                     wres = _apply_bijective_line_warp_m2(
                         st, tlayer, pidx, lspec,
@@ -1997,7 +2010,7 @@ def evaluate_motion_pipeline(
                     fval = ctx.field_samples[dop["field_id"]][k] if (dop.get("field_id") and dop["field_id"] in ctx.field_samples) else 0.0
                     shifts = _compute_wave_ripple_shifts(
                         ys.tolist() if dop["axis"] == "x" else xs.tolist(),
-                        dop, t_starts[k], field_val=fval,
+                        dop, t_starts[k], field_val=fval, t_loop=t_loop,
                     )
                     wres = _apply_bijective_line_warp_m1(
                         st, pidx, anat,
@@ -2123,7 +2136,7 @@ def evaluate_motion_pipeline(
                     fval = ctx.field_samples[dop["field_id"]][k] if (dop.get("field_id") and dop["field_id"] in ctx.field_samples) else 0.0
                     shifts = _compute_wave_ripple_shifts(
                         ys.tolist() if dop["axis"] == "x" else xs.tolist(),
-                        dop, t_starts[k], field_val=fval,
+                        dop, t_starts[k], field_val=fval, t_loop=t_loop,
                     )
                     shres = apply_anchored_shear_to_grid(
                         g, axis=dop["axis"], anchor_edge=dop["anchor_edge"],

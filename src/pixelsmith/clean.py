@@ -93,23 +93,80 @@ def downscale_vote(idx: np.ndarray, n_colors: int, out_w: int, out_h: int, core:
 def detect_scale(idx: np.ndarray, n_colors: int, max_scale: int = 48, threshold: float = 0.9) -> Optional[int]:
     """Find the largest integer block size where blocks are (almost) single-colored.
 
-    Works on a palette-snapped index map. Returns None when no grid is found,
-    which is common for images that were not made on a pixel grid; pass an
-    explicit size instead.
+    Works on a palette-snapped index map. Uses one integral image per present color
+    (O(C_present * H * W) total instead of rebuilding per scale) and evaluates both
+    global purity and *active-block purity* (blocks that are impure or border a
+    different dominant color) so large flat sky/ground bands on high-resolution scenes
+    cannot mask detail loss at oversized block scales. Returns None when no grid is
+    found; pass an explicit size instead.
     """
     h, w = idx.shape
+    scales = [s for s in range(2, max_scale + 1) if min(h // s, w // s) >= 4]
+    if not scales:
+        return None
+
+    uniq = np.unique(idx)
+    max_blk = {s: np.zeros((h // s, w // s), dtype=np.int32) for s in scales}
+    dom_col = {s: np.full((h // s, w // s), TRANSPARENT, dtype=np.int16) for s in scales}
+    integral = np.zeros((h + 1, w + 1), dtype=np.int32)
+
+    for k in uniq:
+        plane = (idx == k).astype(np.int32)
+        np.cumsum(plane, axis=0, out=integral[1:, 1:])
+        np.cumsum(integral[1:, 1:], axis=1, out=integral[1:, 1:])
+        k_val = int(k)
+        for s in scales:
+            nby, nbx = h // s, w // s
+            ys = np.arange(0, nby * s + 1, s)
+            xs = np.arange(0, nbx * s + 1, s)
+            blk = (
+                integral[ys[1:, None], xs[None, 1:]]
+                - integral[ys[:-1, None], xs[None, 1:]]
+                - integral[ys[1:, None], xs[None, :-1]]
+                + integral[ys[:-1, None], xs[None, :-1]]
+            )
+            better = blk > max_blk[s]
+            max_blk[s] = np.where(better, blk, max_blk[s])
+            dom_col[s] = np.where(better, k_val, dom_col[s])
+
+    # Require active-block purity AND grid-aligned edge capture so large flat bands
+    # (even when band boundaries fall on coarse multiples) cannot mask detail loss.
+    v_cnt = (idx[:, 1:] != idx[:, :-1]).sum(axis=0)
+    h_cnt = (idx[1:, :] != idx[:-1, :]).sum(axis=1)
+    vx = np.arange(1, w)
+    hy = np.arange(1, h)
+    tot_edges = float(v_cnt.sum() + h_cnt.sum())
+
+    active_threshold = max(0.0, float(threshold) - 0.05)
     best: Optional[int] = None
-    for s in range(2, max_scale + 1):
+    for s in scales:
         nby, nbx = h // s, w // s
-        if min(nby, nbx) < 4:
-            break
-        crop = idx[: nby * s, : nbx * s]
-        ys = np.arange(0, nby * s + 1, s)
-        xs = np.arange(0, nbx * s + 1, s)
-        counts = _block_counts(crop, n_colors, ys, xs)
-        purity = counts.max(axis=0).sum() / float(nby * nbx * s * s)
-        if purity >= threshold:
-            best = s
+        mb = max_blk[s]
+        dc = dom_col[s]
+        purity = float(mb.sum()) / float(nby * nbx * s * s)
+        if purity < threshold:
+            continue
+        active = mb < (s * s)
+        if nby > 1:
+            diff_v = dc[1:, :] != dc[:-1, :]
+            active[1:, :] |= diff_v
+            active[:-1, :] |= diff_v
+        if nbx > 1:
+            diff_h = dc[:, 1:] != dc[:, :-1]
+            active[:, 1:] |= diff_h
+            active[:, :-1] |= diff_h
+        act_n = int(active.sum())
+        act_purity = float(mb[active].sum()) / float(act_n * s * s) if act_n > 0 else purity
+        if act_purity < active_threshold:
+            continue
+        if tot_edges > 0.0:
+            tol = min(2, s // 6)
+            dv = np.minimum(vx % s, s - (vx % s))
+            dh = np.minimum(hy % s, s - (hy % s))
+            edge_cap = float(v_cnt[dv <= tol].sum() + h_cnt[dh <= tol].sum()) / tot_edges
+            if edge_cap < 0.62:
+                continue
+        best = s
     return best
 
 

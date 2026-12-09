@@ -2809,7 +2809,24 @@ def _match_holes_exact(
             adj[i].append(j)
             weights[(i, j)] = (o_exact, o_dil)
 
-    # Exact recursive search (hole count per single part is small; guarantees exact global optimum)
+    # Exact recursive search for small hole counts; deterministic greedy fallback above 12
+    # prevents exponential blowup on high-resolution or noisy multi-hole sprites.
+    if n0 > 12 or nf > 12:
+        ranked = sorted(
+            ((o_ex, o_dil, -i, -j, i, j) for (i, j), (o_ex, o_dil) in weights.items()),
+            reverse=True,
+        )
+        used_i: Set[int] = set()
+        used_j_set: Set[int] = set()
+        greedy_edges: List[Tuple[int, int]] = []
+        for _, _, _, _, i, j in ranked:
+            if i not in used_i and j not in used_j_set:
+                used_i.add(i)
+                used_j_set.add(j)
+                greedy_edges.append((i, j))
+        greedy_edges.sort()
+        return greedy_edges, weights
+
     best_key: Optional[Tuple[int, int, int, Tuple[int, ...]]] = None
     best_edges: List[Tuple[int, int]] = []
     used_j = [False] * nf
@@ -2888,12 +2905,99 @@ def _valid_interior_support_mask(
     return support
 
 
+def edt2_squared(mask: np.ndarray) -> np.ndarray:
+    """Exact 2D squared Euclidean distance transform in O(H*W) memory without SciPy.
+
+    For each cell `(y, x)`, returns the exact integer minimum `(x - x')^2 + (y - y')^2`
+    over all `(y', x')` where `mask[y', x']` is True. If `mask` is empty, returns a
+    sentinel >= `H^2 + W^2 + 1`.
+    """
+    m = np.asarray(mask, dtype=bool)
+    h, w = m.shape
+    inf = int(h * h + w * w + 1)
+    if not m.any():
+        return np.full((h, w), inf, dtype=np.int64)
+
+    # Pass 1: exact 1D distance along columns (vectorized across all W columns)
+    d = np.where(m, 0, inf).astype(np.int64)
+    for y in range(1, h):
+        d[y] = np.minimum(d[y], d[y - 1] + 1)
+    for y in range(h - 2, -1, -1):
+        d[y] = np.minimum(d[y], d[y + 1] + 1)
+    g = np.where(d >= inf, inf, d * d)
+
+    # Pass 2: exact 1D squared distance along rows
+    out = np.empty((h, w), dtype=np.int64)
+    if w <= 512:
+        xs = np.arange(w, dtype=np.int64)
+        dx2 = (xs[:, None] - xs[None, :]) ** 2
+        chunk = max(1, min(h, 2_000_000 // max(1, w * w)))
+        for y0 in range(0, h, chunk):
+            y1 = min(h, y0 + chunk)
+            out[y0:y1] = (g[y0:y1, None, :] + dx2[None, :, :]).min(axis=2)
+        return out
+
+    # Exact O(H*W) Felzenszwalb-Huttenlocher parabolic lower envelope for W > 512
+    v = np.empty(w, dtype=np.int64)
+    z = np.empty(w + 1, dtype=np.float64)
+    for y in range(h):
+        f = g[y]
+        k = -1
+        for q in range(w):
+            fq = int(f[q])
+            if fq >= inf:
+                continue
+            if k < 0:
+                k = 0
+                v[0] = q
+                z[0] = -float("inf")
+                z[1] = float("inf")
+                continue
+            while True:
+                vk = int(v[k])
+                fvk = int(f[vk])
+                s = ((fq + q * q) - (fvk + vk * vk)) / (2.0 * (q - vk))
+                if s <= z[k]:
+                    k -= 1
+                    if k < 0:
+                        k = 0
+                        v[0] = q
+                        z[0] = -float("inf")
+                        z[1] = float("inf")
+                        break
+                else:
+                    k += 1
+                    v[k] = q
+                    z[k] = s
+                    z[k + 1] = float("inf")
+                    break
+        if k < 0:
+            out[y, :] = inf
+            continue
+        idx = 0
+        for q in range(w):
+            while z[idx + 1] < q:
+                idx += 1
+            vk = int(v[idx])
+            out[y, q] = (q - vk) * (q - vk) + int(f[vk])
+    return out
+
+
 def _d_cell(mask_a: np.ndarray, mask_b: np.ndarray) -> float:
-    ya, xa = np.nonzero(mask_a)
-    yb, xb = np.nonzero(mask_b)
-    dx = np.maximum(0, np.abs(xa[:, None] - xb[None, :]) - 1)
-    dy = np.maximum(0, np.abs(ya[:, None] - yb[None, :]) - 1)
-    return float(np.sqrt(dx * dx + dy * dy).min())
+    """Exact Chebyshev-1-eroded cell distance in O(H*W) via 3x3 dilation + exact 2D EDT.
+
+    Mathematically identical to `min_{a in A, b in B} hypot(max(0, |xa-xb|-1), max(0, |ya-yb|-1))`
+    without allocating O(|A|*|B|) pairwise distance matrices.
+    """
+    ma = np.asarray(mask_a, dtype=bool)
+    mb = np.asarray(mask_b, dtype=bool)
+    h, w = mb.shape
+    pad_b = np.zeros((h + 2, w + 2), dtype=bool)
+    for dy in (0, 1, 2):
+        for dx in (0, 1, 2):
+            pad_b[dy : dy + h, dx : dx + w] |= mb
+    dist2 = edt2_squared(pad_b)[1 : h + 1, 1 : w + 1]
+    return float(np.sqrt(int(dist2[ma].min())))
 
 
 def _active_complete_occlusion(part_cur: str, st: M1FrameState, anat: AnatomySpec, fid: Optional[str], is_f0: bool) -> bool:
