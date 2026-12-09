@@ -1279,6 +1279,146 @@ def _evaluate_motion_qa(
     return findings, indet
 
 
+def evaluate_scene_qa(
+    spec: Dict[str, Any],
+    composite_frames: Sequence[np.ndarray],
+    *,
+    layer_frames: Optional[Dict[str, Sequence[np.ndarray]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Scene temporal QA emitting a standard `pixelsmith-qa-report/1` (R3).
+
+    Checks:
+    - `loop-seam-continuity`: detects abrupt last->first jumps on looping scenes
+      both on the composite and per animated layer.
+    - `dither-shimmer`: detects motion-compensated pixel flicker on translating
+      dithered layers (e.g. when `anchor_uv` is disabled).
+    """
+    findings: List[Dict[str, Any]] = []
+    n_frames = len(composite_frames)
+    is_loop = bool(spec.get("loop", True))
+
+    def _mean_delta(a: np.ndarray, b: np.ndarray) -> float:
+        return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
+
+    seam_metrics: Dict[str, Any] = {}
+    if is_loop and n_frames >= 3:
+        steps = [_mean_delta(composite_frames[i + 1], composite_frames[i]) for i in range(n_frames - 1)]
+        seam = _mean_delta(composite_frames[0], composite_frames[-1])
+        avg_step = sum(steps) / float(len(steps))
+        seam_metrics["composite_avg_step"] = round(avg_step, 4)
+        seam_metrics["composite_seam"] = round(seam, 4)
+        if seam > max(2.2 * avg_step, avg_step + 4.0) and seam > 1.0:
+            findings.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "loop-seam-continuity",
+                "layer": "composite",
+                "seam_delta": round(seam, 4),
+                "avg_step_delta": round(avg_step, 4),
+                "message": (
+                    f"composite loop seam jump {seam:.2f} exceeds average step {avg_step:.2f}; "
+                    "use integer wrap_drift multiples of canvas size or harmonic cycles_per_loop."
+                ),
+            })
+
+        if layer_frames:
+            for lid, lframes in layer_frames.items():
+                if len(lframes) < 3:
+                    continue
+                l_steps = [_mean_delta(lframes[i + 1], lframes[i]) for i in range(len(lframes) - 1)]
+                l_seam = _mean_delta(lframes[0], lframes[-1])
+                l_avg = sum(l_steps) / float(len(l_steps))
+                if l_seam > max(2.2 * l_avg, l_avg + 4.0) and l_seam > 1.0:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "loop-seam-continuity",
+                        "layer": lid,
+                        "seam_delta": round(l_seam, 4),
+                        "avg_step_delta": round(l_avg, 4),
+                        "message": (
+                            f"layer {lid!r} loop seam jump {l_seam:.2f} exceeds average step {l_avg:.2f}; "
+                            "align drift or cycle frequency to the loop period."
+                        ),
+                    })
+
+    shimmer_metrics: Dict[str, float] = {}
+    if layer_frames and layer_meta:
+        for meta in layer_meta:
+            lid = str(meta["id"])
+            has_dither = meta.get("dither") is not None or "dither_pulse" in (meta.get("operators") or [])
+            if not has_dither or lid not in layer_frames:
+                continue
+            lframes = layer_frames[lid]
+            uv_shifts = list(meta.get("uv_shifts") or [])
+            if len(lframes) < 2 or len(uv_shifts) < len(lframes):
+                continue
+            if not any(s != (0, 0) for s in uv_shifts):
+                continue
+            is_wrap = "wrap_drift" in (meta.get("operators") or [])
+            worst_flip = 0.0
+            for fi in range(len(lframes) - 1):
+                dx = int(uv_shifts[fi + 1][0]) - int(uv_shifts[fi][0])
+                dy = int(uv_shifts[fi + 1][1]) - int(uv_shifts[fi][1])
+                if dx == 0 and dy == 0:
+                    continue
+                a = np.asarray(lframes[fi], dtype=np.uint8)
+                b = np.asarray(lframes[fi + 1], dtype=np.uint8)
+                if is_wrap:
+                    comp_a = np.roll(np.roll(a, dx, axis=1), dy, axis=0)
+                    mask = (comp_a[..., 3] > 0) & (b[..., 3] > 0)
+                    if mask.any():
+                        changed = (comp_a[..., :3] != b[..., :3]).any(axis=-1) & mask
+                        flip = float(changed.sum()) / float(mask.sum())
+                        worst_flip = max(worst_flip, flip)
+                else:
+                    fh, fw = a.shape[:2]
+                    sx0, sy0 = max(0, -dx), max(0, -dy)
+                    dx0, dy0 = max(0, dx), max(0, dy)
+                    cw, ch = min(fw - sx0, fw - dx0), min(fh - sy0, fh - dy0)
+                    if cw > 0 and ch > 0:
+                        ca = a[sy0 : sy0 + ch, sx0 : sx0 + cw]
+                        cb = b[dy0 : dy0 + ch, dx0 : dx0 + cw]
+                        mask = (ca[..., 3] > 0) & (cb[..., 3] > 0)
+                        if mask.any():
+                            changed = (ca[..., :3] != cb[..., :3]).any(axis=-1) & mask
+                            flip = float(changed.sum()) / float(mask.sum())
+                            worst_flip = max(worst_flip, flip)
+            shimmer_metrics[lid] = round(worst_flip, 4)
+            # Only flag unanchored shimmer when dither_pulse is NOT intentionally pulsing thresholds
+            if "dither_pulse" not in (meta.get("operators") or []) and worst_flip > 0.12:
+                findings.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "dither-shimmer",
+                    "layer": lid,
+                    "flip_rate": round(worst_flip, 4),
+                    "message": (
+                        f"layer {lid!r}: motion-compensated dither pixel flip rate {worst_flip:.1%} > 12%; "
+                        "enable layer-anchored Bayer UVs (anchor_uv=true)."
+                    ),
+                })
+
+    tier4 = {
+        "state": "PENDING_HUMAN_REVIEW",
+        "code": "pending-human-review",
+        "message": "Automated scene QA checks temporal loop continuity and dither stability; human visual review is required for Tier-4 acceptance.",
+    }
+    return _build_four_tier_report(
+        subject=str(spec.get("name", "scene")),
+        findings=findings,
+        indeterminate=[],
+        overridden=[],
+        tier4_record=tier4,
+        metrics={
+            "frames": n_frames,
+            "seam": seam_metrics,
+            "dither_shimmer": shimmer_metrics,
+        },
+    )
+
+
 def format_qa_report(rep: Dict[str, Any]) -> str:
     """Compact LLM-readable four-tier epistemic QA summary."""
     t1 = rep["tier1_invariants"]

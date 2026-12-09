@@ -69,7 +69,9 @@ from .profiles import (
     route_task,
 )
 from .provenance import format_trace_query, query_trace
-from .qa import evaluate_anim_qa, evaluate_static_qa, format_qa_report
+from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa, format_qa_report
+from .output_package import verify_output_package
+from .scene import build_scene_package, composite_scene_frames, load_scene_spec, render_scene_layers
 from .aseprite_io import import_aseprite_to_dir
 from .game_workflows import check_background, check_tileset, check_ui_sprite, check_vfx
 from .ref_intel import (
@@ -1427,6 +1429,87 @@ def cmd_motion_bake(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scene_build(a: argparse.Namespace) -> int:
+    res = build_scene_package(
+        a.scene,
+        a.out,
+        emit_sheet=bool(a.sheet),
+        emit_apng=bool(a.apng),
+        preview_scale=int(a.preview_scale),
+        verify=bool(a.verify),
+        aseprite_cli=a.aseprite_cli,
+    )
+    qa_rep = None
+    if a.qa:
+        spec, bdir = load_scene_spec(a.scene)
+        rendered = render_scene_layers(spec, base_dir=bdir)
+        comp_frames, lframes = composite_scene_frames(spec, rendered)
+        qa_rep = evaluate_scene_qa(spec, comp_frames, layer_frames=lframes, layer_meta=rendered["layer_meta"])
+
+    ver = res.get("verification")
+    payload = {
+        "out_dir": str(Path(a.out).resolve()),
+        "manifest": res["package"]["manifest_path"],
+        "deliverables": list(res["package"]["manifest"]["deliverables"].keys()),
+        "warnings": res["package"]["manifest"]["warnings"],
+        "verification": ver,
+        "qa": qa_rep,
+    }
+    if a.json:
+        _print(json.dumps(payload, indent=2))
+    else:
+        m = res["package"]["manifest"]
+        status = "VERIFIED" if (ver and ver["passed"]) else ("FAILED" if ver else "UNVERIFIED")
+        _print(
+            f"scene build ({m['name']}, {m['asset_kind']}, {m['color_mode']}, "
+            f"{m['canvas']['width']}x{m['canvas']['height']}, {len(m['layers'])}L/{len(m['frames'])}F) "
+            f"-> {a.out} [{status}]"
+        )
+        for wmsg in m["warnings"]:
+            _print(f"WARN: {wmsg}")
+        if ver and not ver["passed"]:
+            for f in ver["findings"]:
+                _print(f"FAIL [{f['code']}] {f['message']}")
+        if qa_rep is not None:
+            _print(format_qa_report(qa_rep))
+    if ver and not ver["passed"]:
+        return 1
+    return 0
+
+
+def cmd_scene_check(a: argparse.Namespace) -> int:
+    spec, bdir = load_scene_spec(a.scene)
+    rendered = render_scene_layers(spec, base_dir=bdir)
+    comp_frames, lframes = composite_scene_frames(spec, rendered)
+    qa_rep = evaluate_scene_qa(spec, comp_frames, layer_frames=lframes, layer_meta=rendered["layer_meta"])
+    if a.json:
+        _print(json.dumps(qa_rep, indent=2))
+    else:
+        _print(format_qa_report(qa_rep))
+    if qa_rep["tier1_invariants"]["state"] == "FAIL" or qa_rep["tier2_contracts"]["state"] == "FAIL":
+        return 1
+    if a.strict and qa_rep["tier3_heuristics"]["state"] == "WARNING":
+        return 1
+    return 0
+
+
+def cmd_package_verify(a: argparse.Namespace) -> int:
+    res = verify_output_package(a.out_dir, aseprite_exe=a.aseprite_cli)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        status = "PASS" if res["passed"] else "FAIL"
+        passed_n = sum(1 for v in res["checks"].values() if v)
+        _print(
+            f"package verify ({a.out_dir}): {status} "
+            f"({passed_n}/{len(res['checks'])} checks, {res['asset_kind']}, {res['color_mode']}, "
+            f"{res['layers']}L/{res['frames']}F)"
+        )
+        for f in res["findings"]:
+            _print(f"FAIL [{f['code']}] {f['message']}")
+    return 0 if res["passed"] else 1
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -1900,6 +1983,35 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_motion_bake)
+
+    s = sub.add_parser("scene", help="Declarative multi-layer scenes (pixelsmith-scene/1) and 3-form export")
+    scs = s.add_subparsers(dest="scmd", required=True)
+    x = scs.add_parser("build", help="render scene.json -> verified 3-form output package (composite + layers + .aseprite)")
+    x.add_argument("scene", help="path to scene.json (pixelsmith-scene/1)")
+    x.add_argument("-o", "--out", required=True, help="output package directory")
+    x.add_argument("--apng", action="store_true", help="emit lossless full-alpha .apng preview")
+    x.add_argument("--sheet", action="store_true", help="emit sprite sheet PNG")
+    x.add_argument("--preview-scale", type=int, default=1, help="integer nearest-neighbor preview scale (default 1)")
+    x.add_argument("--verify", action="store_true", default=True, help="verify all 9 OD-F output contract checks (default on)")
+    x.add_argument("--no-verify", dest="verify", action="store_false", help="skip post-export verification")
+    x.add_argument("--qa", action="store_true", help="also run scene temporal QA (loop-seam-continuity, dither-shimmer)")
+    x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_scene_build)
+
+    x = scs.add_parser("check", help="validate scene.json and run scene temporal QA")
+    x.add_argument("scene", help="path to scene.json (pixelsmith-scene/1)")
+    x.add_argument("--strict", action="store_true")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_scene_check)
+
+    s = sub.add_parser("package", help="Verify OD-F three-form output packages (composite + layers + .aseprite)")
+    pks = s.add_subparsers(dest="pkcmd", required=True)
+    x = pks.add_parser("verify", help="run all 9 OD-F output contract checks on an exported package directory")
+    x.add_argument("out_dir", help="exported package directory containing manifest.json")
+    x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_package_verify)
     return p
 
 

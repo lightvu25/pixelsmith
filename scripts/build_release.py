@@ -43,6 +43,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.clean",
     "pixelsmith.cli",
     "pixelsmith.compositor",
+    "pixelsmith.dither",
     "pixelsmith.export_layers",
     "pixelsmith.game_workflows",
     "pixelsmith.grid",

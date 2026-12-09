@@ -1,0 +1,154 @@
+{
+  "schema": "pixelsmith-scene/1",
+  "name": "greenhouse_demo",
+  "canvas": {
+    "width": 96,
+    "height": 64
+  },
+  "color_mode": "rgba",
+  "frames": 8,
+  "duration_ms": 120,
+  "loop": true,
+  "direction": "forward",
+  "pivot_norm": [0.5, 0.0],
+  "pivot_origin": "bottom_left",
+  "layers": [
+    {
+      "id": "sky_backdrop",
+      "name": "Sky Backdrop",
+      "kind": "gradient",
+      "z": 0,
+      "direction": "vertical",
+      "stops": [
+        { "pos": 0.0, "color": "#1c3344" },
+        { "pos": 0.45, "color": "#3a6672" },
+        { "pos": 0.78, "color": "#6b9984" },
+        { "pos": 1.0, "color": "#263d34" }
+      ],
+      "dither": {
+        "matrix": 4,
+        "levels": 8,
+        "strength": 0.85,
+        "anchor_uv": true
+      }
+    },
+    {
+      "id": "glasshouse_arch",
+      "name": "Glasshouse Architecture",
+      "kind": "pgrid",
+      "z": 1,
+      "source": "architecture.pgrid"
+    },
+    {
+      "id": "hanging_vines",
+      "name": "Hanging Vines",
+      "kind": "pgrid",
+      "z": 2,
+      "source": "vines.pgrid",
+      "operators": [
+        {
+          "kind": "wave_sway",
+          "axis": "x",
+          "anchor_edge": "top",
+          "anchor_lock_lines": 10,
+          "amplitude_px": 1.5,
+          "wavelength_px": 20.0,
+          "cycles_per_loop": 1
+        }
+      ]
+    },
+    {
+      "id": "morning_mist",
+      "name": "Morning Mist",
+      "kind": "fog",
+      "z": 3,
+      "color": [202, 236, 224, 124],
+      "band_y": 32,
+      "band_height": 28,
+      "density": 0.88,
+      "wisp_scale": 2,
+      "seed": 11,
+      "opacity": 185,
+      "blend_mode": "screen",
+      "dither": {
+        "matrix": 4,
+        "levels": 6,
+        "strength": 0.75,
+        "anchor_uv": true
+      },
+      "operators": [
+        {
+          "kind": "wrap_drift",
+          "dx_per_loop": 96,
+          "dy_per_loop": 0
+        }
+      ]
+    },
+    {
+      "id": "sunbeams",
+      "name": "Volumetric Sunbeams",
+      "kind": "sunlight",
+      "z": 4,
+      "color": [255, 242, 186, 118],
+      "opacity": 210,
+      "blend_mode": "addition",
+      "shafts": [
+        {
+          "x_top": 20,
+          "width_top": 12,
+          "x_bottom": 42,
+          "width_bottom": 22,
+          "y_top": 6,
+          "y_bottom": 60,
+          "top_alpha": 240,
+          "bottom_alpha": 45,
+          "edge_softness": 0.35
+        },
+        {
+          "x_top": 52,
+          "width_top": 14,
+          "x_bottom": 76,
+          "width_bottom": 24,
+          "y_top": 6,
+          "y_bottom": 62,
+          "top_alpha": 220,
+          "bottom_alpha": 35,
+          "edge_softness": 0.35
+        }
+      ],
+      "operators": [
+        {
+          "kind": "opacity_pulse",
+          "min_opacity": 165,
+          "max_opacity": 235,
+          "cycles_per_loop": 1
+        }
+      ]
+    },
+    {
+      "id": "pollen_motes",
+      "name": "Pollen Motes",
+      "kind": "particles",
+      "z": 5,
+      "count": 28,
+      "seed": 23,
+      "color": [255, 249, 206, 215],
+      "size_px": 1,
+      "drift_x": 16,
+      "drift_y": -64,
+      "twinkle_cycles": 1,
+      "blend_mode": "addition"
+    },
+    {
+      "id": "atmosphere_grade",
+      "name": "Atmosphere Vignette",
+      "kind": "post_processing",
+      "z": 6,
+      "color": [18, 28, 40, 88],
+      "vignette": 0.65,
+      "blend_mode": "multiply",
+      "separability": "independent_layer"
+    }
+  ],
+  "notes": "Original 96x64 8-frame botanical greenhouse showcase for pixelsmith-scene/1 and OD-F three-form export."
+}

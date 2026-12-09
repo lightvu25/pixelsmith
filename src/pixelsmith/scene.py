@@ -809,6 +809,45 @@ def render_scene_layers(
     }
 
 
+def composite_scene_frames(
+    spec: Dict[str, Any],
+    rendered: Dict[str, Any],
+) -> Tuple[List[np.ndarray], Dict[str, List[np.ndarray]]]:
+    """Composite rendered scene layers into full-canvas RGBA frames via shared `compositor.py`."""
+    from .compositor import CompositeLayerInput, composite_rgba_stack
+    from .output_package import _expand_to_canvas_rgba
+
+    w = int(spec["canvas"]["width"])
+    h = int(spec["canvas"]["height"])
+    n_frames = int(spec["frames"])
+    lframes: Dict[str, List[np.ndarray]] = {}
+    for ld in rendered["layers"]:
+        if ld.static:
+            full0 = _expand_to_canvas_rgba(ld.frames_rgba[0], w, h, ld.offset)
+            lframes[ld.id] = [full0] * n_frames
+        else:
+            lframes[ld.id] = [
+                _expand_to_canvas_rgba(ld.frames_rgba[fi], w, h, ld.offset)
+                for fi in range(n_frames)
+            ]
+    comp_frames: List[np.ndarray] = []
+    for fi in range(n_frames):
+        stack = [
+            CompositeLayerInput(
+                id=ld.id,
+                rgba=lframes[ld.id][fi],
+                z=ld.z,
+                visible=ld.visible,
+                opacity=ld.opacity,
+                cel_opacity=(ld.cel_opacities[fi] if ld.cel_opacities and fi < len(ld.cel_opacities) else 255),
+                blend_mode=ld.blend_mode,
+            )
+            for ld in rendered["layers"]
+        ]
+        comp_frames.append(composite_rgba_stack(w, h, stack))
+    return comp_frames, lframes
+
+
 def build_scene_package(
     spec_or_path: Dict[str, Any] | str | Path,
     out_dir: str | Path,

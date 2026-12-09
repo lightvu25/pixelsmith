@@ -77,4 +77,6 @@ Lint proves *consistency and structural invariants*, not artistic quality—alwa
 | Material ramps, directional lighting, pillow-shading, or dither policy | `references/palette-and-shading.md` |
 | Failure modes, provenance tracing, bounded repair scopes, or Choreography V1 checks | `references/pixel-art-failure-modes.md` |
 | Complete game-art references & task routing (UI, Background, Tilemap, ColorPalette, Material Rendering, Pixel Clusters Shading, Silhouette, Animation, VFX) | `references/visual-index.md` |
+| Declarative multi-layer scenes (`scene.json`), masks, Bayer dithering, fog/sunlight/particles, or `pixelsmith scene build` | `references/scene-animation.md` |
+| Engine-agnostic three-form output contract (composite + component PNGs + `.aseprite`) and `pixelsmith package verify` | `references/production-handoff.md` |
 | Unity import (PPU, pivots, events) or Aseprite handoff | `references/unity-export.md` |

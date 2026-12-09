@@ -169,3 +169,135 @@ def test_scene_rejects_path_escape_and_excessive_particles(tmp_path: Path):
             }
         )
     assert exc2.value.code == "invalid-spec-field"
+
+
+def test_scene_temporal_qa_catches_loop_seam_and_unanchored_dither_shimmer():
+    """R3 QA: catches non-periodic loop seam & unanchored dither crawl, passes clean anchored loops."""
+    from pixelsmith.qa import evaluate_scene_qa
+    from pixelsmith.scene import composite_scene_frames, render_scene_layers
+
+    # 1. Broken loop seam (dx_per_loop=20 on width=48 snaps by 28px at frame 5 -> 0) + unanchored dither!
+    bad_spec = validate_scene_spec(
+        {
+            "schema": SCENE_SCHEMA,
+            "name": "broken_fog",
+            "canvas": {"width": 48, "height": 32},
+            "frames": 6,
+            "duration_ms": 100,
+            "loop": True,
+            "layers": [
+                {
+                    "id": "mist",
+                    "kind": "gradient",
+                    "direction": "horizontal",
+                    "stops": [{"pos": 0.0, "color": "#102030"}, {"pos": 1.0, "color": "#d0e8f0"}],
+                    "dither": {"matrix": 4, "levels": 4, "strength": 1.0, "anchor_uv": False},
+                    "operators": [{"kind": "wrap_drift", "dx_per_loop": 18, "dy_per_loop": 0}],
+                }
+            ],
+        }
+    )
+    rend_bad = render_scene_layers(bad_spec)
+    comp_bad, lf_bad = composite_scene_frames(bad_spec, rend_bad)
+    qa_bad = evaluate_scene_qa(bad_spec, comp_bad, layer_frames=lf_bad, layer_meta=rend_bad["layer_meta"])
+    codes_bad = {f["code"] for f in qa_bad["findings"]}
+    assert "loop-seam-continuity" in codes_bad
+    assert "dither-shimmer" in codes_bad
+    assert qa_bad["tier3_heuristics"]["state"] == "WARNING"
+    assert qa_bad["tier4_artistic"]["state"] == "PENDING_HUMAN_REVIEW"
+
+    # 2. Fixed periodic wrap (dx_per_loop=48 == width) + anchored UVs -> 0 findings!
+    good_spec = validate_scene_spec(
+        {
+            "schema": SCENE_SCHEMA,
+            "name": "clean_fog",
+            "canvas": {"width": 48, "height": 32},
+            "frames": 6,
+            "duration_ms": 100,
+            "loop": True,
+            "layers": [
+                {
+                    "id": "mist",
+                    "kind": "fog",
+                    "color": [200, 232, 224, 140],
+                    "dither": {"matrix": 4, "levels": 5, "strength": 0.9, "anchor_uv": True},
+                    "operators": [{"kind": "wrap_drift", "dx_per_loop": 48, "dy_per_loop": 0}],
+                }
+            ],
+        }
+    )
+    rend_ok = render_scene_layers(good_spec)
+    comp_ok, lf_ok = composite_scene_frames(good_spec, rend_ok)
+    qa_ok = evaluate_scene_qa(good_spec, comp_ok, layer_frames=lf_ok, layer_meta=rend_ok["layer_meta"])
+    assert qa_ok["findings"] == []
+    assert qa_ok["tier3_heuristics"]["state"] == "PASS"
+
+
+def test_greenhouse_demo_cli_three_form_and_aseprite_split_layers(tmp_path: Path, capsys):
+    """End-to-end R3 showcase: `examples/greenhouse_demo` via CLI + OD-F + real Aseprite --split-layers."""
+    import subprocess
+    from pixelsmith.cli import main as cli_main
+
+    demo_scene = Path(__file__).resolve().parent.parent / "examples" / "greenhouse_demo" / "scene.json"
+    assert demo_scene.is_file()
+
+    # 1. `pixelsmith scene check --strict --json` passes with 0 temporal QA warnings
+    rc_chk = cli_main(["scene", "check", str(demo_scene), "--strict", "--json"])
+    out_chk = json.loads(capsys.readouterr().out)
+    assert rc_chk == 0, f"greenhouse_demo failed scene check: {out_chk}"
+    assert out_chk["tier3_heuristics"]["state"] == "PASS"
+
+    # 2. `pixelsmith scene build ... --apng --sheet --qa --json`
+    out_dir = tmp_path / "greenhouse_out"
+    ase_cli = _find_aseprite_cli()
+    build_argv = [
+        "scene",
+        "build",
+        str(demo_scene),
+        "-o",
+        str(out_dir),
+        "--apng",
+        "--sheet",
+        "--qa",
+        "--json",
+    ]
+    if ase_cli is not None:
+        build_argv.extend(["--aseprite-cli", str(ase_cli)])
+    rc_bld = cli_main(build_argv)
+    out_bld = json.loads(capsys.readouterr().out)
+    assert rc_bld == 0, f"greenhouse_demo build failed: {out_bld}"
+    assert out_bld["verification"]["passed"] is True
+    assert (out_dir / "greenhouse_demo.apng").is_file()
+    assert (out_dir / "greenhouse_demo.aseprite").is_file()
+
+    # 3. `pixelsmith package verify` CLI passes cleanly
+    ver_argv = ["package", "verify", str(out_dir), "--json"]
+    if ase_cli is not None:
+        ver_argv.extend(["--aseprite-cli", str(ase_cli)])
+    rc_ver = cli_main(ver_argv)
+    out_ver = json.loads(capsys.readouterr().out)
+    assert rc_ver == 0 and out_ver["passed"] is True
+    assert out_ver["layers"] == 7 and out_ver["frames"] == 8
+
+    # 4. Real Aseprite CLI `--split-layers` confirms every layer is independently editable!
+    if ase_cli is not None:
+        split_dir = tmp_path / "split"
+        split_dir.mkdir()
+        subprocess.run(
+            [
+                str(ase_cli),
+                "-b",
+                "--split-layers",
+                str(out_dir / "greenhouse_demo.aseprite"),
+                "--save-as",
+                str(split_dir / "{layer}_{frame000}.png"),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        emitted = sorted(p.name for p in split_dir.glob("*.png"))
+        assert len(emitted) == 7 * 8
+        assert any(name.startswith("Volumetric Sunbeams_") for name in emitted)
+        assert any(name.startswith("Morning Mist_") for name in emitted)
+

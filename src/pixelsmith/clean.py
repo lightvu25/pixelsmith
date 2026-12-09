@@ -164,7 +164,7 @@ def detect_scale(idx: np.ndarray, n_colors: int, max_scale: int = 48, threshold:
             dv = np.minimum(vx % s, s - (vx % s))
             dh = np.minimum(hy % s, s - (hy % s))
             edge_cap = float(v_cnt[dv <= tol].sum() + h_cnt[dh <= tol].sum()) / tot_edges
-            if edge_cap < 0.62:
+            if edge_cap < 0.50:
                 continue
         best = s
     return best
