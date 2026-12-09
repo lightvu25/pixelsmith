@@ -3,7 +3,7 @@
 `pixelsmith anim build` writes `NAME.png` (a sprite sheet) and `NAME.json` (frame rectangles,
 durations, tags, events, pixels-per-unit, pivot) next to each other.
 
-## Quick path (no package)
+## Importing into Unity
 
 1. Copy `NAME.png` and `NAME.json` into your Unity project's `Assets/`.
 2. Select the PNG in the Inspector and set:
@@ -11,14 +11,6 @@ durations, tags, events, pixels-per-unit, pivot) next to each other.
    - Pixels Per Unit: the `ppu` from your `style.json` (the JSON stores it)
    - Filter Mode: **Point (no filter)**; Compression: **None**; Generate Mip Maps: **off**
 3. Open the Sprite Editor and slice by **Grid By Cell Size** using `cellWidth` x `cellHeight` from the JSON.
-
-## Automatic path (optional editor script)
-
-`unity/` is a small Unity package. Install it through the Package Manager
-(**Add package from git URL**, `https://github.com/lightvu25/pixelsmith.git?path=/unity`)
-or copy `unity/Editor/PixelsmithPostprocessor.cs` into any `Editor/` folder.
-When a PNG has a sidecar `NAME.json` made by pixelsmith, it applies the settings above and slices
-the sheet. See `unity/README.md`; this script has not been compiled in CI, so report problems.
 
 ## Notes
 

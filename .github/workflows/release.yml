@@ -91,5 +91,5 @@ jobs:
             gh release create "$TAG" dist/release/* \
               --title "pixelsmith $TAG" \
               --generate-notes \
-              --notes "Curated release assets for pixelsmith $TAG: Python CLI wheel (\`pixelsmith-*.whl\`), standalone AI agent skill ZIP (\`pixelsmith-skill-v*.zip\`; requires separate CLI install), optional experimental Unity importer ZIP (\`pixelsmith-unity-experimental-v*.zip\`; not compiled or tested in CI), and \`SHA256SUMS.txt\`. GitHub source archives include the full repository for development."
+              --notes "Curated release assets for pixelsmith $TAG: Python CLI wheel (\`pixelsmith-*.whl\`), standalone AI agent skill ZIP (\`pixelsmith-skill-v*.zip\`; requires separate CLI install), and \`SHA256SUMS.txt\`. GitHub source archives include the full repository for development."
           fi

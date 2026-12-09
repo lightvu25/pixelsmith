@@ -1,8 +1,7 @@
-"""Wave 6 (WP6.2) Python-side Unity Importer Contract Tests.
+"""Python-side Unity Export Sheet and Layered Manifest Contract Tests.
 
 Verifies that Pixelsmith exported sheets (`NAME.json`) and layered manifests (`manifest.json`)
-satisfy every contract expected by `unity/Editor/PixelsmithPostprocessor.cs`,
-`unity/Editor/PixelsmithLayeredImporter.cs`, and `unity/Editor/PixelsmithClipBuilder.cs`.
+satisfy the structural, ordering, pivot, and animation-event contracts for game engine import.
 """
 from __future__ import annotations
 
@@ -12,34 +11,6 @@ from pathlib import Path
 from pixelsmith.anim import build_with_resolved
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def test_unity_package_and_editor_scripts_structure():
-    """Unity package manifest, asmdefs, upgraded ISpriteEditorDataProvider importer, and EditMode tests exist."""
-    pkg = json.loads((ROOT / "unity" / "package.json").read_text(encoding="utf-8"))
-    assert pkg["name"] == "com.pixelsmith.unity"
-    assert "com.unity.2d.sprite" in pkg["dependencies"]
-
-    asm = json.loads((ROOT / "unity" / "Editor" / "Pixelsmith.Editor.asmdef").read_text(encoding="utf-8"))
-    assert "Unity.2D.Sprite.Editor" in asm["references"]
-
-    post_cs = (ROOT / "unity" / "Editor" / "PixelsmithPostprocessor.cs").read_text(encoding="utf-8")
-    assert "ISpriteEditorDataProvider" in post_cs
-    assert "ISpriteNameFileIdDataProvider" in post_cs
-    assert "importer.spritesheet" not in post_cs  # Obsolete API fully removed!
-
-    layered_cs = (ROOT / "unity" / "Editor" / "PixelsmithLayeredImporter.cs").read_text(encoding="utf-8")
-    assert "pixelsmith-layer-manifest/1" in layered_cs
-    assert "pivot_norm_unity" in layered_cs
-    assert "Debug.LogError" in layered_cs
-
-    clip_cs = (ROOT / "unity" / "Editor" / "PixelsmithClipBuilder.cs").read_text(encoding="utf-8")
-    assert "ExpandPlaybackSequence" in clip_cs
-    assert "sortingOrder" in clip_cs
-    assert "AnimationUtility.SetAnimationEvents" in clip_cs
-
-    assert (ROOT / "unity" / "Tests" / "Editor" / "Pixelsmith.Editor.Tests.asmdef").is_file()
-    assert (ROOT / "unity" / "Tests" / "Editor" / "PixelsmithImporterTests.cs").is_file()
 
 
 def test_unity_manifest_and_sheet_contract_on_target_rigs(tmp_path: Path):

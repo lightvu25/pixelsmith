@@ -43,8 +43,7 @@ confidence_map.npy
 ref_analysis_4panel.png
 export_digest.json
 
-# Local unlicensed / oversized reference archives & untracked previews (OD-05 / M1A)
-skills/pixelsmith/references/visual/
+# Local reference archives & untracked previews (OD-05 / M1A)
 skills/pixelsmith/references/visual.zip
 examples/tree_enemy/master_x4.png
 

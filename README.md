@@ -39,13 +39,9 @@ unzip pixelsmith-skill-v<version>.zip -d .agent/skills/
 
 > **Note:** `pixelsmith-skill-v<version>.zip` contains only the skill prompt and references—it does **not** bundle the Python CLI. Install the `pixelsmith` CLI wheel (above) separately so your agent can run CLI commands.
 
-### 3. Optional Unity integration (Experimental)
+### 3. Release assets vs. full repository source archive
 
-Unity integration is **not** bundled into the CLI wheel or Skill ZIP. Download `pixelsmith-unity-experimental-v<version>.zip` from [GitHub Releases](https://github.com/lightvu25/pixelsmith/releases) (or see [`unity/`](unity/README.md) in the repository) to install `Editor/PixelsmithPostprocessor.cs` into Unity 2021.3+. This package is **experimental and not compiled or tested in CI**.
-
-### 4. Release assets vs. full repository source archive
-
-- **Curated Release assets** (`*.whl`, `pixelsmith-skill-v*.zip`, optional `pixelsmith-unity-experimental-v*.zip`, `SHA256SUMS.txt`) contain only the minimal runtime components end users need—no tests, examples, evaluation corpora, or planning docs.
+- **Curated Release assets** (`*.whl`, `pixelsmith-skill-v*.zip`, `SHA256SUMS.txt`) contain only the minimal runtime components end users need—no tests, examples, evaluation corpora, or planning docs.
 - **Full repository source** (GitHub's automatic `Source code` archives or `git clone`) includes the complete development tree (`tests/`, `examples/`, `evals/`, `fixtures/`, `prompts/`, `docs/plans/`, `.github/`):
 
 ```bash
@@ -153,7 +149,7 @@ To lint loose PNG frames or a GIF from any external tool: `pixelsmith anim lint-
 
 `anim build` writes `out/NAME.gif`, `out/NAME.png`, `out/NAME.json`, and `out/frames/*.png`:
 - **Aseprite:** Open `NAME.gif` directly (imports all frames and frame durations) or open `frames/NAME_00.png`.
-- **Unity:** Copy `NAME.png` + `NAME.json` into `Assets/`. Use Point filter, no compression, Multiple mode sliced by `cellWidth` × `cellHeight`, or use the optional experimental postprocessor in [`unity/`](unity/README.md) (details in [`references/unity-export.md`](skills/pixelsmith/references/unity-export.md)).
+- **Unity:** Copy `NAME.png` + `NAME.json` into `Assets/`. Use Point filter, no compression, Multiple mode sliced by `cellWidth` × `cellHeight` (details in [`references/unity-export.md`](skills/pixelsmith/references/unity-export.md)).
 
 For multi-part rigs and overlapping limbs, see [`skills/pixelsmith/references/anatomy-and-layers.md`](skills/pixelsmith/references/anatomy-and-layers.md):
 - **Semantic Anatomy (`M1`)**: `anatomy.json` + `.parts` distinguish **parts** (hierarchy, joints, attachment units, mirrors, contacts) from **render segments** (`layers.json` + `.segments` in `M2`), which route parts onto z-ordered layers with verified underpainting masks (`.mask`, inspected via 5-panel `pixelsmith layers preview`) so concealed bark/torso detail reveals cleanly when foreground limbs move.
@@ -178,7 +174,7 @@ For multi-part rigs and overlapping limbs, see [`skills/pixelsmith/references/an
 
 - **Lint checks consistency, not art taste.** Always inspect the rendered contact sheets, 5-panel `layers preview`, and `.gif` previews visually (and blind-test smoothness via [`evals/blind_pack.py`](evals/README.md)); heuristic checks do not judge silhouette appeal or rotational arcs on their own.
 - **Reference cleaning works best on flat backgrounds.** Pass `--size WxH` when an AI image has no true pixel grid, and prefer small hand-picked palettes over large auto-extracted ones.
-- **File-based handoff & platform notes.** Exports standard `.gif`, `.png`, layered PNGs, and `.json` (tested on Windows with Python 3.14; POSIX `dir_fd` paths exercised both on POSIX hosts when available and via deterministic simulation on Windows; native `.aseprite` writing is deferred and CI-compiled Unity tests are not included).
+- **File-based handoff & platform notes.** Exports standard `.gif`, `.png`, layered PNGs, and `.json` (tested on Windows with Python 3.14; POSIX `dir_fd` paths exercised both on POSIX hosts when available and via deterministic simulation on Windows; native `.aseprite` writing is deferred).
 - **Contributing & repo development:** Planned multi-step code changes use the workflow in [`prompts/`](prompts/README.md). Issues and PRs welcome—see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

@@ -102,10 +102,6 @@ def skill_zip_filename(version: str) -> str:
     return f"pixelsmith-skill-v{version}.zip"
 
 
-def unity_zip_filename(version: str) -> str:
-    return f"pixelsmith-unity-experimental-v{version}.zip"
-
-
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -204,36 +200,6 @@ def build_skill_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
     ).encode("utf-8")
     entries.append(("pixelsmith/INSTALL.txt", install_txt))
     return _write_deterministic_zip(out_dir / skill_zip_filename(version), entries)
-
-
-def build_unity_experimental_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
-    """Package optional experimental unity/ UPM integration separately."""
-    unity_dir = repo_root / "unity"
-    if not (unity_dir / "package.json").is_file():
-        raise FileNotFoundError(f"missing unity package.json: {unity_dir / 'package.json'}")
-
-    entries = [
-        (arcname, data)
-        for arcname, data in _collect_tree_entries(unity_dir, "pixelsmith-unity")
-        if "tests" not in [seg.lower() for seg in Path(arcname).parts[1:-1]]
-    ]
-    install_txt = (
-        f"Pixelsmith Unity Importer — Optional & Experimental (v{version})\n"
-        "===============================================================\n\n"
-        "STATUS: EXPERIMENTAL. Written without a Unity install and NOT compiled\n"
-        "or tested in CI. Unity compatibility has not been fully verified.\n\n"
-        "Prerequisites:\n"
-        "- Unity 2021.3+ (see package.json)\n"
-        "- Sprite sheets (NAME.png + sidecar NAME.json) generated separately\n"
-        "  by the pixelsmith Python CLI (not included in this archive).\n\n"
-        "Install options:\n"
-        "1. Most reliable: copy Editor/PixelsmithPostprocessor.cs into any Editor/\n"
-        "   folder in your Unity project.\n"
-        "2. Package Manager: extract this archive, open Window > Package Manager >\n"
-        "   + > Add package from disk..., and select pixelsmith-unity/package.json.\n"
-    ).encode("utf-8")
-    entries.append(("pixelsmith-unity/INSTALL.txt", install_txt))
-    return _write_deterministic_zip(out_dir / unity_zip_filename(version), entries)
 
 
 def write_checksums(out_dir: Path, artifacts: list[Path]) -> Path:
@@ -495,49 +461,6 @@ def verify_skill_zip(zip_path: Path, repo_root: Path) -> dict:
     return {"files": names, "referenced_files": refs}
 
 
-def verify_unity_zip(zip_path: Path, repo_root: Path) -> dict:
-    """Verify optional Unity ZIP preserves unity/ tree and experimental status."""
-    unity_src = repo_root / "unity"
-    expected_rel = sorted(
-        p.relative_to(unity_src).as_posix()
-        for p in unity_src.rglob("*")
-        if p.is_file()
-        and "__pycache__" not in p.parts
-        and "tests" not in [seg.lower() for seg in p.relative_to(unity_src).parts[:-1]]
-        and p.name not in SKIP_BASENAMES
-    )
-
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        names = sorted(zf.namelist())
-        _assert_no_forbidden_segments(names, FORBIDDEN_ARCHIVE_SEGMENTS, zip_path.name)
-        for name in names:
-            if not name.startswith("pixelsmith-unity/"):
-                raise ValueError(f"{zip_path.name} entry must reside under pixelsmith-unity/: {name!r}")
-
-        for rel in expected_rel:
-            arcname = f"pixelsmith-unity/{rel}"
-            if arcname not in names:
-                raise ValueError(f"{zip_path.name} missing {arcname}")
-            if zf.read(arcname) != (unity_src / rel).read_bytes():
-                raise ValueError(f"{zip_path.name} content mismatch for {arcname}")
-
-        if "pixelsmith-unity/INSTALL.txt" not in names:
-            raise ValueError(f"{zip_path.name} missing pixelsmith-unity/INSTALL.txt")
-
-        install_txt = zf.read("pixelsmith-unity/INSTALL.txt").decode("utf-8")
-        readme_md = zf.read("pixelsmith-unity/README.md").decode("utf-8")
-        if "experimental" not in install_txt.lower() or "not compiled or tested in ci" not in readme_md.lower():
-            raise ValueError("unity archive must preserve experimental notice")
-
-        with tempfile.TemporaryDirectory(prefix="pixelsmith-unity-verify-") as tmp:
-            zf.extractall(tmp)
-            extracted = Path(tmp) / "pixelsmith-unity"
-            if not (extracted / "package.json").is_file() or not (extracted / "Editor" / "PixelsmithPostprocessor.cs").is_file():
-                raise ValueError("extracted unity archive missing expected files")
-
-    return {"files": names}
-
-
 def verify_checksums(out_dir: Path, expected_artifacts: list[str] | None = None) -> dict[str, str]:
     """Recalculate and verify every SHA256SUMS.txt entry against out_dir files."""
     sums_path = out_dir / "SHA256SUMS.txt"
@@ -589,7 +512,6 @@ def run_packaging(
 
     wheel_path = out_dir / wheel_filename(version)
     skill_path = out_dir / skill_zip_filename(version)
-    unity_path = out_dir / unity_zip_filename(version)
 
     if not verify_only:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -597,19 +519,17 @@ def run_packaging(
             stale_zip.unlink()
         wheel_path = build_wheel(repo_root, out_dir, version, no_isolation=no_isolation)
         skill_path = build_skill_zip(repo_root, out_dir, version)
-        unity_path = build_unity_experimental_zip(repo_root, out_dir, version)
-        write_checksums(out_dir, [wheel_path, skill_path, unity_path])
+        write_checksums(out_dir, [wheel_path, skill_path])
 
     result: dict = {
         "version": version,
         "out_dir": str(out_dir),
-        "artifacts": [wheel_path.name, skill_path.name, unity_path.name],
+        "artifacts": [wheel_path.name, skill_path.name],
     }
     if verify or verify_only:
         result["checksums"] = verify_checksums(out_dir, result["artifacts"])
         result["wheel_contents"] = verify_wheel_contents(wheel_path, repo_root, version)
         result["skill_zip"] = verify_skill_zip(skill_path, repo_root)
-        result["unity_zip"] = verify_unity_zip(unity_path, repo_root)
         if not skip_venv:
             result["venv_validation"] = verify_wheel_in_clean_venv(wheel_path, version)
     return result

@@ -119,19 +119,6 @@ def test_skill_zip_supports_visual_references_and_keeps_assets_forbidden(tmp_pat
         mod.verify_skill_zip(z_bad_u, repo_bad_unity)
 
 
-def test_unity_experimental_zip_structure_and_status(tmp_path: Path):
-    mod = _load_release_mod()
-    version = mod.read_project_version(ROOT)
-    u1 = mod.build_unity_experimental_zip(ROOT, tmp_path / "u1", version)
-    u2 = mod.build_unity_experimental_zip(ROOT, tmp_path / "u2", version)
-    assert u1.name == f"pixelsmith-unity-experimental-v{version}.zip"
-    assert u1.read_bytes() == u2.read_bytes()
-    info = mod.verify_unity_zip(u1, ROOT)
-    assert "pixelsmith-unity/package.json" in info["files"]
-    assert "pixelsmith-unity/Editor/PixelsmithPostprocessor.cs" in info["files"]
-    assert "pixelsmith-unity/INSTALL.txt" in info["files"]
-
-
 def test_checksums_verification_and_tamper_failure(built_wheel: Path, tmp_path: Path):
     import shutil
 
@@ -141,17 +128,16 @@ def test_checksums_verification_and_tamper_failure(built_wheel: Path, tmp_path: 
     out.mkdir(parents=True, exist_ok=True)
     whl = shutil.copy2(built_wheel, out / built_wheel.name)
     skill_zip = mod.build_skill_zip(ROOT, out, version)
-    unity_zip = mod.build_unity_experimental_zip(ROOT, out, version)
-    mod.write_checksums(out, [whl, skill_zip, unity_zip])
+    mod.write_checksums(out, [whl, skill_zip])
 
-    parsed = mod.verify_checksums(out, [whl.name, skill_zip.name, unity_zip.name])
-    assert len(parsed) == 3
+    parsed = mod.verify_checksums(out, [whl.name, skill_zip.name])
+    assert len(parsed) == 2
 
     data = bytearray(skill_zip.read_bytes())
     data[-1] ^= 0xFF
     skill_zip.write_bytes(bytes(data))
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        mod.verify_checksums(out, [whl.name, skill_zip.name, unity_zip.name])
+        mod.verify_checksums(out, [whl.name, skill_zip.name])
 
 
 def test_release_workflow_depends_on_ci_and_guards_publish():
