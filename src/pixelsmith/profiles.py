@@ -310,6 +310,7 @@ def inspect_spec_for_routing(spec_path: str | Path) -> Dict[str, Any]:
         "has_layers": bool(raw.get("layers")),
         "has_choreography": bool(raw.get("choreography")),
         "has_visual_plan": bool(raw.get("visual_plan")),
+        "has_motion_plan": bool(raw.get("motion_plan")),
         "master": raw.get("master"),
         "visual_plan": raw.get("visual_plan"),
     }

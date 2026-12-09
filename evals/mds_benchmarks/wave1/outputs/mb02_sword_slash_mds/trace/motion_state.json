@@ -1,0 +1,111 @@
+{
+  "schema": "pixelsmith-motion-state/1",
+  "plan_path": "motion_plan.json",
+  "plan_sha256": "659af8ec79dbf32528e5e6422b08e54684c2680585310ca786ebc253a6971edb",
+  "execution_profile": "character_action",
+  "spring_states": {
+    "scarf_whip": {
+      "axis": "y",
+      "driver_part": "torso",
+      "trajectory_tiers": [
+        "tier1_rigid_transform",
+        "tier1_rigid_transform",
+        "tier2_transform_fallback",
+        "tier2_transform_fallback",
+        "tier2_transform_fallback",
+        "tier2_transform_fallback"
+      ],
+      "p": [
+        0,
+        0,
+        1,
+        1,
+        1,
+        1
+      ],
+      "y": [
+        0.0,
+        0.0,
+        0.295716,
+        1.271683,
+        0.436872,
+        0.397371
+      ],
+      "u": [
+        0.0,
+        0.0,
+        8.238184,
+        3.505163,
+        -5.818776,
+        4.233284
+      ],
+      "rel": [
+        0.0,
+        0.0,
+        -1.408568,
+        0.543365,
+        -1.126256,
+        -1.205258
+      ],
+      "q": [
+        0,
+        0,
+        -1,
+        0,
+        -1,
+        -1
+      ],
+      "periods": 1,
+      "cyclic_delta_px": 0.0,
+      "max_asym_px": 0.0
+    }
+  },
+  "field_samples": {},
+  "deform_stats": {
+    "scarf_shear": {
+      "kind": "anchored_shear",
+      "clipped_px": 0,
+      "occluded_px": 0,
+      "merged_px": 0,
+      "duplicated_px": 0,
+      "clamped_frames": []
+    }
+  },
+  "temporal_dag": {
+    "f0": [
+      "f0",
+      "f1",
+      "f2",
+      "f3",
+      "f4",
+      "f5"
+    ],
+    "f1": [
+      "f1",
+      "f2",
+      "f3",
+      "f4",
+      "f5"
+    ],
+    "f2": [
+      "f2",
+      "f3",
+      "f4",
+      "f5"
+    ],
+    "f3": [
+      "f3",
+      "f4",
+      "f5"
+    ],
+    "f4": [
+      "f4",
+      "f5"
+    ],
+    "f5": [
+      "f5"
+    ]
+  },
+  "warnings": [],
+  "post_validation_findings": []
+}

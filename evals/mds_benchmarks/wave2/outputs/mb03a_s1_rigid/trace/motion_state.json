@@ -1,0 +1,12 @@
+{
+  "schema": "pixelsmith-motion-state/1",
+  "plan_path": "motion_plan.json",
+  "plan_sha256": "cd38f251a0dd5607f8939e95cca9c9a136e7029fb7e105f2176b833aec8db397",
+  "execution_profile": "organic_environment",
+  "spring_states": {},
+  "field_samples": {},
+  "deform_stats": {},
+  "temporal_dag": {},
+  "warnings": [],
+  "post_validation_findings": []
+}

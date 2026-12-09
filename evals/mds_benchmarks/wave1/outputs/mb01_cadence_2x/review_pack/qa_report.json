@@ -1,0 +1,273 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "mb01_cadence_2x",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 1
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 14,
+    "indeterminate_count": 1
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    },
+    {
+      "check": "secondary-lag-absent",
+      "tier": "tier3_heuristics",
+      "reason": "choreography.json part_roles not provided; secondary lag heuristic INDETERMINATE"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "code": "unfilled-patch",
+      "message": "frame 6 (f3): patch file has no commands yet.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "unfilled-patch",
+      "message": "frame 7 (f3_sub): patch file has no commands yet.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "unfilled-patch",
+      "message": "frame 8 (f4): patch file has no commands yet.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "unfilled-patch",
+      "message": "frame 9 (f4_sub): patch file has no commands yet.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 1 (f0_sub) is identical to frame 0; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 3 (f1_sub) is identical to frame 2; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "redraw-suspected",
+      "message": "frame 3->4 changes 46% of the sprite (budget 45%). Patch only what moves; avoid redrawing the character.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 7 (f3_sub) is identical to frame 6; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 11 (f5_sub) is identical to frame 10; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1",
+      "coords": [
+        [
+          36,
+          23
+        ],
+        [
+          34,
+          29
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f1): 2 new 1px orphan pixel(s) not present in master (e.g. [(36, 23), (34, 29)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1_sub",
+      "coords": [
+        [
+          36,
+          23
+        ],
+        [
+          34,
+          29
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f1_sub): 2 new 1px orphan pixel(s) not present in master (e.g. [(36, 23), (34, 29)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          36,
+          24
+        ],
+        [
+          23,
+          39
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f2): 2 new 1px orphan pixel(s) not present in master (e.g. [(36, 24), (23, 39)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2_sub",
+      "coords": [
+        [
+          36,
+          24
+        ],
+        [
+          23,
+          39
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f2_sub): 2 new 1px orphan pixel(s) not present in master (e.g. [(36, 24), (23, 39)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "operator-quantization-chatter",
+      "op_id": "scarf_spring",
+      "frame": "f2_sub",
+      "message": "operator 'scarf_spring': 1px back-and-forth chatter at frame 5 (q=[0, -1, 0])."
+    }
+  ],
+  "metrics": {
+    "frames": 12,
+    "legacy_metrics": {
+      "frames": 12,
+      "total_ms": 1020,
+      "changed_ratio": [
+        0.0,
+        0.115,
+        0.0,
+        0.459,
+        0.017,
+        0.126,
+        0.0,
+        0.44,
+        0.017,
+        0.111,
+        0.0
+      ],
+      "areas": [
+        887,
+        887,
+        887,
+        887,
+        881,
+        881,
+        873,
+        873,
+        887,
+        887,
+        886,
+        886
+      ],
+      "baselines": [
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60,
+        60
+      ],
+      "centroid_x": [
+        30.14,
+        30.14,
+        30.14,
+        30.14,
+        30.41,
+        30.41,
+        30.13,
+        30.13,
+        30.14,
+        30.14,
+        30.13,
+        30.13
+      ],
+      "loop_seam": 0.111,
+      "durations": [
+        90,
+        90,
+        65,
+        65,
+        110,
+        110,
+        65,
+        65,
+        110,
+        110,
+        70,
+        70
+      ],
+      "reversals": [],
+      "active_channels": [
+        "c7_x",
+        "c7_y",
+        "c13_x",
+        "c13_y",
+        "c3_y",
+        "c12_x",
+        "c12_y",
+        "c11_x",
+        "c11_y",
+        "c14_y",
+        "c4_y",
+        "c2_y"
+      ]
+    },
+    "master_clusters": {
+      "opaque_px": 887,
+      "lone_px": 0,
+      "lone_ratio": 0.0,
+      "checker_2x2": 27,
+      "fill_ratio": 0.335,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

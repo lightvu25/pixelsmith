@@ -1,0 +1,46 @@
+{
+  "name": "mb03a_s2_wind_mds",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "motion_plan": "motion_plan.json",
+  "loop": true,
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 160,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "duration_ms": 140,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "duration_ms": 180,
+      "kind": "key"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "duration_ms": 160,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "duration_ms": 180,
+      "kind": "inbetween"
+    }
+  ]
+}

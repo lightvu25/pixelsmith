@@ -17,7 +17,7 @@ venv/
 *.tmp
 *.bak
 *.orig
-unity
+unity/
 
 # OS / IDE / AI Agent local dirs
 .DS_Store

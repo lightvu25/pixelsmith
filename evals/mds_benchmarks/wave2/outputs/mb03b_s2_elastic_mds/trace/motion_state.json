@@ -1,0 +1,21 @@
+{
+  "schema": "pixelsmith-motion-state/1",
+  "plan_path": "motion_plan.json",
+  "plan_sha256": "1fb508891c913335003fceb845c74737138bcd673077454a8d469ff6fc34f1f3",
+  "execution_profile": "organic_environment",
+  "spring_states": {},
+  "field_samples": {},
+  "deform_stats": {
+    "slime_elastic": {
+      "kind": "squash_stretch",
+      "clipped_px": 0,
+      "occluded_px": 0,
+      "merged_px": 30,
+      "duplicated_px": 30,
+      "clamped_frames": []
+    }
+  },
+  "temporal_dag": {},
+  "warnings": [],
+  "post_validation_findings": []
+}

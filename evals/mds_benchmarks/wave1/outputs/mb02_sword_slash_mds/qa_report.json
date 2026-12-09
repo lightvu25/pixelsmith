@@ -1,0 +1,257 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "mb02_sword_slash_mds",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 1
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 11,
+    "indeterminate_count": 2
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    },
+    {
+      "check": "loop-velocity-discontinuity",
+      "tier": "tier3_heuristics",
+      "reason": "animation is non-cyclic or pingpong; forward cyclic loop seam check not applicable"
+    },
+    {
+      "check": "secondary-lag-absent",
+      "tier": "tier3_heuristics",
+      "reason": "choreography.json part_roles not provided; secondary lag heuristic INDETERMINATE"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "code": "redraw-suspected",
+      "message": "frame 0->1 changes 51% of the sprite (budget 45%). Patch only what moves; avoid redrawing the character.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "redraw-suspected",
+      "message": "frame 1->2 changes 46% of the sprite (budget 45%). Patch only what moves; avoid redrawing the character.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "redraw-suspected",
+      "message": "frame 2->3 changes 63% of the sprite (budget 45%). Patch only what moves; avoid redrawing the character.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 4 (f4): 1 isolated pixel(s) flip and revert: (37,39).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "new-orphans",
+      "message": "frame 2 (f2) has 6 isolated pixels (frame 0 has 3).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "new-orphans",
+      "message": "frame 4 (f4) has 8 isolated pixels (frame 0 has 3).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1",
+      "coords": [
+        [
+          35,
+          37
+        ],
+        [
+          22,
+          38
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f1): 2 new 1px orphan pixel(s) not present in master (e.g. [(35, 37), (22, 38)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          31,
+          23
+        ],
+        [
+          31,
+          28
+        ],
+        [
+          22,
+          38
+        ]
+      ],
+      "count": 3,
+      "message": "frame (f2): 3 new 1px orphan pixel(s) not present in master (e.g. [(31, 23), (31, 28), (22, 38)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f3",
+      "coords": [
+        [
+          47,
+          37
+        ],
+        [
+          48,
+          37
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f3): 2 new 1px orphan pixel(s) not present in master (e.g. [(47, 37), (48, 37)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f4",
+      "coords": [
+        [
+          39,
+          34
+        ],
+        [
+          51,
+          37
+        ],
+        [
+          54,
+          38
+        ],
+        [
+          57,
+          39
+        ],
+        [
+          58,
+          40
+        ]
+      ],
+      "count": 5,
+      "message": "frame (f4): 5 new 1px orphan pixel(s) not present in master (e.g. [(39, 34), (51, 37), (54, 38), (57, 39), (58, 40)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "operator-quantization-chatter",
+      "op_id": "scarf_whip",
+      "frame": "f3",
+      "message": "operator 'scarf_whip': 1px back-and-forth chatter at frame 3 (q=[0, -1, 0])."
+    }
+  ],
+  "metrics": {
+    "frames": 6,
+    "legacy_metrics": {
+      "frames": 6,
+      "total_ms": 660,
+      "changed_ratio": [
+        0.513,
+        0.455,
+        0.632,
+        0.22,
+        0.195
+      ],
+      "areas": [
+        887,
+        875,
+        855,
+        882,
+        871,
+        884
+      ],
+      "baselines": [
+        60,
+        60,
+        60,
+        60,
+        60,
+        60
+      ],
+      "centroid_x": [
+        30.14,
+        29.25,
+        29.14,
+        31.24,
+        31.11,
+        31.11
+      ],
+      "loop_seam": null,
+      "durations": [
+        100,
+        80,
+        130,
+        140,
+        110,
+        100
+      ],
+      "reversals": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "active_channels": [
+        "cx",
+        "cy",
+        "span_x",
+        "span_y",
+        "lr_dy",
+        "c3_x",
+        "c3_y",
+        "c11_x",
+        "c11_y",
+        "c4_x",
+        "c4_y",
+        "c2_x",
+        "c2_y",
+        "c1_x",
+        "c1_y",
+        "c15_x",
+        "c8_x",
+        "c8_y"
+      ]
+    },
+    "master_clusters": {
+      "opaque_px": 887,
+      "lone_px": 0,
+      "lone_ratio": 0.0,
+      "checker_2x2": 27,
+      "fill_ratio": 0.335,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

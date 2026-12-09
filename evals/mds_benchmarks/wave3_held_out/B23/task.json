@@ -1,0 +1,8 @@
+{
+  "id": "B23",
+  "pilot_id": "P12",
+  "split": "held_out",
+  "track": "T4_animation",
+  "source_spec": "spec.json",
+  "description": "Held-out 32x32 M1 quadruped rig for blind cross-rig generalization"
+}

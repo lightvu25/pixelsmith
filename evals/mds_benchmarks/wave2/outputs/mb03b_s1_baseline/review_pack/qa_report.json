@@ -1,0 +1,206 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "mb03b_s1_baseline",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 2
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 5,
+    "indeterminate_count": 1
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "material-color-violation",
+      "tier": "tier2_contracts",
+      "reason": "missing visual_plan.json"
+    },
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    },
+    {
+      "check": "shading-direction",
+      "tier": "tier3_heuristics",
+      "reason": "missing visual_plan.json"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f0_1",
+      "coords": [
+        [
+          6,
+          9
+        ],
+        [
+          10,
+          9
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f0_1): 2 new 1px orphan pixel(s) not present in master (e.g. [(6, 9), (10, 9)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1_1",
+      "coords": [
+        [
+          1,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f1_1): 1 new 1px orphan pixel(s) not present in master (e.g. [(1, 14)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          1,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f2): 1 new 1px orphan pixel(s) not present in master (e.g. [(1, 14)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "pixel-conservation-anomaly",
+      "subcode": "isolated-patch-paint",
+      "frame": "f2",
+      "coords": [
+        [
+          0,
+          13
+        ],
+        [
+          0,
+          14
+        ],
+        [
+          1,
+          15
+        ],
+        [
+          15,
+          13
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          14,
+          15
+        ]
+      ],
+      "op_ref": "f2.patch:4",
+      "count": 6,
+      "message": "frame (f2): 6 isolated painted pixel(s) at [(0, 13), (0, 14), (1, 15), (15, 13), (15, 14), (14, 15)] via f2.patch:4."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2_1",
+      "coords": [
+        [
+          1,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f2_1): 1 new 1px orphan pixel(s) not present in master (e.g. [(1, 14)])."
+    }
+  ],
+  "metrics": {
+    "frames": 6,
+    "legacy_metrics": {
+      "frames": 6,
+      "total_ms": 970,
+      "changed_ratio": [
+        0.077,
+        0.222,
+        0.347,
+        0.294,
+        0.294
+      ],
+      "areas": [
+        130,
+        130,
+        144,
+        136,
+        122,
+        136
+      ],
+      "baselines": [
+        15,
+        15,
+        15,
+        15,
+        15,
+        15
+      ],
+      "centroid_x": [
+        7.5,
+        7.5,
+        7.5,
+        7.5,
+        7.5,
+        7.5
+      ],
+      "loop_seam": 0.074,
+      "durations": [
+        260,
+        90,
+        220,
+        90,
+        220,
+        90
+      ],
+      "reversals": [
+        2,
+        4
+      ],
+      "active_channels": [
+        "cy",
+        "span_y",
+        "c3_y",
+        "c4_y",
+        "c0_y"
+      ]
+    },
+    "master_clusters": {
+      "opaque_px": 130,
+      "lone_px": 2,
+      "lone_ratio": 0.0154,
+      "checker_2x2": 0,
+      "fill_ratio": 0.844,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

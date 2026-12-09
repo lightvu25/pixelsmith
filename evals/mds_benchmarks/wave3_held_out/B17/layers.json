@@ -1,0 +1,50 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "forbidden",
+  "segments_grid": "master.segments",
+  "layers": [
+    {
+      "id": "body_l",
+      "name": "Body",
+      "z": 10,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "front_l",
+      "name": "Front Arm",
+      "z": 20,
+      "visible": true,
+      "opacity": 255
+    }
+  ],
+  "segments": {
+    "seg_body": {
+      "part": "body",
+      "layer": "body_l",
+      "mirror_segment": null
+    },
+    "seg_head": {
+      "part": "head",
+      "layer": "body_l",
+      "mirror_segment": null
+    },
+    "seg_arm": {
+      "part": "arm",
+      "layer": "front_l",
+      "mirror_segment": null
+    }
+  },
+  "underpaint_contracts": [
+    {
+      "layer": "body_l",
+      "segment": "seg_body",
+      "underpaint_grid": "underpaint_body.pgrid",
+      "allowed_occluders": [
+        "seg_arm"
+      ],
+      "expected_coverage_mask": "underpaint_body.mask"
+    }
+  ]
+}

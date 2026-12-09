@@ -1,0 +1,192 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "mb03a_s2_wind_mds",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 1
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 9,
+    "indeterminate_count": 1
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    },
+    {
+      "check": "secondary-lag-absent",
+      "tier": "tier3_heuristics",
+      "reason": "choreography.json part_roles not provided; secondary lag heuristic INDETERMINATE"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 1 (f1): 1 isolated pixel(s) flip and revert: (54,16).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 2 (f2): 2 isolated pixel(s) flip and revert: (54,16), (35,63).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 3 (f3): 1 isolated pixel(s) flip and revert: (54,16).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "flicker",
+      "message": "frame 4 (f4): 1 isolated pixel(s) flip and revert: (54,16).",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f1",
+      "coords": [
+        [
+          75,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f1): 1 new 1px orphan pixel(s) not present in master (e.g. [(75, 14)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          94,
+          64
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f2): 1 new 1px orphan pixel(s) not present in master (e.g. [(94, 64)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f3",
+      "coords": [
+        [
+          75,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f3): 1 new 1px orphan pixel(s) not present in master (e.g. [(75, 14)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f5",
+      "coords": [
+        [
+          75,
+          14
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f5): 1 new 1px orphan pixel(s) not present in master (e.g. [(75, 14)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "op_id": "vine_ripple",
+      "part": "hanging_vines",
+      "coords": [
+        [
+          94,
+          64
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f2) 'vine_ripple' (hanging_vines): created 1 new same-color 8-conn orphan(s) at [(94, 64)]."
+    }
+  ],
+  "metrics": {
+    "frames": 6,
+    "legacy_metrics": {
+      "frames": 6,
+      "total_ms": 960,
+      "changed_ratio": [
+        0.014,
+        0.015,
+        0.021,
+        0.013,
+        0.01
+      ],
+      "areas": [
+        6655,
+        6655,
+        6655,
+        6655,
+        6655,
+        6655
+      ],
+      "baselines": [
+        121,
+        121,
+        121,
+        121,
+        121,
+        121
+      ],
+      "centroid_x": [
+        64.05,
+        64.05,
+        64.06,
+        64.06,
+        64.06,
+        64.06
+      ],
+      "loop_seam": 0.016,
+      "durations": [
+        160,
+        140,
+        180,
+        160,
+        140,
+        180
+      ],
+      "reversals": [],
+      "active_channels": []
+    },
+    "master_clusters": {
+      "opaque_px": 6655,
+      "lone_px": 3,
+      "lone_ratio": 0.0005,
+      "checker_2x2": 153,
+      "fill_ratio": 0.612,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

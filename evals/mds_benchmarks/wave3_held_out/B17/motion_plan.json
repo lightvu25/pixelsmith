@@ -1,0 +1,23 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_action",
+  "motion_layers": [
+    "primary",
+    "secondary_follow_through"
+  ],
+  "operators": [
+    {
+      "id": "b17_arm_slide_cycle",
+      "kind": "cycle_driver",
+      "part": "body",
+      "offsets": {
+        "f0": [
+          0,
+          0
+        ]
+      },
+      "with_children": true,
+      "collision_policy": "under"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "frames": 6,
+  "qa_summary": {
+    "tier1_invariants": {
+      "state": "PASS",
+      "count": 0
+    },
+    "tier2_contracts": {
+      "state": "INDETERMINATE",
+      "count": 0,
+      "indeterminate_count": 1
+    },
+    "tier3_heuristics": {
+      "state": "WARNING",
+      "count": 9,
+      "indeterminate_count": 0
+    },
+    "tier4_artistic": {
+      "state": "PENDING_HUMAN_REVIEW",
+      "code": "pending-human-review",
+      "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+    }
+  },
+  "review_pack": "d:\\pixelsmith\\evals\\mds_benchmarks\\baselines\\mb02_sword_slash\\review_pack\\index.html"
+}

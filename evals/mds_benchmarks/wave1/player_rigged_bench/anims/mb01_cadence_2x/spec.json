@@ -1,0 +1,133 @@
+{
+  "name": "mb01_cadence_2x",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "choreography": "choreography.json",
+  "loop": true,
+  "anchor": "bottom",
+  "ppu": 32,
+  "pivot": "bottom",
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "key"
+    },
+    {
+      "id": "f0_sub",
+      "base": "master",
+      "duration_ms": 90,
+      "kind": "inbetween",
+      "between": [
+        "f0",
+        "f0"
+      ]
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "duration_ms": 65,
+      "kind": "inbetween",
+      "patch": "f1.patch",
+      "between": [
+        "f0",
+        "f2"
+      ]
+    },
+    {
+      "id": "f1_sub",
+      "base": "f0",
+      "duration_ms": 65,
+      "kind": "inbetween",
+      "between": [
+        "f1",
+        "f1"
+      ],
+      "patch": "f1.patch"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "duration_ms": 110,
+      "kind": "key",
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f2_sub",
+      "base": "f0",
+      "duration_ms": 110,
+      "kind": "inbetween",
+      "between": [
+        "f2",
+        "f2"
+      ],
+      "patch": "f2.patch"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "duration_ms": 65,
+      "kind": "inbetween",
+      "patch": "f3.patch",
+      "between": [
+        "f2",
+        "f4"
+      ]
+    },
+    {
+      "id": "f3_sub",
+      "base": "f0",
+      "duration_ms": 65,
+      "kind": "inbetween",
+      "between": [
+        "f3",
+        "f3"
+      ],
+      "patch": "f3.patch"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "duration_ms": 110,
+      "kind": "key",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f4_sub",
+      "base": "f0",
+      "duration_ms": 110,
+      "kind": "inbetween",
+      "between": [
+        "f4",
+        "f4"
+      ],
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "duration_ms": 70,
+      "kind": "inbetween",
+      "patch": "f5.patch",
+      "between": [
+        "f4",
+        "f0"
+      ]
+    },
+    {
+      "id": "f5_sub",
+      "base": "f0",
+      "duration_ms": 70,
+      "kind": "inbetween",
+      "between": [
+        "f5",
+        "f5"
+      ],
+      "patch": "f5.patch"
+    }
+  ],
+  "motion_plan": "motion_plan.json"
+}

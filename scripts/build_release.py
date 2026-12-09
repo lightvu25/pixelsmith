@@ -44,6 +44,8 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.grid",
     "pixelsmith.layers",
     "pixelsmith.lint",
+    "pixelsmith.motion_ops",
+    "pixelsmith.motion_plan",
     "pixelsmith.palette",
     "pixelsmith.patch",
     "pixelsmith.retime",

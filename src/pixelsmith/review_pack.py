@@ -94,6 +94,16 @@ def compute_build_input_hashes(
             pp = (spec.dir / fs.patch).resolve()
             if pp.is_file():
                 hashes[f"patch:{fs.patch}"] = canonical_sha256(pp)
+        ov_p = getattr(fs, "override_patch", None)
+        if ov_p:
+            op_file = (spec.dir / ov_p).resolve()
+            if op_file.is_file():
+                hashes[f"override_patch:{ov_p}"] = canonical_sha256(op_file)
+    mp_rel = getattr(spec, "motion_plan", None)
+    if mp_rel:
+        mp_file = (spec.dir / mp_rel).resolve()
+        if mp_file.is_file():
+            hashes["motion_plan.json"] = canonical_sha256(mp_file)
     return hashes
 
 
@@ -380,7 +390,7 @@ def generate_review_pack(
   <div class="panel"><h3>Contact Sheet</h3><img class="sheet-img" src="{contact_b64}" alt="contact sheet"></div>
   <div class="panel"><h3>Key-Pose Silhouette Strip (1x + Zoomed)</h3><img class="sheet-img" src="{sil_b64}" alt="silhouettes"></div>
   <div class="panel"><h3>Standard Frame Diff</h3>{f'<img class="sheet-img" src="{diff_b64}" alt="diff">' if diff_b64 else '<em>Single frame</em>'}</div>
-  <div class="panel"><h3>Provenance Motion-Compensated Diff</h3>{f'<img class="sheet-img" src="{mcdiff_b64}" alt="mc diff">' if mcdiff_b64 else '<em>Single frame</em>'}</div>
+  <div class="panel"><h3>Provenance Motion-Compensated Diff</h3><div style="font-size:11px;opacity:.8;margin-bottom:4px;">gray=rigid | blue=LOCAL_DEFORM | magenta=PAINT/COPY | yellow=RECOLOR | teal=UNDERPAINT_REVEAL | orange=VFX | red=UNKNOWN</div>{f'<img class="sheet-img" src="{mcdiff_b64}" alt="mc diff">' if mcdiff_b64 else '<em>Single frame</em>'}</div>
 </div>
 
 <div class="grid-2">

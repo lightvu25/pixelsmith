@@ -31,6 +31,7 @@ LINEAGE_PATCH_COPY = 6
 LINEAGE_RESTORE_FILL = 7
 LINEAGE_VFX_SMEAR = 8
 LINEAGE_UNKNOWN = 9
+LINEAGE_LOCAL_DEFORM = 10
 
 LINEAGE_NAMES: Dict[int, str] = {
     LINEAGE_EMPTY: "EMPTY",
@@ -43,6 +44,7 @@ LINEAGE_NAMES: Dict[int, str] = {
     LINEAGE_RESTORE_FILL: "RESTORE_FILL",
     LINEAGE_VFX_SMEAR: "VFX_SMEAR",
     LINEAGE_UNKNOWN: "UNKNOWN",
+    LINEAGE_LOCAL_DEFORM: "LOCAL_DEFORM",
 }
 
 
@@ -65,9 +67,12 @@ class OperationRecord:
     dx: int = 0
     dy: int = 0
     affected_px: int = 0
+    motion_op_id: Optional[str] = None
+    params: Optional[Dict[str, Any]] = None
+    parent_op_ids: Optional[List[int]] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "op_id": self.op_id,
             "stable_op_id": self.stable_op_id,
             "frame_id": self.frame_id,
@@ -81,6 +86,13 @@ class OperationRecord:
             "dy": self.dy,
             "affected_px": self.affected_px,
         }
+        if self.motion_op_id is not None:
+            d["motion_op_id"] = self.motion_op_id
+        if self.params is not None:
+            d["params"] = dict(self.params)
+        if self.parent_op_ids is not None:
+            d["parent_op_ids"] = list(self.parent_op_ids)
+        return d
 
 
 class BuildOpTable:
@@ -92,10 +104,12 @@ class BuildOpTable:
         *,
         base_dag: Optional[Dict[str, Optional[str]]] = None,
         input_hashes: Optional[Dict[str, str]] = None,
+        temporal_dag: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         self.spec_name = spec_name
         self.base_dag: Dict[str, Optional[str]] = dict(base_dag or {})
         self.input_hashes: Dict[str, str] = dict(input_hashes or {})
+        self.temporal_dag: Dict[str, List[str]] = {k: list(v) for k, v in (temporal_dag or {}).items()}
         self.ops: List[OperationRecord] = []
         self.repair_history: List[Dict[str, Any]] = []
         self._by_id: Dict[int, OperationRecord] = {}
@@ -121,6 +135,9 @@ class BuildOpTable:
         dx: int = 0,
         dy: int = 0,
         affected_px: int = 0,
+        motion_op_id: Optional[str] = None,
+        params: Optional[Dict[str, Any]] = None,
+        parent_op_ids: Optional[Sequence[int]] = None,
     ) -> int:
         op_id = len(self.ops)
         stable = compute_stable_op_id(frame_id, source_file, op_id, canonical_cmd)
@@ -137,6 +154,9 @@ class BuildOpTable:
             dx=int(dx),
             dy=int(dy),
             affected_px=int(affected_px),
+            motion_op_id=motion_op_id,
+            params=dict(params) if params is not None else None,
+            parent_op_ids=[int(x) for x in parent_op_ids] if parent_op_ids is not None else None,
         )
         self.ops.append(rec)
         self._by_id[op_id] = rec
@@ -146,7 +166,7 @@ class BuildOpTable:
         return self._by_id.get(int(op_id))
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        d = {
             "schema": TRACE_OPS_SCHEMA,
             "spec_name": self.spec_name,
             "base_dag": dict(self.base_dag),
@@ -154,6 +174,9 @@ class BuildOpTable:
             "ops": [op.to_dict() for op in self.ops],
             "repair_history": list(self.repair_history),
         }
+        if self.temporal_dag:
+            d["temporal_dag"] = {k: list(v) for k, v in self.temporal_dag.items()}
+        return d
 
 
 @dataclass
@@ -420,6 +443,53 @@ class PixelLineageLayer:
             self.hop_count[ty, tx] = 0
             self.revealed_by_op_id[ty, tx] = 0
 
+    def apply_warp_cells(
+        self,
+        lifted_src: Sequence[Tuple[int, int]],
+        dst_to_src: Dict[Tuple[int, int], Tuple[int, int]],
+        op_id: int,
+    ) -> None:
+        """Record a non-rigid local warp (1-to-1 shear/wave, many-to-1 squash, or 1-to-many stretch).
+
+        Preserves Frame-0 `root_origin_xy`/`part`/`layer`/`hop_count` while tagging master-origin
+        pixels as `LINEAGE_LOCAL_DEFORM` (10) and tagging vacated source cells with `op_id`.
+        """
+        if not lifted_src and not dst_to_src:
+            return
+        oid = np.uint32(op_id)
+        needed_src = set(lifted_src) | set(dst_to_src.values())
+        snap = {}
+        for sx, sy in needed_src:
+            snap[(sx, sy)] = (
+                int(self.lineage_class[sy, sx]),
+                int(self.root_origin_xy[sy, sx, 0]),
+                int(self.root_origin_xy[sy, sx, 1]),
+                int(self.root_origin_part[sy, sx]),
+                int(self.root_origin_layer[sy, sx]),
+                int(self.hop_count[sy, sx]),
+            )
+        for sx, sy in lifted_src:
+            self.lineage_class[sy, sx] = LINEAGE_EMPTY
+            self.op_id_grid[sy, sx] = oid
+            self.root_origin_xy[sy, sx] = (-1, -1)
+            self.root_origin_part[sy, sx] = -1
+            self.root_origin_layer[sy, sx] = -1
+            self.hop_count[sy, sx] = 0
+            self.revealed_by_op_id[sy, sx] = 0
+        for (tx, ty), src_xy in dst_to_src.items():
+            scls, ox, oy, opart, olay, ohop = snap[src_xy]
+            self.op_id_grid[ty, tx] = oid
+            self.lineage_class[ty, tx] = (
+                LINEAGE_LOCAL_DEFORM
+                if scls in (LINEAGE_MASTER_RIGID, LINEAGE_MASTER_DISPLACED, LINEAGE_LOCAL_DEFORM)
+                else np.uint8(scls)
+            )
+            self.root_origin_xy[ty, tx] = (ox, oy)
+            self.root_origin_part[ty, tx] = np.int16(opart)
+            self.root_origin_layer[ty, tx] = np.int16(olay)
+            self.hop_count[ty, tx] = np.uint16(ohop)
+            self.revealed_by_op_id[ty, tx] = 0
+
     def apply_restore_cells(
         self,
         cells: Sequence[Tuple[int, int, int, int, int]],  # (px, py, root_x, root_y, root_part_idx)
@@ -551,12 +621,20 @@ def save_trace_bundle(
     spec,
     frames: Sequence[Any],
     op_table: BuildOpTable,
+    *,
+    motion_ctx: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Write `trace/op_table.json` and compact delta-encoded `trace/<name>_kk.ptrace.npz` per frame."""
     tdir = Path(out_dir) / "trace"
     tdir.mkdir(parents=True, exist_ok=True)
     ops_path = tdir / "op_table.json"
     ops_path.write_text(json.dumps(op_table.to_dict(), indent=2) + "\n", encoding="utf-8")
+
+    motion_state_path: Optional[str] = None
+    if motion_ctx is not None:
+        mp = tdir / "motion_state.json"
+        mp.write_text(json.dumps(motion_ctx.to_dict(), indent=2) + "\n", encoding="utf-8")
+        motion_state_path = str(mp)
 
     npz_paths: List[str] = []
     for idx, rf in enumerate(frames):
@@ -583,7 +661,7 @@ def save_trace_bundle(
         np.savez_compressed(str(fp), **payload)
         npz_paths.append(str(fp))
 
-    return {"op_table": str(ops_path), "frames": npz_paths}
+    return {"op_table": str(ops_path), "frames": npz_paths, "motion_state": motion_state_path}
 
 
 def load_trace_frame(path: str | Path) -> PixelLineageLayer:
@@ -619,6 +697,7 @@ def write_mc_diff_sheet(frames: Sequence[Any], path: str | Path, scale: int) -> 
 
     Color key:
       - dim neutral gray: rigid/displaced master pixels matching root color (motion accounted for)
+      - soft blue (90,170,255): procedural LOCAL_DEFORM (shear/squash/wave)
       - magenta (255,0,255): genuine PATCH_PAINT / PATCH_COPY
       - yellow  (255,220,0): in-place PATCH_RECOLOR
       - teal    (0,210,190): UNDERPAINT_REVEAL / RESTORE_FILL
@@ -658,19 +737,21 @@ def write_mc_diff_sheet(frames: Sequence[Any], path: str | Path, scale: int) -> 
         non_rigid_cnt = 0
         if lin is not None:
             cls = lin.lineage_class
+            m_deform = op & (cls == LINEAGE_LOCAL_DEFORM)
             m_paint = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
             m_recol = op & (cls == LINEAGE_PATCH_RECOLOR)
             m_rev = op & ((cls == LINEAGE_UNDERPAINT_REVEAL) | (cls == LINEAGE_RESTORE_FILL))
             m_vfx = op & (cls == LINEAGE_VFX_SMEAR)
             m_unk = op & ((cls == LINEAGE_UNKNOWN) | (cls == LINEAGE_EMPTY))
             m_erase = (~op) & (prev_g.data >= 0) & (lin.op_id_grid > 0)
+            faded[m_deform] = (90, 170, 255, 255)
             faded[m_paint] = (255, 0, 255, 255)
             faded[m_recol] = (255, 220, 0, 255)
             faded[m_rev] = (0, 210, 190, 255)
             faded[m_vfx] = (255, 140, 0, 255)
             faded[m_erase] = (0, 200, 255, 255)
             faded[m_unk] = (255, 30, 30, 255)
-            non_rigid_cnt = int((m_paint | m_recol | m_rev | m_vfx | m_unk).sum())
+            non_rigid_cnt = int((m_deform | m_paint | m_recol | m_rev | m_vfx | m_unk).sum())
         else:
             changed = prev_g.data != cur_g.data
             faded[changed & op] = (255, 0, 255, 255)
@@ -860,6 +941,10 @@ def format_trace_query(res: Dict[str, Any]) -> str:
             f"root={root_s}",
             f"op={op_s}",
         ])
+        if op and op.get("motion_op_id"):
+            parts.append(f"motion_op={op['motion_op_id']}")
+        if op and op.get("params") is not None:
+            parts.append(f"params={json.dumps(op['params'], sort_keys=True, separators=(',', ':'))}")
         if c["revealed_by"]:
             rb = c["revealed_by"]
             parts.append(f"revealed_by={rb['source_file']}:{rb['line_no']}({rb['canonical_cmd']})")

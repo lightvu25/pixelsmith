@@ -30,6 +30,7 @@ from .lint import lint_grid
 from .palette import CHARSET, to_hex
 from .provenance import (
     LINEAGE_EMPTY,
+    LINEAGE_LOCAL_DEFORM,
     LINEAGE_MASTER_DISPLACED,
     LINEAGE_MASTER_RIGID,
     LINEAGE_PATCH_COPY,
@@ -57,10 +58,15 @@ _TIER1_CODES = {
     "missing-frame-parts",
     "palette-too-large",
     "empty-sprite",
+    "deform-hole-created",
 }
 
 _TIER2_CODES = {
     "material-color-violation",
+    "material-deform-violation",
+    "deform-connectivity-broken",
+    "motion-layer-collision",
+    "motion-out-of-bounds",
     "grip-contact-insufficient",
     "repair-scope-violation",
     "downstream-base-regression",
@@ -708,6 +714,9 @@ def evaluate_anim_qa(
     scope_dir: Optional[Path] = None,
     acceptance_path: Optional[str | Path] = None,
     ignored_codes: Sequence[str] = (),
+    motion_ctx: Optional[Any] = None,
+    motion_plan: Optional[Dict[str, Any]] = None,
+    choreo: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run four-tier epistemic QA across a resolved animation (with provenance when available)."""
     findings: List[Dict[str, Any]] = []
@@ -799,7 +808,9 @@ def evaluate_anim_qa(
             s_canvas = rf.m2_state.s_canvas if rf.m2_state is not None else (rf.m1_state.s_canvas if rf.m1_state is not None else 1)
             if s_canvas == 1:
                 valid_root = (lin.root_origin_part >= 0) & (p_grid >= 0) & (
-                    (lin.lineage_class == LINEAGE_MASTER_RIGID) | (lin.lineage_class == LINEAGE_MASTER_DISPLACED)
+                    (lin.lineage_class == LINEAGE_MASTER_RIGID)
+                    | (lin.lineage_class == LINEAGE_MASTER_DISPLACED)
+                    | (lin.lineage_class == LINEAGE_LOCAL_DEFORM)
                 )
                 swapped = valid_root & (p_grid != lin.root_origin_part)
                 if op_table is not None:
@@ -908,7 +919,9 @@ def evaluate_anim_qa(
         # so symmetric hand-drawn squash/stretch contours do not false-positive.
         if lin is not None:
             cls = lin.lineage_class
-            has_rig_or_disp = (spec.anatomy_spec is not None) or bool((op & (cls == LINEAGE_MASTER_DISPLACED)).any())
+            has_rig_or_disp = (spec.anatomy_spec is not None) or bool(
+                (op & ((cls == LINEAGE_MASTER_DISPLACED) | (cls == LINEAGE_LOCAL_DEFORM))).any()
+            )
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
             # 1) Small isolated PATCH_PAINT (1-4px) painted via set/at onto a rigged or rigidly-displaced frame
             paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
@@ -1025,6 +1038,21 @@ def evaluate_anim_qa(
         cl_f, _ = check_cluster_and_silhouette(g, visual_plan, frame_id=fid, baseline_lone_ratio=base_lone_ratio)
         findings.extend(cl_f)
 
+    # 2b. Motion Operator System QA (only active when motion_plan or motion_ctx is supplied)
+    eff_plan = motion_plan if motion_plan is not None else getattr(spec, "motion_plan_spec", None)
+    if eff_plan is not None or motion_ctx is not None:
+        m_f, m_ind = _evaluate_motion_qa(
+            spec,
+            frames,
+            motion_plan=eff_plan,
+            motion_ctx=motion_ctx,
+            visual_plan=visual_plan,
+            choreo=choreo,
+            exempt_1px=exempt_1px,
+        )
+        findings.extend(m_f)
+        indeterminate.extend(m_ind)
+
     # 3. Repair Scope Lock verification (Tier-2)
     repair_report = None
     if repair_scope is not None and before_snapshot is not None:
@@ -1076,6 +1104,145 @@ def evaluate_anim_qa(
             "repair_scope": repair_report["history_entry"] if repair_report else None,
         },
     )
+
+
+def _evaluate_motion_qa(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    motion_plan: Optional[Dict[str, Any]],
+    motion_ctx: Optional[Any],
+    visual_plan: Optional[Dict[str, Any]],
+    choreo: Optional[Dict[str, Any]],
+    exempt_1px: Set[Tuple[int, int]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Evaluate MDS T1/T2 invariants and calibrated T3 motion heuristics."""
+    from .motion_plan import check_rigid_material_vetoes
+
+    findings: List[Dict[str, Any]] = []
+    indet: List[Dict[str, Any]] = []
+
+    if motion_plan is not None:
+        veto_f, veto_ind = check_rigid_material_vetoes(motion_plan, visual_plan)
+        findings.extend(veto_f)
+        indet.extend(veto_ind)
+
+    if motion_ctx is not None:
+        for pf in getattr(motion_ctx, "post_validation_findings", []):
+            findings.append(dict(pf))
+        for wr in getattr(motion_ctx, "warnings", []):
+            code = wr.get("code", "")
+            if code in ("pingpong-spring-asymmetry", "primary-op-overwritten-by-patch", "shear-slope-clamped"):
+                findings.append(dict(wr))
+
+        # operator-quantization-chatter: rapid >=3-step alternating +/-1px zigzag without driver reversal or frame event
+        for op_id, sdata in sorted(getattr(motion_ctx, "spring_states", {}).items()):
+            qs = list(sdata.get("q") or [])
+            ps = list(sdata.get("p") or [])
+            for k in range(3, len(qs)):
+                d1 = qs[k - 2] - qs[k - 3]
+                d2 = qs[k - 1] - qs[k - 2]
+                d3 = qs[k] - qs[k - 1]
+                if abs(d1) == 1 and d2 == -d1 and d3 == d1:
+                    ev_near = any(
+                        bool(getattr(frames[idx].spec, "events", None))
+                        for idx in (k - 2, k - 1, k)
+                        if 0 <= idx < len(frames)
+                    )
+                    p_steps = [ps[idx] - ps[idx - 1] for idx in (k - 2, k - 1, k) if 0 < idx < len(ps)]
+                    has_driver_rev = any(p_steps[i] * p_steps[i + 1] < 0 for i in range(len(p_steps) - 1))
+                    if not ev_near and not has_driver_rev:
+                        findings.append({
+                            "level": "warn",
+                            "tier": "tier3_heuristics",
+                            "code": "operator-quantization-chatter",
+                            "op_id": op_id,
+                            "frame": frames[k].spec.id if k < len(frames) else f"f{k}",
+                            "message": f"operator {op_id!r}: rapid 1px chatter at frame {k} (q={qs[k-3:k+1]}).",
+                        })
+                        break
+
+    # loop-velocity-discontinuity only when forward cyclic
+    if spec.loop and spec.direction != "pingpong":
+        if motion_ctx is not None:
+            for op_id, sdata in sorted(getattr(motion_ctx, "spring_states", {}).items()):
+                seam_res = float(sdata.get("cyclic_delta_px", 0.0))
+                if seam_res > 0.05:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "loop-velocity-discontinuity",
+                        "op_id": op_id,
+                        "seam_delta_px": round(seam_res, 4),
+                        "message": f"operator {op_id!r}: cyclic seam residual {seam_res:.4f}px exceeds 0.05px.",
+                    })
+    else:
+        indet.append({
+            "check": "loop-velocity-discontinuity",
+            "tier": "tier3_heuristics",
+            "reason": "animation is non-cyclic or pingpong; forward cyclic loop seam check not applicable",
+        })
+
+    # secondary-lag-absent requires choreo part_roles & >= 4 active frames with driver travel >= 2.0px
+    has_roles = isinstance(choreo, dict) and bool(choreo.get("part_roles"))
+    if not has_roles:
+        indet.append({
+            "check": "secondary-lag-absent",
+            "tier": "tier3_heuristics",
+            "reason": "choreography.json part_roles not provided; secondary lag heuristic INDETERMINATE",
+        })
+    elif motion_ctx is not None and len(frames) >= 4:
+        for op_id, sdata in sorted(getattr(motion_ctx, "spring_states", {}).items()):
+            ps = [float(v) for v in (sdata.get("p") or [])]
+            qs = [float(v) for v in (sdata.get("q") or [])]
+            if ps and (max(ps) - min(ps)) >= 2.0:
+                if qs and max(abs(q) for q in qs) == 0:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "secondary-lag-absent",
+                        "op_id": op_id,
+                        "message": f"operator {op_id!r}: driver traveled {max(ps)-min(ps):.1f}px but quantized secondary lag remained 0px.",
+                    })
+    else:
+        indet.append({
+            "check": "secondary-lag-absent",
+            "tier": "tier3_heuristics",
+            "reason": "insufficient active frames (<4) for secondary lag evaluation",
+        })
+
+    # cluster-noise-regression (delta lone-pixel ratio vs f0 excluding intentional_1px & VFX_SMEAR)
+    if len(frames) >= 2:
+        g0 = frames[0].grid
+        op0 = g0.data >= 0
+        n0 = max(1, int(op0.sum()))
+        o0 = _orphan_mask_8conn(g0.data)
+        c0 = sum(1 for py, px in zip(*np.nonzero(o0)) if (int(px), int(py)) not in exempt_1px)
+        r0 = c0 / float(n0)
+        for rf in frames[1:]:
+            lin = _frame_composite_lineage(rf)
+            opk = rf.grid.data >= 0
+            nk = max(1, int(opk.sum()))
+            ok = _orphan_mask_8conn(rf.grid.data)
+            ck = 0
+            for py, px in zip(*np.nonzero(ok)):
+                if (int(px), int(py)) in exempt_1px:
+                    continue
+                if lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR:
+                    continue
+                ck += 1
+            rk = ck / float(nk)
+            if rk - r0 > 0.025 and (ck - c0) >= 2:
+                findings.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "cluster-noise-regression",
+                    "frame": rf.spec.id,
+                    "delta_ratio": round(rk - r0, 4),
+                    "message": f"frame ({rf.spec.id}): unexempted lone-pixel ratio rose +{rk - r0:.3f} ({c0} -> {ck}px).",
+                })
+
+    return findings, indet
 
 
 def format_qa_report(rep: Dict[str, Any]) -> str:

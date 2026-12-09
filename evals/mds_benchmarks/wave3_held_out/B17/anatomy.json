@@ -1,0 +1,44 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {},
+  "parts": {
+    "body": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head": {
+      "parent": "body",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "arm": {
+      "parent": "body",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 4,
+      "area_tolerance": 0.25
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    },
+    "j_arm": {
+      "child": "arm",
+      "connectivity": 4,
+      "min_contact_edges": 4
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

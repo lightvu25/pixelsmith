@@ -1,0 +1,21 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "organic_environment",
+  "operators": [
+    {
+      "id": "slime_elastic",
+      "kind": "squash_stretch",
+      "anchor": "bottom",
+      "preserve_volume": true,
+      "frame_scales": {
+        "f0": 1.0,
+        "f0_1": 1.0,
+        "f1": 1.12,
+        "f1_1": 1.0,
+        "f2": 0.88,
+        "f2_1": 1.0
+      },
+      "bounds_policy": "clip"
+    }
+  ]
+}

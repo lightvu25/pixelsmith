@@ -1,0 +1,75 @@
+{
+  "name": "mb02_sword_slash_mds",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "choreography": "choreography.json",
+  "loop": false,
+  "anchor": "bottom",
+  "ppu": 32,
+  "pivot": "bottom",
+  "style": "snappy",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 100,
+      "kind": "key",
+      "note": "neutral guard stance"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 80,
+      "kind": "inbetween",
+      "between": [
+        "f0",
+        "f2"
+      ],
+      "note": "anticipation draw back"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 130,
+      "kind": "key",
+      "note": "anticipation high coil"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 140,
+      "kind": "key",
+      "events": [
+        "swing",
+        "hit"
+      ],
+      "note": "horizontal slash strike hit-stop"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 110,
+      "kind": "key",
+      "note": "low diagonal follow-through",
+      "override_patch": "overrides/f4_override.patch"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 100,
+      "kind": "inbetween",
+      "between": [
+        "f4",
+        "f0"
+      ],
+      "note": "recovery"
+    }
+  ],
+  "motion_plan": "motion_plan.json"
+}

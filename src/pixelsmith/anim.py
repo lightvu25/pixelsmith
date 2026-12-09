@@ -92,6 +92,7 @@ class FrameSpec:
     id: str
     base: Optional[str] = None
     patch: Optional[str] = None
+    override_patch: Optional[str] = None
     grid: Optional[str] = None
     duration_ms: int = 100
     events: List[str] = field(default_factory=list)
@@ -118,10 +119,12 @@ class AnimSpec:
     anatomy: Optional[str] = None
     layers: Optional[str] = None
     choreography: Optional[str] = None
+    motion_plan: Optional[str] = None
     workspace_root: Optional[Path] = None
     anatomy_spec: Optional[AnatomySpec] = None
     layers_spec: Optional[object] = None
     sprite_root: Optional[Path] = None
+    motion_plan_spec: Optional[dict] = None
 
     @property
     def dir(self) -> Path:
@@ -214,6 +217,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 id=fid,
                 base=f.get("base"),
                 patch=f.get("patch"),
+                override_patch=f.get("override_patch"),
                 grid=f.get("grid"),
                 duration_ms=int(f_dur),
                 events=list(f.get("events", [])),
@@ -252,6 +256,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         anatomy=anat_rel,
         layers=layers_rel,
         choreography=raw.get("choreography"),
+        motion_plan=raw.get("motion_plan"),
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
@@ -311,6 +316,41 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         spec.sprite_root = sprite_root
         if spec.choreography is not None:
             resolve_contained_file(res_dir_early, spec.choreography, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+        if spec.motion_plan is not None:
+            from .motion_plan import load_motion_plan
+
+            mp_p = resolve_contained_file(res_dir_early, spec.motion_plan, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+            for fs in frames:
+                if fs.override_patch is not None:
+                    resolve_contained_file(res_dir_early, fs.override_patch, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+            vp_obj: Optional[dict] = None
+            vp_cand = sprite_root / "visual_plan.json"
+            if vp_cand.is_file():
+                try:
+                    vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    vp_obj = None
+            spec.motion_plan_spec = load_motion_plan(
+                mp_p,
+                spec=spec,
+                visual_plan=vp_obj,
+                anatomy_spec=anat_spec,
+                layers_spec=spec.layers_spec,
+                strict_rigid_veto=True,
+            )
+    elif spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
+        from .motion_plan import load_motion_plan
+
+        if spec.motion_plan is not None:
+            mp_p = (p.parent / spec.motion_plan).resolve()
+            vp_obj = None
+            vp_cand = (p.parent / spec.master).resolve().parent / "visual_plan.json"
+            if vp_cand.is_file():
+                try:
+                    vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    vp_obj = None
+            spec.motion_plan_spec = load_motion_plan(mp_p, spec=spec, visual_plan=vp_obj, strict_rigid_veto=True)
     return spec
 
 
@@ -325,6 +365,36 @@ def resolve_frames_with_trace(spec: AnimSpec) -> Tuple[List[ResolvedFrame], Buil
     return frames, op_table
 
 
+def resolve_frames_with_motion_context(
+    spec: AnimSpec,
+    *,
+    trace_enabled: bool = False,
+    op_table: Optional[BuildOpTable] = None,
+    visual_plan: Optional[dict] = None,
+) -> Tuple[List[ResolvedFrame], Optional[object]]:
+    """Resolve frames and also return `MotionEvalContext` when motion ops are active."""
+    has_motion = (spec.motion_plan_spec is not None) or any(fs.override_patch is not None for fs in spec.frames)
+    if not has_motion:
+        return resolve_frames(spec, trace_enabled=trace_enabled, op_table=op_table), None
+    if trace_enabled and op_table is None:
+        op_table = _make_op_table(spec)
+    from .motion_ops import evaluate_motion_pipeline
+
+    if visual_plan is None and spec.sprite_root is not None:
+        vp_cand = spec.sprite_root / "visual_plan.json"
+        if vp_cand.is_file():
+            try:
+                visual_plan = json.loads(vp_cand.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                visual_plan = None
+    return evaluate_motion_pipeline(
+        spec,
+        spec.motion_plan_spec,
+        op_table=op_table if trace_enabled else None,
+        visual_plan=visual_plan,
+    )
+
+
 def resolve_frames(
     spec: AnimSpec,
     *,
@@ -333,6 +403,9 @@ def resolve_frames(
 ) -> List[ResolvedFrame]:
     if trace_enabled and op_table is None:
         op_table = _make_op_table(spec)
+    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        frames, _mctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
+        return frames
     if spec.layers_spec is not None:
         return _resolve_frames_m2(spec, op_table=op_table if trace_enabled else None)
     if spec.anatomy_spec is not None:
@@ -728,7 +801,12 @@ def build_with_resolved(
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
     op_table: Optional[BuildOpTable] = None
-    if trace_enabled:
+    motion_ctx: Optional[object] = None
+    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        if trace_enabled:
+            op_table = _make_op_table(spec)
+        frames, motion_ctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
+    elif trace_enabled:
         frames, op_table = resolve_frames_with_trace(spec)
     else:
         frames = resolve_frames(spec)
@@ -839,7 +917,7 @@ def build_with_resolved(
         trace_info = None
         mc_diff_path: Optional[Path] = None
         if trace_enabled and op_table is not None:
-            trace_info = save_trace_bundle(out, spec, frames, op_table)
+            trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx)
             if len(frames) >= 2:
                 mc_diff_path = out / f"{spec.name}_mcdiff.png"
                 write_mc_diff_sheet(frames, mc_diff_path, sc)
@@ -896,7 +974,7 @@ def build_with_resolved(
     trace_info = None
     mc_diff_path = None
     if trace_enabled and op_table is not None:
-        trace_info = save_trace_bundle(out, spec, frames, op_table)
+        trace_info = save_trace_bundle(out, spec, frames, op_table, motion_ctx=motion_ctx)
         if len(frames) >= 2:
             mc_diff_path = out / f"{spec.name}_mcdiff.png"
             write_mc_diff_sheet(frames, mc_diff_path, sc)

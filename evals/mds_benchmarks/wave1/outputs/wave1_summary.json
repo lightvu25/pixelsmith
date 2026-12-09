@@ -1,0 +1,592 @@
+{
+  "benchmarks": [
+    {
+      "anim": "mb01_s1_baseline",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ]
+      ],
+      "spring_q": {},
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s1_baseline\\mb01_s1_baseline_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s1_baseline\\review_pack\\mb01_s1_baseline_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s1_baseline\\review_pack\\mb01_s1_baseline_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s1_baseline\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb01_s2_primary",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ]
+      ],
+      "spring_q": {},
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s2_primary\\mb01_s2_primary_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s2_primary\\review_pack\\mb01_s2_primary_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s2_primary\\review_pack\\mb01_s2_primary_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s2_primary\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb01_s3_spring_rigid",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "operator-quantization-chatter",
+          "f3"
+        ]
+      ],
+      "spring_q": {
+        "scarf_spring": [
+          0,
+          0,
+          -1,
+          0,
+          1,
+          0
+        ]
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s3_spring_rigid\\mb01_s3_spring_rigid_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s3_spring_rigid\\review_pack\\mb01_s3_spring_rigid_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s3_spring_rigid\\review_pack\\mb01_s3_spring_rigid_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s3_spring_rigid\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb01_s4_spring_shear",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "operator-quantization-chatter",
+          "f3"
+        ]
+      ],
+      "spring_q": {
+        "scarf_spring": [
+          0,
+          0,
+          -1,
+          0,
+          1,
+          0
+        ]
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s4_spring_shear\\mb01_s4_spring_shear_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s4_spring_shear\\review_pack\\mb01_s4_spring_shear_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s4_spring_shear\\review_pack\\mb01_s4_spring_shear_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_s4_spring_shear\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb01_cadence_1x",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "no-ease",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "operator-quantization-chatter",
+          "f3"
+        ]
+      ],
+      "spring_q": {
+        "scarf_spring": [
+          0,
+          0,
+          -1,
+          0,
+          1,
+          0
+        ]
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_1x\\mb01_cadence_1x_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_1x\\review_pack\\mb01_cadence_1x_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_1x\\review_pack\\mb01_cadence_1x_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_1x\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb01_cadence_2x",
+      "frames": 12,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "unfilled-patch",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1_sub"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2_sub"
+        ],
+        [
+          "tier3_heuristics",
+          "operator-quantization-chatter",
+          "f2_sub"
+        ]
+      ],
+      "spring_q": {
+        "scarf_spring": [
+          0,
+          0,
+          0,
+          0,
+          -1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0
+        ]
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_2x\\mb01_cadence_2x_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_2x\\review_pack\\mb01_cadence_2x_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_2x\\review_pack\\mb01_cadence_2x_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb01_cadence_2x\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb02_sword_slash_mds",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "redraw-suspected",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "new-orphans",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "new-orphans",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f3"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f4"
+        ],
+        [
+          "tier3_heuristics",
+          "operator-quantization-chatter",
+          "f3"
+        ]
+      ],
+      "spring_q": {
+        "scarf_whip": [
+          0,
+          0,
+          -1,
+          0,
+          -1,
+          -1
+        ]
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb02_sword_slash_mds\\mb02_sword_slash_mds_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb02_sword_slash_mds\\review_pack\\mb02_sword_slash_mds_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb02_sword_slash_mds\\review_pack\\mb02_sword_slash_mds_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave1\\outputs\\mb02_sword_slash_mds\\review_pack\\index.html"
+    }
+  ],
+  "cadence_shared_px_diffs": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_action",
+  "operators": [
+    {
+      "id": "torso_breath",
+      "kind": "cycle_driver",
+      "part": "torso",
+      "offsets": {
+        "f2": [
+          0,
+          1
+        ],
+        "f3": [
+          0,
+          1
+        ]
+      },
+      "with_children": true,
+      "collision_policy": "under"
+    }
+  ]
+}

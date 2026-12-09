@@ -1,0 +1,86 @@
+{
+  "schema": "pixelsmith-trace-ops/1",
+  "spec_name": "mb03a_s1_rigid",
+  "base_dag": {
+    "f0": "master",
+    "f1": "f0",
+    "f2": "f0",
+    "f3": "f0",
+    "f4": "f0",
+    "f5": "f0"
+  },
+  "input_hashes": {},
+  "ops": [
+    {
+      "op_id": 0,
+      "stable_op_id": "f04c0a0ff734",
+      "frame_id": "master",
+      "source_file": "master.pgrid",
+      "line_no": 0,
+      "op_kind": "init_master",
+      "canonical_cmd": "load master.pgrid",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 0
+    },
+    {
+      "op_id": 1,
+      "stable_op_id": "aee7e1f67c2c",
+      "frame_id": "master",
+      "source_file": "underpaint/body.pgrid",
+      "line_no": 0,
+      "op_kind": "init_underpaint",
+      "canonical_cmd": "load underpaint/body.pgrid",
+      "layer": "body",
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 26
+    },
+    {
+      "op_id": 2,
+      "stable_op_id": "5b207831a8ed",
+      "frame_id": "master",
+      "source_file": "underpaint/body.pgrid",
+      "line_no": 0,
+      "op_kind": "init_underpaint",
+      "canonical_cmd": "load underpaint/body.pgrid",
+      "layer": "body",
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 5
+    },
+    {
+      "op_id": 3,
+      "stable_op_id": "c9722471f80f",
+      "frame_id": "f2",
+      "source_file": "motion_plan.json",
+      "line_no": 1,
+      "op_kind": "move_part",
+      "canonical_cmd": "move_part canopy by 0,1 --with-children --under",
+      "layer": null,
+      "part": "canopy",
+      "dx": 0,
+      "dy": 1,
+      "affected_px": 2931
+    },
+    {
+      "op_id": 4,
+      "stable_op_id": "b54e7e435666",
+      "frame_id": "f3",
+      "source_file": "motion_plan.json",
+      "line_no": 1,
+      "op_kind": "move_part",
+      "canonical_cmd": "move_part canopy by 0,1 --with-children --under",
+      "layer": null,
+      "part": "canopy",
+      "dx": 0,
+      "dy": 1,
+      "affected_px": 2931
+    }
+  ],
+  "repair_history": []
+}

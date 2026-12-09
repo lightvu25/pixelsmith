@@ -1,0 +1,68 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "visual_plan": "../../visual_plan.json",
+  "action_class": "idle",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "oscillatory",
+    "expected_key_iou_max": 0.99,
+    "body_participation_min": 0.5,
+    "grip_contacts": [
+      {
+        "hand_part": "front_arm",
+        "prop_part": "sword",
+        "min_contact_edges": 3
+      }
+    ],
+    "off_action_quiet_parts": [
+      "leg_left",
+      "leg_right"
+    ],
+    "off_action_max_px": 0
+  },
+  "part_roles": {
+    "group:upper_body": "supporting",
+    "group:weapon_arm": "primary_driver",
+    "scarf": "secondary_lag",
+    "back_arm": "counterbalance",
+    "leg_left": "pinned_anchor",
+    "leg_right": "pinned_anchor"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral",
+      "intent": "rest"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "inhale",
+      "intent": "arm and scarf rise"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "peak",
+      "intent": "inhale apex hold",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f3",
+      "phase": "exhale",
+      "intent": "torso drops while arm lags"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "settle",
+      "intent": "exhale settle hold",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f5",
+      "phase": "recovery",
+      "intent": "torso returns, scarf/arms lag"
+    }
+  ]
+}

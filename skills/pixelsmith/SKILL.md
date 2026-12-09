@@ -71,6 +71,7 @@ Lint proves *consistency and structural invariants*, not artistic quality—alwa
 | Image generation prompts or fixing `clean` issues | `references/reference-prompts.md` |
 | Static sprite / `.patch` commands or coordinate edits | `references/patch-format.md` |
 | Animation motion, timing, or resolving lint codes | `references/animation-principles.md` |
+| Procedural secondary motion (`motion_plan.json`), springs, wind fields, or `pixelsmith motion check anims/NAME/spec.json` | `references/motion-operators.md` |
 | Multi-part `anatomy.json` / `layers.json`, locks, manifests, security | `references/anatomy-and-layers.md` |
 | Sprite readability, anatomical separation, pixel clusters, materials, or inspection order | `references/visual-discipline.md` |
 | Material ramps, directional lighting, pillow-shading, or dither policy | `references/palette-and-shading.md` |

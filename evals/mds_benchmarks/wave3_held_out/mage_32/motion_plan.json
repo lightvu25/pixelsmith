@@ -1,0 +1,27 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_cyclic",
+  "motion_layers": [
+    "primary",
+    "secondary_follow_through",
+    "micro_detail"
+  ],
+  "operators": [
+    {
+      "id": "mage_32_idle_elastic",
+      "kind": "squash_stretch",
+      "anchor": "bottom",
+      "preserve_volume": true,
+      "frame_scales": {
+        "f0": 1.0,
+        "f1": 1.0,
+        "f2": 1.05,
+        "f3": 1.0,
+        "f4": 0.95,
+        "f5": 1.0
+      },
+      "bounds_policy": "clip",
+      "layer_collision": "forbid"
+    }
+  ]
+}

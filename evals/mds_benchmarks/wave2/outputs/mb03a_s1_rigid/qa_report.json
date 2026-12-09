@@ -1,0 +1,161 @@
+{
+  "schema": "pixelsmith-qa-report/1",
+  "subject": "mb03a_s1_rigid",
+  "tier1_invariants": {
+    "state": "PASS",
+    "count": 0
+  },
+  "tier2_contracts": {
+    "state": "INDETERMINATE",
+    "count": 0,
+    "indeterminate_count": 1
+  },
+  "tier3_heuristics": {
+    "state": "WARNING",
+    "count": 6,
+    "indeterminate_count": 1
+  },
+  "tier4_artistic": {
+    "state": "PENDING_HUMAN_REVIEW",
+    "code": "pending-human-review",
+    "message": "Automated QA verifies invariants, contracts, and heuristics only; human visual review is required for Tier-4 acceptance."
+  },
+  "indeterminate_checks": [
+    {
+      "check": "grip-contact-insufficient",
+      "tier": "tier2_contracts",
+      "reason": "no grip_contracts declared"
+    },
+    {
+      "check": "secondary-lag-absent",
+      "tier": "tier3_heuristics",
+      "reason": "choreography.json part_roles not provided; secondary lag heuristic INDETERMINATE"
+    }
+  ],
+  "overridden_checks": [],
+  "findings": [
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 1 (f1) is identical to frame 0; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 3 (f3) is identical to frame 2; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "duplicate-frame",
+      "message": "frame 5 (f5) is identical to frame 4; lengthen duration_ms instead of repeating.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "code": "loop-duplicate",
+      "message": "last frame equals first frame; the loop will pause. Drop one of them.",
+      "tier": "tier3_heuristics"
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "coords": [
+        [
+          61,
+          41
+        ],
+        [
+          48,
+          44
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f2): 2 new 1px orphan pixel(s) not present in master (e.g. [(61, 41), (48, 44)])."
+    },
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f3",
+      "coords": [
+        [
+          61,
+          41
+        ],
+        [
+          48,
+          44
+        ]
+      ],
+      "count": 2,
+      "message": "frame (f3): 2 new 1px orphan pixel(s) not present in master (e.g. [(61, 41), (48, 44)])."
+    }
+  ],
+  "metrics": {
+    "frames": 6,
+    "legacy_metrics": {
+      "frames": 6,
+      "total_ms": 960,
+      "changed_ratio": [
+        0.0,
+        0.178,
+        0.0,
+        0.178,
+        0.0
+      ],
+      "areas": [
+        6655,
+        6655,
+        6617,
+        6617,
+        6655,
+        6655
+      ],
+      "baselines": [
+        121,
+        121,
+        121,
+        121,
+        121,
+        121
+      ],
+      "centroid_x": [
+        64.05,
+        64.05,
+        64.04,
+        64.04,
+        64.05,
+        64.05
+      ],
+      "loop_seam": 0.0,
+      "durations": [
+        160,
+        140,
+        180,
+        160,
+        140,
+        180
+      ],
+      "reversals": [],
+      "active_channels": [
+        "c6_y",
+        "c5_y",
+        "c15_y",
+        "c7_y"
+      ]
+    },
+    "master_clusters": {
+      "opaque_px": 6655,
+      "lone_px": 0,
+      "lone_ratio": 0.0,
+      "checker_2x2": 155,
+      "fill_ratio": 0.612,
+      "components_8": 1
+    },
+    "repair_scope": null
+  }
+}

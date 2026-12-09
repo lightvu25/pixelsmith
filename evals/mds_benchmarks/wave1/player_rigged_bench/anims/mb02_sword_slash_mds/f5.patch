@@ -1,0 +1,2 @@
+move_part torso by 1,1 --with-children --under
+move_part front_arm by 1,1 --with-children

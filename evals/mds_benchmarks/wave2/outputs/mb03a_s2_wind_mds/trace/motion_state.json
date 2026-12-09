@@ -1,0 +1,47 @@
+{
+  "schema": "pixelsmith-motion-state/1",
+  "plan_path": "motion_plan.json",
+  "plan_sha256": "4fc62583b7e08daa4b8b32b67a61b43c9e67f97f2f48d6122fe9cc7e5f1f8416",
+  "execution_profile": "organic_environment",
+  "spring_states": {},
+  "field_samples": {
+    "breeze": [
+      1.2,
+      2.044328,
+      2.151057,
+      1.325333,
+      0.429487,
+      0.217713
+    ]
+  },
+  "deform_stats": {
+    "vine_ripple": {
+      "kind": "wave_ripple",
+      "clipped_px": 0,
+      "occluded_px": 0,
+      "merged_px": 0,
+      "duplicated_px": 0,
+      "clamped_frames": []
+    }
+  },
+  "temporal_dag": {},
+  "warnings": [],
+  "post_validation_findings": [
+    {
+      "level": "warn",
+      "tier": "tier3_heuristics",
+      "code": "part-local-orphan",
+      "frame": "f2",
+      "op_id": "vine_ripple",
+      "part": "hanging_vines",
+      "coords": [
+        [
+          94,
+          64
+        ]
+      ],
+      "count": 1,
+      "message": "frame (f2) 'vine_ripple' (hanging_vines): created 1 new same-color 8-conn orphan(s) at [(94, 64)]."
+    }
+  ]
+}

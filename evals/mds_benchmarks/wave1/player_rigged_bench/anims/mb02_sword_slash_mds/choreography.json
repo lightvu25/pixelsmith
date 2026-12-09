@@ -1,0 +1,68 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "visual_plan": "../../visual_plan.json",
+  "action_class": "slash",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "arc",
+    "expected_key_iou_max": 0.9,
+    "body_participation_min": 0.6,
+    "grip_contacts": [
+      {
+        "hand_part": "front_arm",
+        "prop_part": "sword",
+        "min_contact_edges": 3
+      }
+    ],
+    "off_action_quiet_parts": [
+      "leg_left",
+      "leg_right"
+    ],
+    "off_action_max_px": 0
+  },
+  "part_roles": {
+    "group:weapon_arm": "primary_driver",
+    "group:upper_body": "supporting",
+    "back_arm": "counterbalance",
+    "scarf": "secondary_lag",
+    "leg_left": "pinned_anchor",
+    "leg_right": "pinned_anchor"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral",
+      "intent": "guard stance"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "anticipation",
+      "intent": "draw sword back"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "anticipation",
+      "intent": "high coil hold",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f3",
+      "phase": "strike",
+      "intent": "discrete horizontal slash + lunge + hit-stop",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f4",
+      "phase": "follow_through",
+      "intent": "low slash finish + scarf whip"
+    },
+    {
+      "frame_id": "f5",
+      "phase": "recovery",
+      "intent": "return to guard"
+    }
+  ]
+}

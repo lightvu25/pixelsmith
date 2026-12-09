@@ -227,16 +227,19 @@ def compute_downstream_frames(
     seed_frames: Sequence[str],
     *,
     static_files_modified: bool = False,
+    temporal_dag: Optional[Dict[str, List[str]]] = None,
 ) -> Tuple[List[str], Dict[str, List[str]]]:
-    """Compute transitive downstream descendants via `FrameSpec.base` DAG (chains, trees, or stars).
-
-    Returns `(ordered_descendants, lineage_paths)` where `lineage_paths[fid]` is the exact
-    `base` chain from seed to `fid`.
-    """
+    """Compute transitive downstream descendants via `FrameSpec.base` DAG union `temporal_dag`."""
     if static_files_modified:
         return [fs.id for fs in spec.frames], {fs.id: ["static", fs.id] for fs in spec.frames}
 
     children = compute_base_dag(spec)
+    if temporal_dag:
+        for src_id, deps in temporal_dag.items():
+            lst = children.setdefault(src_id, [])
+            for d_id in deps:
+                if d_id != src_id and d_id not in lst:
+                    lst.append(d_id)
     seed_set = set(seed_frames)
     q: deque[Tuple[str, List[str]]] = deque()
     for s in seed_frames:
@@ -354,8 +357,12 @@ def verify_repair_scope(
     allow_reveal = bool(scope.get("allow_underpaint_reveal", True))
     isolated_only = bool(scope.get("isolated_only", False))
 
+    temporal_dag = getattr(op_table, "temporal_dag", None) if op_table is not None else None
     downstream_list, downstream_paths = compute_downstream_frames(
-        spec, sorted(target_frames), static_files_modified=static_mod
+        spec,
+        sorted(target_frames),
+        static_files_modified=static_mod,
+        temporal_dag=temporal_dag,
     )
     downstream_only = [fid for fid in downstream_list if fid not in target_frames]
     downstream_set = set(downstream_only)

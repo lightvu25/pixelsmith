@@ -1,0 +1,23 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "organic_environment",
+  "operators": [
+    {
+      "id": "canopy_rigid_sway",
+      "kind": "cycle_driver",
+      "part": "canopy",
+      "offsets": {
+        "f2": [
+          0,
+          1
+        ],
+        "f3": [
+          0,
+          1
+        ]
+      },
+      "with_children": true,
+      "collision_policy": "under"
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+move_part leg_fl by 1,0 --self-only
+move_part leg_bl by -1,0 --self-only

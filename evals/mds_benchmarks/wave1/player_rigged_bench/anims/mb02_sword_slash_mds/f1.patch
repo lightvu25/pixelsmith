@@ -1,0 +1,3 @@
+move_part torso by -1,0 --with-children --under
+move_part front_arm by -1,-2 --with-children
+move_part back_arm by 0,-1 --self-only --over

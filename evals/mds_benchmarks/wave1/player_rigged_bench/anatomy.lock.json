@@ -1,0 +1,17 @@
+{
+  "schema": "pixelsmith-rig-lock/1",
+  "mode": "m2",
+  "canonicalization": {
+    "text": "utf8-lf",
+    "json": "utf8-sorted-keys-compact"
+  },
+  "files": {
+    "anatomy.json": "ccaf2c5a99e609253463a31399f3eb43413fddbd10a597c5f1e1abb6a6f0be71",
+    "layers.json": "9b21de905f356891bf5c12569964a4caab6b26cbc586571987036c18c57760cc",
+    "master.parts": "3061ade6913f446f5a910d1397f806fe5b6b4f946bb62b5cf499aae0cece21e4",
+    "master.pgrid": "97cdc323509191c9882c2a7d06549b6f6d3992e04ec1fdb157041a3b144c1e56",
+    "master.segments": "ebff38f0d88959152ace7123c41c07ebf3808d9645d94c34cfd617e5502aceef",
+    "underpaint/body.mask": "49dbfa6bac8c600f4ed690900b6174344e86354f3aed5349488fb4d1d4253621",
+    "underpaint/body.pgrid": "c56eff73c4eb99ab2a18308f4edd9eb7a2565dc3e6a7f70b27018cb59c4c9a51"
+  }
+}

@@ -1,0 +1,18 @@
+move_part torso by 1,1 --with-children --under
+move_part front_arm by 2,0 --self-only --over
+move_part back_arm by 0,0 --self-only --over
+layer fg_weapon_arm
+fill 41,18,22,23 .
+own front_arm
+at 41,34
+0233
+0203
+0220
+own sword
+at 45,32
+..070.............
+.07e08888888880...
+07cebbbbbbbbccc0..
+07cebbbbbbbbcccc0.
+07eeddddddeeeec0..
+..070000000000....

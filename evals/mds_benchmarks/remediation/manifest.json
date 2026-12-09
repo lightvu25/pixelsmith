@@ -1,0 +1,47 @@
+{
+  "schema": "pixelsmith-remediation-evidence/1",
+  "created_date": "2026-12-08",
+  "notes": "All logs are verbatim byte-identical copies of actual session execution outputs; zero synthetic or edited logs.",
+  "artifacts": [
+    {
+      "file": "evals/mds_benchmarks/remediation/pre_master_plan_baseline_pytest.log",
+      "command": "pytest -q (pre-Master-Plan & pre-MDS repository baseline)",
+      "date": "2026-12-08",
+      "environment": "Windows 11 / Python 3.14.2 / pytest 9.2.0",
+      "source_artifact_type": "verbatim copy of raw session command output",
+      "summary": "288 passed, 2 skipped, 3 failed (68.72s)",
+      "bytes": 48745,
+      "sha256": "ef249542edc9f460a6bb369ed6d116c75ad6feee25d5cb48523c4da3215dc06d"
+    },
+    {
+      "file": "evals/mds_benchmarks/remediation/pre_mds_baseline_pytest.log",
+      "command": "pytest -q (immediately pre-MDS Wave 0 baseline)",
+      "date": "2026-12-08",
+      "environment": "Windows 11 / Python 3.14.2 / pytest 9.2.0",
+      "source_artifact_type": "verbatim copy of raw session command output",
+      "summary": "371 passed, 2 skipped, 3 failed (93.42s)",
+      "bytes": 9591,
+      "sha256": "3d5a35424449de1ff7cb4bd72275a3b180eba2bf34b92ef02dd80bffca493e0e"
+    },
+    {
+      "file": "evals/mds_benchmarks/remediation/post_mds_prompts_and_focused_pytest.log",
+      "command": "pytest tests/test_prompts.py -q; pytest tests/test_motion_plan.py tests/test_motion_ops.py tests/test_motion_wave2.py tests/test_motion_cli.py tests/test_release_packaging.py tests/test_prompts.py -q",
+      "date": "2026-12-08",
+      "environment": "Windows 11 / Python 3.14.2 / pytest 9.2.0",
+      "source_artifact_type": "verbatim copy of raw session command output",
+      "summary": "test_prompts: 55 passed, 1 failed (1.38s); focused suite: 86 passed, 1 failed (30.05s)",
+      "bytes": 2995,
+      "sha256": "bb05727d1489b38ad2696197c1479a43b712555d0530f3c13718bd8964cf3d12"
+    },
+    {
+      "file": "evals/mds_benchmarks/remediation/post_mds_full_pytest.log",
+      "command": "pytest tests/test_animlint.py -q; pytest -q",
+      "date": "2026-12-08",
+      "environment": "Windows 11 / Python 3.14.2 / pytest 9.2.0",
+      "source_artifact_type": "verbatim copy of raw session command output",
+      "summary": "test_animlint: 43 passed (2.02s); full pytest: 395 passed, 2 skipped, 3 failed (93.10s)",
+      "bytes": 9712,
+      "sha256": "6be85b98858dbd9dd84a9860675ddaeb44297c96019051b7950e2256b3416ae3"
+    }
+  ]
+}

@@ -1,0 +1,347 @@
+{
+  "calibration_summary": {
+    "clean_total": 5,
+    "clean_lint_fp": 0,
+    "clean_mds_fp": 0,
+    "defect_total": 5,
+    "defect_recall": 5
+  },
+  "calibration_cases": [
+    {
+      "id": "cal_01_slime_idle_clean",
+      "variant": "clean",
+      "expect_codes": [],
+      "got_lint_warns": [],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_02_slime_idle_choppy",
+      "variant": "defect",
+      "expect_codes": [
+        "too-few-frames",
+        "no-ease"
+      ],
+      "got_lint_warns": [
+        "no-ease",
+        "too-few-frames"
+      ],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_03_knight_walk_clean",
+      "variant": "clean",
+      "expect_codes": [],
+      "got_lint_warns": [],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_04_knight_walk_pop",
+      "variant": "defect",
+      "expect_codes": [
+        "no-ease"
+      ],
+      "got_lint_warns": [
+        "no-ease"
+      ],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_05_sym_pulse_clean",
+      "variant": "clean",
+      "expect_codes": [],
+      "got_lint_warns": [],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_06_sym_pulse_uneased",
+      "variant": "defect",
+      "expect_codes": [
+        "no-ease"
+      ],
+      "got_lint_warns": [
+        "no-ease"
+      ],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_07_internal_eyes_clean",
+      "variant": "clean",
+      "expect_codes": [],
+      "got_lint_warns": [],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_08_internal_eyes_uneased",
+      "variant": "defect",
+      "expect_codes": [
+        "no-ease"
+      ],
+      "got_lint_warns": [
+        "no-ease"
+      ],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_09_slime_jump_clean",
+      "variant": "clean",
+      "expect_codes": [],
+      "got_lint_warns": [],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    },
+    {
+      "id": "cal_10_knight_detached_head",
+      "variant": "defect",
+      "expect_codes": [
+        "detached-part"
+      ],
+      "got_lint_warns": [
+        "detached-part"
+      ],
+      "got_mds_findings": [],
+      "T1": "PASS",
+      "T3": "WARNING"
+    }
+  ],
+  "wave1_dev_chatter_checks": {
+    "mb01_s3_spring_rigid": [],
+    "mb01_s4_spring_shear": [],
+    "mb01_cadence_1x": [],
+    "mb01_cadence_2x": [],
+    "mb02_sword_slash_mds": []
+  },
+  "wave2_benchmarks": [
+    {
+      "anim": "mb03a_s1_rigid",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "loop-duplicate",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f3"
+        ]
+      ],
+      "field_samples": {},
+      "deform_stats": {},
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s1_rigid\\mb03a_s1_rigid_1x_strip.png",
+      "contact": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s1_rigid\\review_pack\\mb03a_s1_rigid_contact.png",
+      "mcdiff": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s1_rigid\\review_pack\\mb03a_s1_rigid_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s1_rigid\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb03a_s2_wind_mds",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f3"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f5"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ]
+      ],
+      "field_samples": {
+        "breeze": [
+          1.2,
+          2.044328,
+          2.151057,
+          1.325333,
+          0.429487,
+          0.217713
+        ]
+      },
+      "deform_stats": {
+        "vine_ripple": {
+          "kind": "wave_ripple",
+          "clipped_px": 0,
+          "occluded_px": 0,
+          "merged_px": 0,
+          "duplicated_px": 0,
+          "clamped_frames": []
+        }
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s2_wind_mds\\mb03a_s2_wind_mds_1x_strip.png",
+      "contact": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s2_wind_mds\\review_pack\\mb03a_s2_wind_mds_contact.png",
+      "mcdiff": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s2_wind_mds\\review_pack\\mb03a_s2_wind_mds_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03a_s2_wind_mds\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb03b_s1_baseline",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f0_1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f1_1"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "pixel-conservation-anomaly",
+          "f2"
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f2_1"
+        ]
+      ],
+      "field_samples": {},
+      "deform_stats": {},
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s1_baseline\\mb03b_s1_baseline_1x_strip.png",
+      "contact": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s1_baseline\\review_pack\\mb03b_s1_baseline_contact.png",
+      "mcdiff": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s1_baseline\\review_pack\\mb03b_s1_baseline_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s1_baseline\\review_pack\\index.html"
+    },
+    {
+      "anim": "mb03b_s2_elastic_mds",
+      "frames": 6,
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "flicker",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "loop-duplicate",
+          null
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f0_1"
+        ]
+      ],
+      "field_samples": {},
+      "deform_stats": {
+        "slime_elastic": {
+          "kind": "squash_stretch",
+          "clipped_px": 0,
+          "occluded_px": 0,
+          "merged_px": 30,
+          "duplicated_px": 30,
+          "clamped_frames": []
+        }
+      },
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s2_elastic_mds\\mb03b_s2_elastic_mds_1x_strip.png",
+      "contact": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s2_elastic_mds\\review_pack\\mb03b_s2_elastic_mds_contact.png",
+      "mcdiff": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s2_elastic_mds\\review_pack\\mb03b_s2_elastic_mds_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave2\\outputs\\mb03b_s2_elastic_mds\\review_pack\\index.html"
+    }
+  ],
+  "informational_note": "MB-03a compares S2 (MDS wind+vine wave+canopy shimmer) fairly against S1 (M2 rigid-only canopy sway on tree_enemy_remediated), never claiming a win over flat static examples/tree_enemy/anims/idle."
+}

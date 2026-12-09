@@ -1,0 +1,38 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_cyclic",
+  "motion_layers": [
+    "primary",
+    "secondary_follow_through"
+  ],
+  "operators": [
+    {
+      "id": "tail_spring",
+      "kind": "spring_follow",
+      "driver_part": "torso",
+      "axis": "y",
+      "omega0": 12.0,
+      "zeta_rel": 0.18,
+      "zeta_drag": 0.17,
+      "gain": 1.8,
+      "max_disp_px": 2,
+      "hysteresis_px": 0.25,
+      "dt_q_ms": 5.0,
+      "dt_max_ms": 5.0,
+      "trajectory_source": "auto"
+    },
+    {
+      "id": "tail_shear",
+      "kind": "anchored_shear",
+      "part": "tail",
+      "source_spring_id": "tail_spring",
+      "axis": "y",
+      "anchor_edge": "right",
+      "anchor_lock_lines": 3,
+      "curve": "quadratic",
+      "bounds_policy": "clip",
+      "layer_collision": "under",
+      "slope_clamp": 1
+    }
+  ]
+}

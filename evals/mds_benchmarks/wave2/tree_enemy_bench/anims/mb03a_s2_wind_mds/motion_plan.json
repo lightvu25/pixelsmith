@@ -1,0 +1,48 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "organic_environment",
+  "fields": [
+    {
+      "id": "breeze",
+      "kind": "wind",
+      "axis": "x",
+      "strength": 1.2,
+      "gust_amp": 1.0,
+      "gust_freq_hz": 1.0
+    }
+  ],
+  "operators": [
+    {
+      "id": "vine_ripple",
+      "kind": "wave_ripple",
+      "part": "hanging_vines",
+      "target_layer": "front_details",
+      "axis": "x",
+      "anchor_edge": "top",
+      "anchor_lock_lines": 5,
+      "amplitude_px": 0.9,
+      "wavelength_px": 36.0,
+      "speed_hz": 1.0,
+      "field_id": "breeze",
+      "slope_clamp": 1,
+      "layer_collision": "forbid"
+    },
+    {
+      "id": "canopy_foliage_shimmer",
+      "kind": "micro_motion",
+      "mode": "cluster_shift",
+      "part": "canopy",
+      "target_layer": "body",
+      "axis": "x",
+      "ramp_chars": [
+        "5",
+        "6",
+        "7"
+      ],
+      "field_id": "breeze",
+      "min_cluster_px": 4,
+      "shift_px": 1,
+      "max_pixels_ratio": 0.15
+    }
+  ]
+}

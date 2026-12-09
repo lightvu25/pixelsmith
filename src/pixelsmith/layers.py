@@ -3430,10 +3430,45 @@ def verify_isolated_layer_replay(
         if lid not in lspec.layers_by_id:
             raise LayerError(f"unknown-reference-id: --hide-layer {lid!r} does not exist in layers.json", code="unknown-reference-id")
 
-    iso0 = init_m2_frame0(lspec, hide_layers=hide_layers)
-    iso_by_id: Dict[str, M2FrameState] = {"master": iso0}
     iso_states: List[M2FrameState] = []
     findings: List[Dict[str, Any]] = []
+    has_motion = (getattr(spec, "motion_plan_spec", None) is not None) or any(
+        getattr(fobj.spec, "override_patch", None) for fobj in full_frames
+    )
+    if has_motion:
+        from .motion_ops import evaluate_motion_pipeline
+
+        iso_resolved, _mctx = evaluate_motion_pipeline(
+            spec,
+            getattr(spec, "motion_plan_spec", None),
+            hide_layers=hide_layers,
+        )
+        for fobj, iso_rf in zip(full_frames, iso_resolved):
+            st_iso = iso_rf.m2_state
+            assert st_iso is not None
+            iso_states.append(st_iso)
+            full_st: M2FrameState = fobj.m2_state
+            for ldef in lspec.layers:
+                if ldef.id in hidden_set:
+                    continue
+                diff = full_st.layer_colors[ldef.id] != st_iso.layer_colors[ldef.id]
+                if diff.any():
+                    ys, xs = np.nonzero(diff)
+                    pts = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())]
+                    findings.append(
+                        {
+                            "level": "warn",
+                            "code": "hidden-layer-body-mismatch",
+                            "frame": fobj.spec.id,
+                            "layer": ldef.id,
+                            "coords": pts,
+                            "message": f"frame ({fobj.spec.id}): hiding {sorted(hidden_set)} mutated remaining layer {ldef.id!r} on {len(pts)} px.",
+                        }
+                    )
+        return iso_states, findings
+
+    iso0 = init_m2_frame0(lspec, hide_layers=hide_layers)
+    iso_by_id: Dict[str, M2FrameState] = {"master": iso0}
 
     for idx_f, fobj in enumerate(full_frames):
         fs = fobj.spec

@@ -280,3 +280,226 @@ def scaffold(
         spec["direction"] = "pingpong"
     (out / "spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
     return spec
+
+
+MOTION_LAYER_PROFILES: dict[str, dict] = {
+    "idle": {
+        "execution_profile": "character_cyclic",
+        "motion_layers": ["primary", "secondary_follow_through", "micro_detail"],
+        "spring": {"omega0": 11.0, "zeta_rel": 0.20, "zeta_drag": 0.18, "gain": 1.6, "max_disp_px": 1},
+        "squash_peak": 1.05,
+        "squash_dip": 0.95,
+    },
+    "walk": {
+        "execution_profile": "character_cyclic",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 12.0, "zeta_rel": 0.18, "zeta_drag": 0.17, "gain": 1.8, "max_disp_px": 2},
+        "squash_peak": 1.06,
+        "squash_dip": 0.94,
+    },
+    "run": {
+        "execution_profile": "character_cyclic",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 14.0, "zeta_rel": 0.15, "zeta_drag": 0.15, "gain": 2.1, "max_disp_px": 2},
+        "squash_peak": 1.08,
+        "squash_dip": 0.92,
+    },
+    "attack": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 15.0, "zeta_rel": 0.14, "zeta_drag": 0.14, "gain": 2.2, "max_disp_px": 2},
+        "squash_peak": 1.08,
+        "squash_dip": 0.92,
+    },
+    "hurt": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 16.0, "zeta_rel": 0.25, "zeta_drag": 0.22, "gain": 2.0, "max_disp_px": 2},
+        "squash_peak": 1.06,
+        "squash_dip": 0.94,
+    },
+    "death": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 9.0, "zeta_rel": 0.35, "zeta_drag": 0.30, "gain": 1.5, "max_disp_px": 2},
+        "squash_peak": 1.0,
+        "squash_dip": 0.92,
+    },
+    "custom": {
+        "execution_profile": "character_cyclic",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 12.0, "zeta_rel": 0.20, "zeta_drag": 0.18, "gain": 1.6, "max_disp_px": 1},
+        "squash_peak": 1.05,
+        "squash_dip": 0.95,
+    },
+}
+
+_SOFT_PART_HINTS = (
+    "scarf", "cape", "cloak", "vine", "tail", "hair", "ribbon", "tassel", "banner", "cloth", "leaf", "plume",
+)
+
+
+def init_motion_plan_for_spec(
+    spec,
+    *,
+    preset: Optional[str] = None,
+    visual_plan: Optional[dict] = None,
+) -> dict:
+    """Create a valid `pixelsmith-motion-plan/1` scaffold matched to an AnimSpec & rig."""
+    from .motion_plan import MOTION_PLAN_SCHEMA, RIGID_MATERIAL_CLASSES, validate_motion_plan
+
+    p_key = preset if preset in MOTION_LAYER_PROFILES else None
+    if p_key is None:
+        nm_low = spec.name.lower()
+        for cand in ("idle", "walk", "run", "attack", "hurt", "death"):
+            if cand in nm_low or (cand == "attack" and ("slash" in nm_low or "strike" in nm_low)):
+                p_key = cand
+                break
+    p_key = p_key or "custom"
+    prof = MOTION_LAYER_PROFILES[p_key]
+
+    exec_profile = prof["execution_profile"]
+    if not spec.loop and exec_profile == "character_cyclic":
+        exec_profile = "character_action"
+    elif spec.loop and exec_profile == "character_action":
+        exec_profile = "character_cyclic"
+
+    # Collect surface classes from visual_plan.materials
+    surface_by_part: dict[str, str] = {}
+    if isinstance(visual_plan, dict) and isinstance(visual_plan.get("materials"), dict):
+        for mat in visual_plan["materials"].values():
+            if not isinstance(mat, dict):
+                continue
+            sc = str(mat.get("surface_class", "")).strip().lower()
+            for pname in mat.get("assigned_parts") or ():
+                surface_by_part[str(pname)] = sc
+
+    anat = getattr(spec, "anatomy_spec", None)
+    lspec = getattr(spec, "layers_spec", None)
+    operators: list[dict] = []
+
+    if anat is not None and anat.parts:
+        # Select primary driver part (prefer torso/body/root, then first root part)
+        drv = None
+        for cand in ("torso", "body", "root", "trunk"):
+            if cand in anat.parts:
+                drv = cand
+                break
+        if drv is None:
+            roots = [pn for pn, pdef in anat.parts.items() if pdef.parent is None]
+            drv = roots[0] if roots else anat.part_names[0]
+
+        # Collect event triggers respecting cyclic vs one-shot contract
+        spring_evs: list[dict] = []
+        if not spec.loop and p_key in ("attack", "hurt"):
+            seen_ev: set[str] = set()
+            for fs in spec.frames:
+                for ev in (fs.events or ()):
+                    if ev not in seen_ev:
+                        seen_ev.add(ev)
+                        spring_evs.append({
+                            "trigger_event": ev,
+                            "offset_ms": 0.0,
+                            "amp": -180.0,
+                            "tau_s": 0.12,
+                            "recurrence": "one_shot",
+                        })
+
+        # Detect non-rigid soft secondary parts eligible for spring + anchored_shear
+        soft_parts: list[str] = []
+        for pname in anat.part_names:
+            if pname == drv:
+                continue
+            scls = surface_by_part.get(pname, "")
+            if scls in RIGID_MATERIAL_CLASSES:
+                continue
+            low = pname.lower()
+            if scls in ("cloth", "foliage", "hair", "organic") or any(h in low for h in _SOFT_PART_HINTS):
+                soft_parts.append(pname)
+
+        if soft_parts:
+            spr_id = f"{soft_parts[0]}_spring"
+            spr_cfg = dict(prof["spring"])
+            spr_op: dict = {
+                "id": spr_id,
+                "kind": "spring_follow",
+                "driver_part": drv,
+                "axis": "y",
+                "omega0": spr_cfg["omega0"],
+                "zeta_rel": spr_cfg["zeta_rel"],
+                "zeta_drag": spr_cfg["zeta_drag"],
+                "gain": spr_cfg["gain"],
+                "max_disp_px": spr_cfg["max_disp_px"],
+                "hysteresis_px": 0.25,
+                "dt_q_ms": 5.0,
+            }
+            if spring_evs:
+                spr_op["events"] = spring_evs
+            operators.append(spr_op)
+
+            for idx, sp_name in enumerate(soft_parts[:2]):
+                tlayer = None
+                if lspec is not None:
+                    for sdef in lspec.segments.values():
+                        if sdef.part == sp_name:
+                            tlayer = sdef.layer
+                            break
+                is_hang = any(k in sp_name.lower() for k in ("vine", "hair"))
+                sh_axis = "x" if is_hang else "y"
+                anchor_edge = "top" if is_hang else "right"
+                sh_op: dict = {
+                    "id": f"{sp_name}_shear_{idx}" if idx else f"{sp_name}_shear",
+                    "kind": "anchored_shear",
+                    "part": sp_name,
+                    "source_spring_id": spr_id,
+                    "axis": sh_axis,
+                    "anchor_edge": anchor_edge,
+                    "anchor_lock_lines": 3,
+                    "curve": "quadratic",
+                    "bounds_policy": "clip",
+                    "layer_collision": "under",
+                }
+                if tlayer is not None:
+                    sh_op["target_layer"] = tlayer
+                operators.append(sh_op)
+
+    if not operators:
+        # Safe fallback for flat specs or rigid-only rigs: subtle no-op/organic breath plan
+        if anat is None:
+            fids = [fs.id for fs in spec.frames]
+            scales: dict[str, float] = {}
+            n = len(fids)
+            for idx, fid in enumerate(fids):
+                if n >= 4 and idx == n // 3:
+                    scales[fid] = prof["squash_peak"]
+                elif n >= 4 and idx == (2 * n) // 3:
+                    scales[fid] = prof["squash_dip"]
+                else:
+                    scales[fid] = 1.0
+            operators.append({
+                "id": f"{spec.name}_elastic",
+                "kind": "squash_stretch",
+                "anchor": "bottom",
+                "preserve_volume": True,
+                "frame_scales": scales,
+                "bounds_policy": "clip",
+            })
+        else:
+            drv = next((c for c in ("torso", "body", "root", "trunk") if c in anat.parts), anat.part_names[0])
+            operators.append({
+                "id": f"{spec.name}_cycle",
+                "kind": "cycle_driver",
+                "part": drv,
+                "offsets": {spec.frames[0].id: [0, 0]} if spec.frames else {"f0": [0, 0]},
+                "with_children": True,
+                "collision_policy": "under",
+            })
+
+    plan = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": exec_profile,
+        "motion_layers": list(prof["motion_layers"]),
+        "operators": operators,
+    }
+    return validate_motion_plan(plan, spec=spec, anatomy_spec=anat, layers_spec=lspec, visual_plan=visual_plan)
+

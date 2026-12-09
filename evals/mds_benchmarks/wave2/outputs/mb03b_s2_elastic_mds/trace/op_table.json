@@ -1,0 +1,100 @@
+{
+  "schema": "pixelsmith-trace-ops/1",
+  "spec_name": "mb03b_s2_elastic_mds",
+  "base_dag": {
+    "f0": "master",
+    "f0_1": "f0",
+    "f1": "f0",
+    "f1_1": "f0",
+    "f2": "f0",
+    "f2_1": "f0"
+  },
+  "input_hashes": {},
+  "ops": [
+    {
+      "op_id": 0,
+      "stable_op_id": "f04c0a0ff734",
+      "frame_id": "master",
+      "source_file": "master.pgrid",
+      "line_no": 0,
+      "op_kind": "init_master",
+      "canonical_cmd": "load master.pgrid",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 0
+    },
+    {
+      "op_id": 1,
+      "stable_op_id": "d8198c7a674b",
+      "frame_id": "f0_1",
+      "source_file": "f0_1.patch",
+      "line_no": 2,
+      "op_kind": "at",
+      "canonical_cmd": "at 5,8",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 8
+    },
+    {
+      "op_id": 2,
+      "stable_op_id": "9956414426ed",
+      "frame_id": "f0_1",
+      "source_file": "f0_1.patch",
+      "line_no": 6,
+      "op_kind": "at",
+      "canonical_cmd": "at 5,10",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 4
+    },
+    {
+      "op_id": 3,
+      "stable_op_id": "da75027416e9",
+      "frame_id": "f1",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:squash_stretch",
+      "canonical_cmd": "motion:squash_stretch slime_elastic sx=0.89,sy=1.12",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 126,
+      "motion_op_id": "slime_elastic",
+      "params": {
+        "sx": 0.8928571428571428,
+        "sy": 1.12,
+        "merged_px": 16,
+        "duplicated_px": 12
+      }
+    },
+    {
+      "op_id": 4,
+      "stable_op_id": "3172636b3df8",
+      "frame_id": "f2",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:squash_stretch",
+      "canonical_cmd": "motion:squash_stretch slime_elastic sx=1.14,sy=0.88",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 134,
+      "motion_op_id": "slime_elastic",
+      "params": {
+        "sx": 1.1363636363636365,
+        "sy": 0.88,
+        "merged_px": 14,
+        "duplicated_px": 18
+      }
+    }
+  ],
+  "repair_history": []
+}

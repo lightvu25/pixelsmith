@@ -678,3 +678,104 @@ def pick_visual_references(
         for _sc, r in scored[:cap]
     ]
     return {"task": task, "status": "OK" if picks else "NO_MATCH", "matches": picks}
+
+
+def _default_visual_index_path() -> Optional[Path]:
+    cand = Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md"
+    return cand if cand.is_file() else None
+
+
+_L1_CATEGORY_RULES: Dict[str, Tuple[str, str]] = {
+    "animation": ("animation-principles.md §Motion Hierarchy", "Lead with primary body mass before secondary cloth/hair follow-through; use ease-in/out spacing."),
+    "secondary": ("visual-index.md §Animation Principles", "Keep attachment sockets locked while lagging flexible tips across 1-2px arcs; avoid rigid block motion."),
+    "cloth": ("visual-index.md §Materials", "Soft cloth drapes and trails airflow with soft midtone folds; preserve value hierarchy and outline crispness."),
+    "foliage": ("visual-index.md §Pixel Clusters Shading", "Animate coherent leaf clusters as grouped blobs rather than scattering 1px noise or checkerboard fizz."),
+    "slime": ("visual-discipline.md §Silhouette & Outline", "Preserve continuous outer outline luminance during squash/stretch; never clip or wash away silhouette contours."),
+    "metal": ("visual-index.md §Materials", "Hard rigid materials (metal, stone, bone, glass) translate/rotate rigidly with crisp specular edges; never rubber-bend."),
+}
+
+
+def build_reference_brief(
+    task: str,
+    *,
+    index_path: Optional[str | Path] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    anatomy: Optional[Any] = None,
+    acceptance_records: Optional[Sequence[Dict[str, Any]]] = None,
+    max_refs: int = 3,
+) -> Dict[str, Any]:
+    """Build a 4-level epistemic `ReferenceBrief` (`L1..L4`) without fabricating unindexed visual claims.
+
+    When `visual-index.md` ## Catalog has 0 rows (`INDEX_EMPTY`), `L2_curated_observations` stays `[]`
+    and never scans `references/visual/` filenames directly.
+    """
+    idx_p = Path(index_path) if index_path is not None else _default_visual_index_path()
+    if idx_p is not None and idx_p.is_file():
+        picked = pick_visual_references(task, index_path=idx_p, max_results=max_refs)
+    else:
+        picked = {"task": task, "status": "INDEX_EMPTY", "matches": []}
+
+    task_terms = set(re.findall(r"[a-z0-9]+", task.lower()))
+    l1_rules: List[Dict[str, str]] = []
+    for key, (cite, rule) in _L1_CATEGORY_RULES.items():
+        if key in task_terms or key in ("animation", "secondary"):
+            l1_rules.append({"source": cite, "rule": rule})
+
+    l2_obs: List[Dict[str, Any]] = []
+    l4_prec: List[Dict[str, Any]] = []
+    if picked["status"] == "OK":
+        for m in picked["matches"]:
+            entry = {
+                "id": m["id"],
+                "image": m["image"],
+                "category": m["category"],
+                "visual_lessons": m["visual_lessons"],
+                "cautions": m["cautions"],
+                "inspected": True,
+            }
+            l2_obs.append(entry)
+            if str(m.get("redistribution", "")).strip().lower() == "explicitly confirmed":
+                l4_prec.append({"id": m["id"], "source": "visual-index.md", "category": m["category"]})
+
+    if acceptance_records:
+        for rec in acceptance_records:
+            if isinstance(rec, dict) and rec.get("verdict") == "accepted":
+                l4_prec.append({
+                    "source": "acceptance.json",
+                    "animation_name": rec.get("animation_name"),
+                    "reviewer": rec.get("reviewer"),
+                })
+
+    l3_hypotheses: List[Dict[str, Any]] = []
+    if isinstance(visual_plan, dict) and isinstance(visual_plan.get("materials"), dict):
+        for mname, mdef in sorted(visual_plan["materials"].items()):
+            if not isinstance(mdef, dict):
+                continue
+            scls = str(mdef.get("surface_class", "")).strip().lower()
+            parts = list(mdef.get("assigned_parts") or [])
+            if not parts:
+                continue
+            rigid_veto = scls in {"metal", "stone", "bone", "glass"}
+            l3_hypotheses.append({
+                "material": mname,
+                "surface_class": scls,
+                "parts": parts,
+                "hypothesis": "rigid_veto_default" if rigid_veto else "material_shading_ramp_available",
+                "review_required": True,
+            })
+    if anatomy is not None and hasattr(anatomy, "parts"):
+        l3_hypotheses.append({
+            "hypothesis": "pin_and_joint_hierarchy_loaded_from_anatomy",
+            "part_count": len(anatomy.parts),
+            "review_required": True,
+        })
+
+    return {
+        "schema": "pixelsmith-reference-brief/1",
+        "task": task,
+        "index_status": picked["status"],
+        "L1_documented_rules": l1_rules,
+        "L2_curated_observations": l2_obs,
+        "L3_motion_hypotheses": l3_hypotheses,
+        "L4_approved_precedents": l4_prec,
+    }

@@ -25,13 +25,17 @@ from .anatomy import (
 )
 from .anim import (
     SpecError,
+    _make_op_table,
     build,
     build_with_resolved,
     keys_only,
     load_spec,
     resolve_frames,
+    resolve_frames_with_motion_context,
     resolve_frames_with_trace,
 )
+from .motion_ops import bake_motion_to_patches
+from .motion_plan import MotionPlanError, load_motion_plan, validate_motion_plan
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
 from .clean import clean_image
 from .choreo import (
@@ -87,7 +91,7 @@ from .review_pack import (
     verify_acceptance,
 )
 from .retime import CURVES, retime
-from .templates import STYLE_HELP, TEMPLATES, list_templates, scaffold
+from .templates import MOTION_LAYER_PROFILES, STYLE_HELP, TEMPLATES, init_motion_plan_for_spec, list_templates, scaffold
 from .visual_plan import (
     VisualPlanError,
     format_visual_plan,
@@ -1272,6 +1276,87 @@ def cmd_vfx_check(a: argparse.Namespace) -> int:
     return _print_domain_qa(rep, as_json=a.json, strict=a.strict)
 
 
+def cmd_motion_init(a: argparse.Namespace) -> int:
+    sp = load_spec(a.spec, workspace_root=a.workspace_root)
+    vp = None
+    if sp.sprite_root is not None:
+        vp_p = sp.sprite_root / "visual_plan.json"
+        if vp_p.is_file():
+            vp = json.loads(vp_p.read_text(encoding="utf-8"))
+    plan = init_motion_plan_for_spec(sp, preset=a.preset, visual_plan=vp)
+    out_p = Path(a.out) if a.out else (sp.dir / "motion_plan.json")
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+    attached = False
+    if a.attach:
+        raw_spec = json.loads(Path(a.spec).read_text(encoding="utf-8"))
+        rel = os.path.relpath(out_p.resolve(), Path(a.spec).resolve().parent).replace(os.sep, "/")
+        raw_spec["motion_plan"] = rel
+        Path(a.spec).write_text(json.dumps(raw_spec, indent=2) + "\n", encoding="utf-8")
+        attached = True
+    payload = {
+        "schema": plan["schema"],
+        "output": str(out_p),
+        "attached": attached,
+        "execution_profile": plan["execution_profile"],
+        "operators": [op["id"] for op in plan["operators"]],
+    }
+    if a.json:
+        _print(json.dumps(payload, indent=2))
+    else:
+        _print(f"motion init -> {out_p} ({len(plan['operators'])} op(s), attached={attached})")
+    return 0
+
+
+def cmd_motion_check(a: argparse.Namespace) -> int:
+    sp = load_spec(a.spec, workspace_root=a.workspace_root)
+    vp = None
+    vp_arg = getattr(a, "visual_plan", None)
+    if vp_arg:
+        vp = json.loads(Path(vp_arg).read_text(encoding="utf-8"))
+    elif sp.sprite_root is not None:
+        vp_p = sp.sprite_root / "visual_plan.json"
+        if vp_p.is_file():
+            vp = json.loads(vp_p.read_text(encoding="utf-8"))
+
+    choreo = None
+    ch_arg = getattr(a, "choreography", None) or sp.choreography
+    if ch_arg:
+        ch_p = Path(ch_arg) if getattr(a, "choreography", None) else (sp.dir / ch_arg)
+        if ch_p.is_file():
+            choreo = load_choreography(
+                str(ch_p),
+                anatomy_spec=sp.anatomy_spec,
+                valid_frame_ids={f.id for f in sp.frames},
+            )
+
+    op_table = _make_op_table(sp)
+    frames, mctx = resolve_frames_with_motion_context(sp, trace_enabled=True, op_table=op_table, visual_plan=vp)
+    qa = evaluate_anim_qa(sp, frames, op_table=op_table, motion_ctx=mctx, visual_plan=vp, choreo=choreo)
+    if a.json:
+        _print(json.dumps(qa, indent=2))
+    else:
+        _print(format_qa_report(qa))
+    if qa["tier1_invariants"]["state"] == "FAIL" or qa["tier2_contracts"]["state"] == "FAIL":
+        return 2
+    if a.strict and qa["tier3_heuristics"]["state"] == "WARNING":
+        return 1
+    return 0
+
+
+def cmd_motion_bake(a: argparse.Namespace) -> int:
+    res = bake_motion_to_patches(a.spec, a.out_dir, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(
+            f"motion bake -> {res['baked_spec']} ({res['frames']}f, "
+            f"rgba_diff={res['rgba_diff_px']}px, own_diff={res['ownership_diff_px']}px)"
+        )
+        _print(f"WARNING: {res['provenance_warning']}")
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -1717,6 +1802,33 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--json", action="store_true")
     x.add_argument("--strict", action="store_true")
     x.set_defaults(func=cmd_vfx_check)
+
+    s = sub.add_parser("motion", help="Motion Operator System: init, check, and one-way patch bake")
+    ms = s.add_subparsers(dest="mcmd", required=True)
+    x = ms.add_parser("init", help="scaffold pixelsmith-motion-plan/1 from spec.json + preset")
+    x.add_argument("spec")
+    x.add_argument("--preset", choices=sorted(MOTION_LAYER_PROFILES), help="motion preset profile")
+    x.add_argument("-o", "--out", help="output motion_plan.json path (default: sibling motion_plan.json)")
+    x.add_argument("--attach", action="store_true", help="attach motion_plan path inside spec.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_motion_init)
+
+    x = ms.add_parser("check", help="validate motion_plan.json, resolve motion ops, and report 4-tier QA")
+    x.add_argument("spec")
+    x.add_argument("--visual-plan", help="optional visual_plan.json path")
+    x.add_argument("--choreography", help="optional choreography.json path")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--strict", action="store_true")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_motion_check)
+
+    x = ms.add_parser("bake", help="one-way pixel-exact bake to standalone .patch files (provenance-lossy warning)")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out-dir", required=True, help="output directory for baked spec.json & .patch files")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_motion_bake)
     return p
 
 

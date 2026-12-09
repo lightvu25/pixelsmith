@@ -1,0 +1,190 @@
+{
+  "protocol": "single_pass_zero_tuning",
+  "cases_evaluated": 5,
+  "t1_failures": [],
+  "t2_failures": [],
+  "results": [
+    {
+      "case": "B17",
+      "mode": "M2",
+      "exit_code": 0,
+      "operators": [
+        "b17_arm_slide_cycle"
+      ],
+      "execution_profile": "character_action",
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "INDETERMINATE",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [],
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B17\\out\\B17_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B17\\out\\review_pack\\b17_arm_slide_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B17\\out\\review_pack\\b17_arm_slide_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B17\\out\\review_pack\\index.html"
+    },
+    {
+      "case": "B23",
+      "mode": "M1",
+      "exit_code": 0,
+      "operators": [
+        "tail_spring",
+        "tail_shear"
+      ],
+      "execution_profile": "character_cyclic",
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "INDETERMINATE",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [],
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B23\\out\\B23_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B23\\out\\review_pack\\b23_quadruped_trot_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B23\\out\\review_pack\\b23_quadruped_trot_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B23\\out\\review_pack\\index.html"
+    },
+    {
+      "case": "B05",
+      "mode": "Flat",
+      "exit_code": 0,
+      "operators": [
+        "b05_idle_elastic"
+      ],
+      "execution_profile": "character_cyclic",
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null,
+          "frame 1 (f1) is identical to frame 0; lengthen duration_ms instead of repeating."
+        ],
+        [
+          "tier3_heuristics",
+          "loop-duplicate",
+          null,
+          "last frame equals first frame; the loop will pause. Drop one of them."
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f4",
+          "frame (f4): 1 new 1px orphan pixel(s) not present in master (e.g. [(13, 15)])."
+        ],
+        [
+          "tier3_heuristics",
+          "part-local-orphan",
+          "f4",
+          "frame (f4) 'b05_idle_elastic' (None): created 1 new same-color 8-conn orphan(s) at [(13, 15)]."
+        ]
+      ],
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B05\\out\\B05_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B05\\out\\review_pack\\b05_idle_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B05\\out\\review_pack\\b05_idle_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\B05\\out\\review_pack\\index.html"
+    },
+    {
+      "case": "mage_32",
+      "mode": "Flat",
+      "exit_code": 0,
+      "operators": [
+        "mage_32_idle_elastic"
+      ],
+      "execution_profile": "character_cyclic",
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null,
+          "frame 1 (f1) is identical to frame 0; lengthen duration_ms instead of repeating."
+        ],
+        [
+          "tier3_heuristics",
+          "loop-duplicate",
+          null,
+          "last frame equals first frame; the loop will pause. Drop one of them."
+        ],
+        [
+          "tier3_heuristics",
+          "silhouette-readability-1x",
+          "f1",
+          "f1: 1x silhouette is overly blocky (bbox fill 100.0% > 94%; low negative space)."
+        ],
+        [
+          "tier3_heuristics",
+          "silhouette-readability-1x",
+          "f2",
+          "f2: 1x silhouette is overly blocky (bbox fill 100.0% > 94%; low negative space)."
+        ],
+        [
+          "tier3_heuristics",
+          "silhouette-readability-1x",
+          "f3",
+          "f3: 1x silhouette is overly blocky (bbox fill 100.0% > 94%; low negative space)."
+        ],
+        [
+          "tier3_heuristics",
+          "silhouette-readability-1x",
+          "f4",
+          "f4: 1x silhouette is overly blocky (bbox fill 100.0% > 94%; low negative space)."
+        ],
+        [
+          "tier3_heuristics",
+          "silhouette-readability-1x",
+          "f5",
+          "f5: 1x silhouette is overly blocky (bbox fill 100.0% > 94%; low negative space)."
+        ]
+      ],
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\mage_32\\out\\mage_32_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\mage_32\\out\\review_pack\\mage_32_idle_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\mage_32\\out\\review_pack\\mage_32_idle_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\mage_32\\out\\review_pack\\index.html"
+    },
+    {
+      "case": "fencer_32",
+      "mode": "Flat",
+      "exit_code": 0,
+      "operators": [
+        "fencer_32_idle_elastic"
+      ],
+      "execution_profile": "character_cyclic",
+      "tiers": {
+        "T1": "PASS",
+        "T2": "INDETERMINATE",
+        "T3": "WARNING",
+        "T4": "PENDING_HUMAN_REVIEW"
+      },
+      "findings": [
+        [
+          "tier3_heuristics",
+          "duplicate-frame",
+          null,
+          "frame 1 (f1) is identical to frame 0; lengthen duration_ms instead of repeating."
+        ],
+        [
+          "tier3_heuristics",
+          "loop-duplicate",
+          null,
+          "last frame equals first frame; the loop will pause. Drop one of them."
+        ]
+      ],
+      "strip_1x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\fencer_32\\out\\fencer_32_1x_strip.png",
+      "contact_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\fencer_32\\out\\review_pack\\fencer_32_idle_contact.png",
+      "mcdiff_4x": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\fencer_32\\out\\review_pack\\fencer_32_idle_mcdiff.png",
+      "review_pack": "D:\\pixelsmith\\evals\\mds_benchmarks\\wave3_held_out\\fencer_32\\out\\review_pack\\index.html"
+    }
+  ]
+}

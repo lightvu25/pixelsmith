@@ -1,0 +1,2 @@
+move_part front_arm by 1,-1 --with-children
+move_part back_arm by 0,-1 --self-only --over

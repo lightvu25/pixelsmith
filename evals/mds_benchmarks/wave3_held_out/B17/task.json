@@ -1,0 +1,8 @@
+{
+  "id": "B17",
+  "pilot_id": "P08",
+  "split": "held_out",
+  "track": "T3_edit_repair",
+  "source_spec": "spec.json",
+  "description": "Held-out M2 rig for blind stray-pixel provenance diagnosis and bounded repair"
+}

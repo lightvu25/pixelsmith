@@ -1,0 +1,40 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_action",
+  "operators": [
+    {
+      "id": "scarf_whip",
+      "kind": "spring_follow",
+      "driver_part": "torso",
+      "axis": "y",
+      "omega0": 14.0,
+      "zeta_rel": 0.16,
+      "zeta_drag": 0.16,
+      "gain": 2.0,
+      "max_disp_px": 2,
+      "hysteresis_px": 0.25,
+      "dt_q_ms": 5.0,
+      "events": [
+        {
+          "trigger_event": "hit",
+          "offset_ms": 0.0,
+          "amp": -220.0,
+          "tau_s": 0.12,
+          "recurrence": "one_shot"
+        }
+      ]
+    },
+    {
+      "id": "scarf_shear",
+      "kind": "anchored_shear",
+      "part": "scarf",
+      "target_layer": "bg_scarf_arm",
+      "source_spring_id": "scarf_whip",
+      "axis": "y",
+      "anchor_edge": "right",
+      "anchor_lock_lines": 3,
+      "curve": "quadratic",
+      "layer_collision": "forbid"
+    }
+  ]
+}

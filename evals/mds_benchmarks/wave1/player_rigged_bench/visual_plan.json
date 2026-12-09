@@ -1,0 +1,133 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "adventurer swordsman hero sprite",
+    "role": "player_character_sprite",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "palette-locked",
+      "pixel-crisp-no-aa"
+    ],
+    "acceptance_criteria": [
+      "readable silhouette at 1x",
+      "zero unexplained stray pixels"
+    ],
+    "canvas": [
+      64,
+      64
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "depth_order": [],
+    "notes": "",
+    "layers_ref": "layers.json"
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "parts_summary": [],
+    "attachment_notes": "",
+    "anatomy_ref": "anatomy.json"
+  },
+  "shape": {
+    "silhouette_goal": "clear recognizable adventurer swordsman hero sprite silhouette at native 1x resolution",
+    "proportion_notes": "",
+    "negative_space_cues": [],
+    "key_readability_features": []
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [],
+    "plane_breaks": []
+  },
+  "materials": {
+    "hair_tunic": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "8",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "surface_class": "cloth",
+      "assigned_parts": [
+        "torso",
+        "head",
+        "leg_left",
+        "leg_right",
+        "back_arm",
+        "front_arm"
+      ]
+    },
+    "red_scarf": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "8"
+      ],
+      "surface_class": "cloth",
+      "assigned_parts": [
+        "scarf"
+      ]
+    },
+    "glow_sword": {
+      "palette_chars": [
+        "0",
+        "7",
+        "8",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "surface_class": "metal",
+      "assigned_parts": [
+        "sword"
+      ]
+    }
+  },
+  "palette_light": {
+    "palette_source": "sweetie16",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "dark outline/core -> mid local mass -> bright directional highlight",
+    "hue_shift_notes": "hue-shift shadows cool and highlights warm within locked palette"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "coherent varied clusters following form; avoid repetitive 2x2 blocks and noise",
+    "dither_policy": "none",
+    "intentional_1px": [
+      {
+        "label": "face_eyes_and_brow",
+        "part": "head",
+        "coords": [
+          [
+            30,
+            16
+          ],
+          [
+            34,
+            16
+          ],
+          [
+            32,
+            17
+          ]
+        ],
+        "reason": "intentional 1px eyes and brow pixel"
+      }
+    ],
+    "contour_rules": "selective contour without accidental double-pixel corners"
+  },
+  "motion": {
+    "mode": "animated",
+    "anticipated_clearance_parts": []
+  }
+}

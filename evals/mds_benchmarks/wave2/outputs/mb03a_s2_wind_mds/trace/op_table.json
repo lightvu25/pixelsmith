@@ -1,0 +1,328 @@
+{
+  "schema": "pixelsmith-trace-ops/1",
+  "spec_name": "mb03a_s2_wind_mds",
+  "base_dag": {
+    "f0": "master",
+    "f1": "f0",
+    "f2": "f0",
+    "f3": "f0",
+    "f4": "f0",
+    "f5": "f0"
+  },
+  "input_hashes": {},
+  "ops": [
+    {
+      "op_id": 0,
+      "stable_op_id": "f04c0a0ff734",
+      "frame_id": "master",
+      "source_file": "master.pgrid",
+      "line_no": 0,
+      "op_kind": "init_master",
+      "canonical_cmd": "load master.pgrid",
+      "layer": null,
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 0
+    },
+    {
+      "op_id": 1,
+      "stable_op_id": "aee7e1f67c2c",
+      "frame_id": "master",
+      "source_file": "underpaint/body.pgrid",
+      "line_no": 0,
+      "op_kind": "init_underpaint",
+      "canonical_cmd": "load underpaint/body.pgrid",
+      "layer": "body",
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 26
+    },
+    {
+      "op_id": 2,
+      "stable_op_id": "5b207831a8ed",
+      "frame_id": "master",
+      "source_file": "underpaint/body.pgrid",
+      "line_no": 0,
+      "op_kind": "init_underpaint",
+      "canonical_cmd": "load underpaint/body.pgrid",
+      "layer": "body",
+      "part": null,
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 5
+    },
+    {
+      "op_id": 3,
+      "stable_op_id": "e0e6bc715e90",
+      "frame_id": "f0",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 4,
+      "stable_op_id": "f75d146981a6",
+      "frame_id": "f1",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 5,
+      "stable_op_id": "206c4b394d8e",
+      "frame_id": "f2",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 6,
+      "stable_op_id": "185e68ad3814",
+      "frame_id": "f3",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 7,
+      "stable_op_id": "14ad56ac38a3",
+      "frame_id": "f4",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 8,
+      "stable_op_id": "cd3428d9492a",
+      "frame_id": "f5",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:wave_ripple",
+      "canonical_cmd": "motion:wave_ripple vine_ripple part=hanging_vines",
+      "layer": "front_details",
+      "part": "hanging_vines",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 168,
+      "motion_op_id": "vine_ripple",
+      "params": {
+        "amplitude_px": 0.9,
+        "wavelength_px": 36.0,
+        "clipped_px": 0,
+        "occluded_px": 0
+      },
+      "parent_op_ids": []
+    },
+    {
+      "op_id": 9,
+      "stable_op_id": "a13c1dc027b8",
+      "frame_id": "f0",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 30,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    },
+    {
+      "op_id": 10,
+      "stable_op_id": "f38572655ddb",
+      "frame_id": "f1",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 27,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    },
+    {
+      "op_id": 11,
+      "stable_op_id": "179c3dc633f8",
+      "frame_id": "f2",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 30,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    },
+    {
+      "op_id": 12,
+      "stable_op_id": "63593db1696c",
+      "frame_id": "f3",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 27,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    },
+    {
+      "op_id": 13,
+      "stable_op_id": "3d369ffe679e",
+      "frame_id": "f4",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 30,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    },
+    {
+      "op_id": 14,
+      "stable_op_id": "ca96fb737089",
+      "frame_id": "f5",
+      "source_file": "motion_plan.json",
+      "line_no": 0,
+      "op_kind": "motion:cluster_shift",
+      "canonical_cmd": "motion:cluster_shift canopy_foliage_shimmer",
+      "layer": "body",
+      "part": "canopy",
+      "dx": 0,
+      "dy": 0,
+      "affected_px": 27,
+      "motion_op_id": "canopy_foliage_shimmer",
+      "params": {
+        "mode": "cluster_shift",
+        "ramp": [
+          "5",
+          "6",
+          "7"
+        ]
+      }
+    }
+  ],
+  "repair_history": []
+}
