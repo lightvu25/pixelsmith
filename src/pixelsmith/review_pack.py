@@ -155,6 +155,21 @@ def write_acceptance(
     return out
 
 
+def escape_json_for_html_script(data: Any) -> str:
+    """Serialize JSON safely for inline HTML `<script>` embedding.
+
+    Escapes `</` (preventing premature `</script>` termination), `<!--`, and
+    JS line-terminator code points U+2028/U+2029 without altering parsed values.
+    """
+    raw = json.dumps(data)
+    return (
+        raw.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 def verify_acceptance(
     spec: AnimSpec,
     acceptance_path: str | Path,
@@ -180,13 +195,22 @@ def verify_acceptance(
         raise AcceptanceError("invalid-spec-field: review pack acceptance cannot masquerade as formal_c2", code="invalid-spec-field")
 
     expected = obj["build_input_hashes"]
+    if not isinstance(expected, dict):
+        raise AcceptanceError("build_input_hashes must be a JSON object", code="invalid-spec-field")
     actual = compute_build_input_hashes(spec, choreo_path=choreo_path)
-    drifted = [k for k, v in expected.items() if actual.get(k) != v]
+    expected_keys = set(expected.keys())
+    actual_keys = set(actual.keys())
+    missing_keys = sorted(actual_keys - expected_keys)
+    extra_keys = sorted(expected_keys - actual_keys)
+    changed_keys = sorted(k for k in (expected_keys & actual_keys) if expected[k] != actual[k])
+    drifted = sorted(set(missing_keys) | set(extra_keys) | set(changed_keys))
     if drifted:
         return {
             "state": "FAIL",
             "code": "acceptance-hash-mismatch",
             "drifted_inputs": drifted,
+            "missing_inputs": missing_keys,
+            "extra_inputs": extra_keys,
             "message": f"inputs changed since acceptance review: {', '.join(drifted)}.",
         }
     if obj["verdict"] != "accepted":
@@ -224,10 +248,11 @@ def generate_review_pack(
     g0 = frames[0].grid
 
     # Render diagnostic sheets into pack_dir
-    contact_p = pack_dir / f"{spec.name}_contact.png"
-    diff_p = pack_dir / f"{spec.name}_diff.png"
-    mcdiff_p = pack_dir / f"{spec.name}_mcdiff.png"
-    sil_p = pack_dir / f"{spec.name}_silhouettes.png"
+    safe_stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in str(spec.name)).strip("._") or "anim"
+    contact_p = pack_dir / f"{safe_stem}_contact.png"
+    diff_p = pack_dir / f"{safe_stem}_diff.png"
+    mcdiff_p = pack_dir / f"{safe_stem}_mcdiff.png"
+    sil_p = pack_dir / f"{safe_stem}_silhouettes.png"
 
     write_contact_sheet(list(frames), contact_p, scale)
     if len(frames) >= 2:
@@ -418,7 +443,7 @@ def generate_review_pack(
 </div>
 
 <script>
-const PACK = {json.dumps(pack_data)};
+const PACK = {escape_json_for_html_script(pack_data)};
 const W = PACK.width, H = PACK.height;
 const cv1 = document.getElementById("cv1"), cv3 = document.getElementById("cv3"), cv6 = document.getElementById("cv6");
 const ctxs = [[cv1.getContext("2d"), 1], [cv3.getContext("2d"), 3], [cv6.getContext("2d"), 6]];

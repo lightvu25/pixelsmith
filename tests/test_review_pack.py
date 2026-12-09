@@ -82,3 +82,51 @@ def test_acceptance_hash_invalidation_and_c2_scope_separation(tmp_path: Path):
     assert drifted["state"] == "FAIL"
     assert drifted["code"] == "acceptance-hash-mismatch"
     assert "patch:f1.patch" in drifted["drifted_inputs"]
+
+
+def test_acceptance_rejects_missing_or_extra_hash_keys_and_escapes_script(tmp_path: Path):
+    work = tmp_path / "rig_keys"
+    shutil.copytree(ROOT / "examples" / "player_rigged", work)
+    spec_p = work / "anims" / "idle_breathe" / "spec.json"
+    choreo_p = work / "anims" / "idle_breathe" / "choreography.json"
+    spec = load_spec(str(spec_p), workspace_root=str(work))
+
+    acc_p = tmp_path / "acceptance.json"
+    write_acceptance(
+        spec, acc_p,
+        reviewer="owner", reviewed_at="2026-12-09T10:00:00Z",
+        visual_rating=4, motion_rating=4, defect_ticks=[],
+        verdict="accepted", choreo_path=choreo_p,
+    )
+
+    # Removing an expected key (e.g. omitting choreography.json hash) must FAIL!
+    raw = json.loads(acc_p.read_text(encoding="utf-8"))
+    raw["build_input_hashes"].pop("choreography.json")
+    acc_missing = tmp_path / "acceptance_missing.json"
+    acc_missing.write_text(json.dumps(raw, indent=2), encoding="utf-8")
+    res_m = verify_acceptance(spec, acc_missing, choreo_path=choreo_p)
+    assert res_m["state"] == "FAIL"
+    assert res_m["code"] == "acceptance-hash-mismatch"
+    assert "choreography.json" in res_m["drifted_inputs"]
+
+    # Adding a bogus extra key must also FAIL!
+    raw2 = json.loads(acc_p.read_text(encoding="utf-8"))
+    raw2["build_input_hashes"]["bogus_extra"] = "0" * 64
+    acc_extra = tmp_path / "acceptance_extra.json"
+    acc_extra.write_text(json.dumps(raw2, indent=2), encoding="utf-8")
+    res_e = verify_acceptance(spec, acc_extra, choreo_path=choreo_p)
+    assert res_e["state"] == "FAIL"
+    assert "bogus_extra" in res_e["drifted_inputs"]
+
+    # Script breakout payload in spec name / frame note must be escaped inside <script>
+    spec.name = "evil</script><img src=x onerror=alert(1)>"
+    frames, ops = resolve_frames_with_trace(spec)
+    qa = evaluate_anim_qa(spec, frames, op_table=ops)
+    meta = generate_review_pack(spec, frames, tmp_path / "pack_xss", qa_report=qa, op_table=ops, scale=1)
+    html_text = Path(meta["index_html"]).read_text(encoding="utf-8")
+    # Extract inline <script> block and ensure raw </script> cannot terminate it early
+    script_idx = html_text.index("<script>")
+    script_body = html_text[script_idx + len("<script>") : html_text.rindex("</script>")]
+    assert "</script>" not in script_body
+    assert "<\\/script>" in script_body
+

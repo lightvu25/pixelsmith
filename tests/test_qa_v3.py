@@ -182,3 +182,70 @@ def test_qa_cli_static_and_animation():
     aobj = json.loads(r_anim.stdout)
     assert aobj["overridden_checks"]
     assert aobj["tier3_heuristics"]["state"] == "WARNING"
+
+
+def test_qa_r01_empty_t1_ignore_filtering_acceptance_hash_and_large_conservation(tmp_path: Path):
+    import shutil
+    from pixelsmith.anatomy import SpecError
+    from pixelsmith.review_pack import write_acceptance
+
+    pal = load_palette("sweetie16")
+
+    # 1. Invalid grid raises SpecError
+    with pytest.raises(SpecError):
+        evaluate_static_qa("not-a-grid")  # type: ignore[arg-type]
+
+    # 2. Empty sprite is Tier-1 FAIL (not Tier-3 warning), and --ignore CANNOT suppress Tier-1!
+    g_empty = Grid.blank(16, 16, pal)
+    rep_empty = evaluate_static_qa(g_empty, ignored_codes=["empty"])
+    assert rep_empty["tier1_invariants"]["state"] == "FAIL"
+    assert any(f["code"] == "empty" and f["tier"] == "tier1_invariants" for f in rep_empty["findings"])
+
+    # 3. --ignore filters Tier-3 heuristic findings while keeping audit record
+    g_block = Grid.blank(16, 16, pal)
+    g_block.data[:, :] = 2  # triggers silhouette-readability-1x (Tier-3)
+    rep_w = evaluate_static_qa(g_block)
+    assert any(f["code"] == "silhouette-readability-1x" for f in rep_w["findings"])
+    rep_ign = evaluate_static_qa(g_block, ignored_codes=["silhouette-readability-1x"])
+    assert not any(f["code"] == "silhouette-readability-1x" for f in rep_ign["findings"])
+    assert any(o["key"] == "silhouette-readability-1x" for o in rep_ign["overridden_checks"])
+
+    # 4. qa.py verifies acceptance.json hashes (tampering flips Tier-4 to FAIL)
+    work = tmp_path / "rig_acc"
+    shutil.copytree(ROOT / "examples" / "player_rigged", work)
+    spec_p = work / "anims" / "idle_breathe" / "spec.json"
+    choreo_p = work / "anims" / "idle_breathe" / "choreography.json"
+    spec = load_spec(str(spec_p), workspace_root=str(work))
+    acc_p = work / "anims" / "idle_breathe" / "acceptance.json"
+    write_acceptance(
+        spec, acc_p,
+        reviewer="owner", reviewed_at="2026-12-09T10:00:00Z",
+        visual_rating=5, motion_rating=4, defect_ticks=[],
+        verdict="accepted", choreo_path=choreo_p,
+    )
+    frames, ops = resolve_frames_with_trace(spec)
+    rep_ok = evaluate_anim_qa(spec, frames, op_table=ops, acceptance_path=acc_p)
+    assert rep_ok["tier4_artistic"]["state"] == "PASS"
+    assert rep_ok["tier4_artistic"]["visual_rating"] == 5
+    assert rep_ok["tier4_artistic"]["motion_rating"] == 4
+
+    # Modify f1.patch -> qa.py MUST catch hash drift as FAIL!
+    f1_p = work / "anims" / "idle_breathe" / "f1.patch"
+    f1_p.write_text(f1_p.read_text(encoding="utf-8") + "# tampered\n", encoding="utf-8")
+    rep_tampered = evaluate_anim_qa(spec, frames, op_table=ops, acceptance_path=acc_p)
+    assert rep_tampered["tier4_artistic"]["state"] == "FAIL"
+    assert rep_tampered["tier4_artistic"]["code"] == "acceptance-hash-mismatch"
+
+    # 5. Conservation catches >6px stray paint (e.g. 10px painted blob on rigged frame)
+    f1_p.write_text(
+        f1_p.read_text(encoding="utf-8") + "layer body\nown torso\nfill 1,1,5,2 1\n",
+        encoding="utf-8",
+    )
+    spec2 = load_spec(str(spec_p), workspace_root=str(work))
+    frames2, ops2 = resolve_frames_with_trace(spec2)
+    rep_big = evaluate_anim_qa(spec2, frames2, op_table=ops2)
+    assert any(
+        f["code"] == "pixel-conservation-anomaly" and f.get("subcode") == "isolated-patch-paint" and f["count"] >= 10
+        for f in rep_big["findings"]
+    )
+

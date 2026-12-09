@@ -19,6 +19,7 @@ import numpy as np
 
 from .anatomy import (
     AnatomySpec,
+    SpecError,
     check_anatomy_f0,
     connected_components_mask,
 )
@@ -57,6 +58,7 @@ _TIER1_CODES = {
     "unowned-segments",
     "missing-frame-parts",
     "palette-too-large",
+    "empty",
     "empty-sprite",
     "deform-hole-created",
 }
@@ -627,6 +629,20 @@ def _classify_legacy_finding(f: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _filter_ignored_tier3(
+    findings: List[Dict[str, Any]], ignored_codes: Sequence[str]
+) -> List[Dict[str, Any]]:
+    """Filter ignored Tier-3 heuristic codes while never suppressing Tier-1/Tier-2 failures."""
+    if not ignored_codes:
+        return findings
+    ign = set(ignored_codes)
+    return [
+        f
+        for f in findings
+        if not (f.get("tier") == "tier3_heuristics" and str(f.get("code", "")) in ign)
+    ]
+
+
 def evaluate_static_qa(
     grid: Grid,
     *,
@@ -639,6 +655,8 @@ def evaluate_static_qa(
     ignored_codes: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Run four-tier epistemic QA on a static sprite or rigged Frame-0 master."""
+    if not isinstance(grid, Grid) or grid.data.ndim != 2 or grid.width <= 0 or grid.height <= 0:
+        raise SpecError("evaluate_static_qa requires a non-empty 2D Grid instance", code="invalid-spec-field")
     findings: List[Dict[str, Any]] = []
     indeterminate: List[Dict[str, Any]] = []
 
@@ -692,6 +710,7 @@ def evaluate_static_qa(
         tier4 = {"state": "PENDING_HUMAN_REVIEW", "code": "no-master-acceptance", "message": "Human visual review required at 1x and 8x."}
 
     overridden = [{"source": "cli.--ignore", "key": c, "value": "ignored", "message": f"CLI ignored {c!r}"} for c in sorted(set(ignored_codes))]
+    findings = _filter_ignored_tier3(findings, ignored_codes)
     return _build_four_tier_report(
         subject=Path(grid_path).name if grid_path else "static_grid",
         findings=findings,
@@ -923,17 +942,19 @@ def evaluate_anim_qa(
                 (op & ((cls == LINEAGE_MASTER_DISPLACED) | (cls == LINEAGE_LOCAL_DEFORM))).any()
             )
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
-            # 1) Small isolated PATCH_PAINT (1-4px) painted via set/at onto a rigged or rigidly-displaced frame
+            # 1) Isolated PATCH_PAINT / PATCH_COPY painted via set/at onto a rigged or rigidly-displaced frame
+            # Catches 1-4px stray clusters AND disconnected 5-24px stray blobs (no arbitrary <=6px total cap).
             paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
             if has_rig_or_disp and paint_mask.any():
                 p_comps = connected_components_mask(paint_mask, 8)
                 tiny_paints: List[Tuple[int, int]] = []
+                max_stray_total = max(24, int(0.15 * max(1, int(op.sum()))))
                 for comp in p_comps:
-                    if len(comp) <= 4:
+                    if len(comp) <= 20:
                         for px, py in comp:
                             if (px, py) not in exempt_1px:
                                 tiny_paints.append((px, py))
-                if tiny_paints and int(paint_mask.sum()) <= 6:
+                if tiny_paints and int(paint_mask.sum()) <= max_stray_total:
                     oid0 = int(lin.op_id_grid[tiny_paints[0][1], tiny_paints[0][0]])
                     rec0 = op_table.get(oid0) if op_table else None
                     op_ref = f"{rec0.source_file}:{rec0.line_no}" if rec0 else f"op:{oid0}"
@@ -943,13 +964,13 @@ def evaluate_anim_qa(
                         "code": "pixel-conservation-anomaly",
                         "subcode": "isolated-patch-paint",
                         "frame": fid,
-                        "coords": tiny_paints,
+                        "coords": tiny_paints[:64],
                         "op_ref": op_ref,
                         "count": len(tiny_paints),
                         "message": f"frame ({fid}): {len(tiny_paints)} isolated painted pixel(s) at {tiny_paints[:6]} via {op_ref}.",
                     })
 
-            # 2) Isolated stationary erase (1-4px erased by set/fill/replace, NOT by move/move_part/shift)
+            # 2) Isolated stationary erase (erased by set/fill/replace, NOT by move/move_part/shift)
             erased = (~op) & (base_rf.grid.data >= 0)
             if has_rig_or_disp and erased.any() and op_table is not None:
                 eys, exs = np.nonzero(erased)
@@ -959,24 +980,35 @@ def evaluate_anim_qa(
                     rec = op_table.get(oid)
                     if rec is not None and rec.op_kind in ("set", "fill", "replace"):
                         stat_erases.append((px, py))
-                if 1 <= len(stat_erases) <= 6:
+                max_erase_total = max(24, int(0.15 * max(1, int((base_rf.grid.data >= 0).sum()))))
+                if 1 <= len(stat_erases) <= max_erase_total:
                     findings.append({
                         "level": "warn",
                         "tier": "tier3_heuristics",
                         "code": "pixel-conservation-anomaly",
                         "subcode": "stationary-erase",
                         "frame": fid,
-                        "coords": stat_erases,
+                        "coords": stat_erases[:64],
                         "count": len(stat_erases),
                         "message": f"frame ({fid}): {len(stat_erases)} isolated stationary pixel(s) erased at {stat_erases[:6]}.",
                     })
 
-            # 3) Isolated in-place recolor on stationary pixels (1-6px)
+            # 3) Isolated in-place recolor on stationary pixels (exempting palette-locked motion/micro_motion ops)
             recol = op & (cls == LINEAGE_PATCH_RECOLOR)
             if has_rig_or_disp and recol.any():
                 rys, rxs = np.nonzero(recol)
-                rcoords = [(int(x), int(y)) for y, x in zip(rys.tolist(), rxs.tolist())]
-                if 1 <= len(rcoords) <= 6:
+                rcoords: List[Tuple[int, int]] = []
+                for py, px in zip(rys.tolist(), rxs.tolist()):
+                    if op_table is not None:
+                        oid_r = int(lin.op_id_grid[py, px])
+                        rec_r = op_table.get(oid_r)
+                        if rec_r is not None and (
+                            rec_r.motion_op_id is not None or str(rec_r.op_kind).startswith("motion:")
+                        ):
+                            continue
+                    rcoords.append((int(px), int(py)))
+                max_recol_total = max(24, int(0.15 * max(1, int(op.sum()))))
+                if 1 <= len(rcoords) <= max_recol_total:
                     oid0 = int(lin.op_id_grid[rcoords[0][1], rcoords[0][0]])
                     rec0 = op_table.get(oid0) if op_table else None
                     op_ref = f"{rec0.source_file}:{rec0.line_no}" if rec0 else f"op:{oid0}"
@@ -986,7 +1018,7 @@ def evaluate_anim_qa(
                         "code": "pixel-conservation-anomaly",
                         "subcode": "stationary-recolor",
                         "frame": fid,
-                        "coords": rcoords,
+                        "coords": rcoords[:64],
                         "op_ref": op_ref,
                         "count": len(rcoords),
                         "message": f"frame ({fid}): {len(rcoords)} localized in-place recolor pixel(s) at {rcoords[:6]} via {op_ref}.",
@@ -1067,10 +1099,11 @@ def evaluate_anim_qa(
             "reason": "repair_scope supplied without before_snapshot",
         })
 
-    # 4. Overridden check audit
+    # 4. Overridden check audit + Tier-3 ignore filtering (never suppresses Tier-1/Tier-2)
     overridden = audit_overridden_checks(spec, ignored_codes=ignored_codes)
+    findings = _filter_ignored_tier3(findings, ignored_codes)
 
-    # 5. Tier-4 Human Review / Acceptance Record
+    # 5. Tier-4 Human Review / Acceptance Record (hash-verified via verify_acceptance)
     tier4: Dict[str, Any] = {
         "state": "PENDING_HUMAN_REVIEW",
         "code": "pending-human-review",
@@ -1078,18 +1111,19 @@ def evaluate_anim_qa(
     }
     acc_p = Path(acceptance_path) if acceptance_path else (spec.dir / "acceptance.json")
     if acc_p.is_file():
+        from .review_pack import AcceptanceError, verify_acceptance
+
+        choreo_p = (spec.dir / spec.choreography) if getattr(spec, "choreography", None) else None
+        if choreo_p is not None and not choreo_p.is_file():
+            choreo_p = None
         try:
-            acc_obj = json.loads(acc_p.read_text(encoding="utf-8"))
-            if acc_obj.get("schema") == "pixelsmith-acceptance/1" and acc_obj.get("verdict") in ("accepted", "rejected"):
-                tier4 = {
-                    "state": "PASS" if acc_obj["verdict"] == "accepted" else "FAIL",
-                    "code": f"human-{acc_obj['verdict']}",
-                    "reviewer": acc_obj.get("reviewer"),
-                    "rating": acc_obj.get("rating"),
-                    "message": f"Human acceptance ({acc_obj['verdict']}) by {acc_obj.get('reviewer')} ({acc_obj.get('rating')}/5).",
-                }
-        except (OSError, json.JSONDecodeError):
-            pass
+            tier4 = verify_acceptance(spec, acc_p, choreo_path=choreo_p)
+        except AcceptanceError as exc:
+            tier4 = {
+                "state": "FAIL",
+                "code": exc.code,
+                "message": str(exc),
+            }
 
     return _build_four_tier_report(
         subject=spec.name,

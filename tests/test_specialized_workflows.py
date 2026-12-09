@@ -197,3 +197,33 @@ def test_vfx_workflow_positive_and_negative(tmp_path: Path, capsys):
     Grid(np.full((16, 16), 0, dtype=np.int16), PAL).save(str(dim_p))
     rep_dim = check_vfx(dim_p)
     assert any(f["code"] == "vfx-emissive-hierarchy" for f in rep_dim["tier2_contracts"])
+
+
+def test_specialized_workflows_never_collapse_indeterminate_to_pass(tmp_path: Path):
+    """R0.1: Missing contracts produce INDETERMINATE tier2_state (never collapsed to PASS)."""
+    # 1. UI sprite without --nine-slice but passing contrast -> tier2_state MUST be INDETERMINATE
+    btn = np.full((12, 16), 4, dtype=np.int16)
+    btn[0, :] = 0
+    rep_ui = check_ui_sprite(Grid(btn, PAL), nine_slice=None)
+    assert rep_ui["summary"]["tier1_state"] == "PASS"
+    assert rep_ui["summary"]["tier2_state"] == "INDETERMINATE"
+    assert rep_ui["summary"]["indeterminate_count"] >= 1
+    assert rep_ui["subject"] == "ui.pgrid"
+    assert isinstance(rep_ui["findings"], list)
+
+    # 2. Single-layer seamless background -> depth separation INDETERMINATE (not PASS)
+    bg_only = Grid(np.full((16, 32), 3, dtype=np.int16), PAL)
+    rep_bg = check_background([("bg", bg_only)], seamless_x=True)
+    assert rep_bg["summary"]["tier2_state"] == "INDETERMINATE"
+    assert any(x["check"] == "bg-depth-separation-weak" for x in rep_bg["indeterminate_checks"])
+
+    # 3. Static bright VFX .pgrid -> dissipation INDETERMINATE (not PASS)
+    bright_vfx = np.full((16, 16), -1, dtype=np.int16)
+    bright_vfx[4:12, 4:12] = 6  # orange
+    bright_vfx[6:10, 6:10] = 4  # bright white core
+    p_vfx = tmp_path / "static_vfx.pgrid"
+    Grid(bright_vfx, PAL).save(str(p_vfx))
+    rep_vfx = check_vfx(p_vfx, oneshot=True)
+    assert rep_vfx["summary"]["tier2_state"] == "INDETERMINATE"
+    assert any(x["check"] == "vfx-dissipation-missing" for x in rep_vfx["indeterminate_checks"])
+

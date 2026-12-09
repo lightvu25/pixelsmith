@@ -50,16 +50,44 @@ def _make_report(
     indeterminate: List[Dict[str, Any]],
     metrics: Dict[str, Any],
 ) -> Dict[str, Any]:
+    norm_indet: List[Dict[str, Any]] = []
+    for item in indeterminate:
+        entry = dict(item)
+        entry.setdefault("tier", "tier2_contracts")
+        if "code" in entry and "check" not in entry:
+            entry["check"] = entry["code"]
+        elif "check" in entry and "code" not in entry:
+            entry["code"] = entry["check"]
+        norm_indet.append(entry)
+
+    t1_ind = [x for x in norm_indet if x.get("tier") == "tier1_invariants"]
+    t2_ind = [x for x in norm_indet if x.get("tier") == "tier2_contracts"]
+    t3_ind = [x for x in norm_indet if x.get("tier") == "tier3_heuristics"]
+
+    t1_state = "FAIL" if tier1 else ("INDETERMINATE" if t1_ind else "PASS")
+    t2_state = "FAIL" if tier2 else ("INDETERMINATE" if t2_ind else "PASS")
+    t3_state = "WARNING" if tier3 else ("INDETERMINATE" if t3_ind else "PASS")
+
+    unified_findings: List[Dict[str, Any]] = []
+    for f in tier1:
+        unified_findings.append({"level": "fail", "tier": "tier1_invariants", **f})
+    for f in tier2:
+        unified_findings.append({"level": "fail", "tier": "tier2_contracts", **f})
+    for f in tier3:
+        unified_findings.append({"level": "warn", "tier": "tier3_heuristics", **f})
+
     return {
         "schema": QA_REPORT_SCHEMA,
+        "subject": target,
         "kind": kind,
         "target": target,
         "summary": {
-            "tier1_state": "FAIL" if tier1 else "PASS",
-            "tier2_state": "FAIL" if tier2 else "PASS",
+            "tier1_state": t1_state,
+            "tier2_state": t2_state,
+            "tier3_state": t3_state,
             "tier3_warnings": len(tier3),
             "tier4_artistic": "PENDING_HUMAN_REVIEW",
-            "indeterminate_count": len(indeterminate),
+            "indeterminate_count": len(norm_indet),
             "overridden_count": 0,
         },
         "tier1_invariants": tier1,
@@ -67,10 +95,12 @@ def _make_report(
         "tier3_heuristics": tier3,
         "tier4_artistic": {
             "state": "PENDING_HUMAN_REVIEW",
+            "code": "pending-human-review",
             "note": "Artistic quality cannot be auto-certified by deterministic domain checks.",
         },
-        "indeterminate_checks": indeterminate,
+        "indeterminate_checks": norm_indet,
         "overridden_checks": [],
+        "findings": unified_findings,
         "metrics": metrics,
     }
 
