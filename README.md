@@ -1,6 +1,6 @@
 # pixelsmith
 
-**CLI + AI agent skill for clean, palette-locked pixel art and consistent animations for Aseprite and Unity.**
+**Engine-agnostic AI-powered game-asset production system (CLI + AI agent skill) for creating, animating, editing, validating, and exporting clean pixel art and editable multi-layer Aseprite packages.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)

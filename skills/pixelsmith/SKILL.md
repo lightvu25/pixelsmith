@@ -1,6 +1,6 @@
 ---
 name: pixelsmith
-description: Make clean, palette-limited pixel art sprites and smooth, consistent pixel animations for Aseprite and Unity 2D. Use this whenever the user wants to create, fix, clean up, or animate a sprite or pixel art; turn an AI-generated image into real pixel art (too many colors, noisy or stray pixels, blurry edges); pick or limit a color palette; make new animation frames (idle, walk, run, attack, hurt, death, or any custom motion described in a prompt); make an animation smoother; build a sprite sheet; or prepare sprites for Unity. Use it even if the user only says "draw me a sprite", "animate this character", or "my AI sprite looks messy". Do not draw pixels one by one through an Aseprite MCP; use this skill instead.
+description: Engine-agnostic AI-powered pixel art and game-asset production skill for creating, cleaning, animating, repairing, validating, and exporting production-ready sprites, layered rigs, and editable Aseprite projects for any game engine. Use this whenever the user wants to create, fix, clean up, or animate pixel art, sprites, tilesets, UI, backgrounds, or VFX; turn an AI-generated image into clean pixel art; pick or manage color palettes; build smooth animations and sprite sheets; or export portable multi-layer packages and native `.aseprite` files. Do not draw pixels one by one through an Aseprite MCP; use this skill instead.
 ---
 
 # pixelsmith
@@ -56,7 +56,7 @@ Timing fixes are automatic: `pixelsmith anim retime SPEC --hold-extremes 1.6` ho
 
 - **Flat build:** `anim build` writes `anims/NAME/out/`: `NAME.gif` (preview), `NAME.png` + `NAME.json` (sprite sheet with timings, tags, events), `frames/`.
 - **Anatomy & layered rigs (`references/anatomy-and-layers.md`):** Keep M1 semantic anatomy and M2 render-layer checks distinct—verify both `pixelsmith anatomy check anatomy.json --strict` (M1 parts, joints, 1px attachment/pin checks) and `pixelsmith layers check layers.json --strict` (M2 segments, underpainting contracts), visually review the 5-panel `pixelsmith layers preview layers.json`, lock static assets with `pixelsmith anatomy lock anatomy.json --layers layers.json`, then build with `pixelsmith anim build SPEC -o OUT --strict --require-lock` (use `--hide-layer ID` to inspect occluded layers and `pixelsmith layers check-manifest MANIFEST --workspace-root DIR` to verify standalone exports). Multi-layer builds emit `manifest.json` (`pixelsmith-layer-manifest/1`) and `layers/<layer_id>/frame_NNN.png` verified for exact `0px` RGBA equivalence against `frames/`.
-- **Handoff:** Open `NAME.gif` in Aseprite (or `NAME.png` + `NAME.json` / `layers/` in Unity; `references/unity-export.md`). If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
+- **Handoff:** Build with `--aseprite` to emit a native editable multi-layer/multi-frame `NAME.aseprite` project alongside composite PNG/GIF/JSON sheets and `layers/` + `manifest.json` for any game engine (see `references/unity-export.md` for legacy coordinate notes). If an Aseprite MCP is connected, use it only to open, save, or export; do not draw through it.
 
 ## Be honest about limits
 

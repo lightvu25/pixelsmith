@@ -1,5 +1,7 @@
 # Wave 6 Evidence Report — Native Aseprite Codec, Unity Layered Importer, Specialized Workflows & 30-Task Master Benchmark
 
+> **Historical Erratum (R0.5 / REV2.1.1):** This archived Wave 6 record is preserved for historical traceability. Subsequently, **OD-B** permanently removed the Unity C# importer (`unity/` files cited below are no longer present in the repository; Pixelsmith is engine-agnostic), Gate Q still holds `0/3` human-signed `acceptance.json` records until Owner Look-Round completion, and `evals/benchmark_v3/runner.py` is superseded as a historical internal harness.
+
 **Date:** 2026-12-08  
 **Gate Verdict:** **PASS WITH CONDITIONS** (All Wave 6 technical deliverables, pure-Python tests, local real-tool verification with **Aseprite 1.3.16.1-dev** and **Unity 6000.3.28f1**, specialized game-art validators, and automated 30-task benchmark execution pass with zero defects; Tier-4 human visual sign-off, Gate Q owner `acceptance.json` signatures, blind `>=3`-rater human competitive benchmark, and separate Formal C2 remain explicitly `PENDING_HUMAN_REVIEW` / `DEFERRED_PENDING_HUMAN_EVALUATION`).
 

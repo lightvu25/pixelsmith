@@ -45,6 +45,14 @@ def test_wheel_packaging_contents_and_exclusions(built_wheel: Path):
     assert "export_layers.py" in info["python_modules"]
     assert "anatomy.py" in info["python_modules"]
     assert "layers.py" in info["python_modules"]
+    assert "safety.py" in info["python_modules"]
+    # Every runtime module under src/pixelsmith/ MUST be listed in CORE_RUNTIME_MODULES
+    expected_mods = {"pixelsmith"} | {
+        f"pixelsmith.{p.stem}"
+        for p in (ROOT / "src" / "pixelsmith").glob("*.py")
+        if p.name != "__init__.py"
+    }
+    assert set(mod.CORE_RUNTIME_MODULES) == expected_mods
 
 
 def test_skill_zip_structure_references_and_exclusions(tmp_path: Path):
