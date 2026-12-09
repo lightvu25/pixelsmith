@@ -234,3 +234,195 @@ def test_calibrated_chatter_and_dev_calibration_zero_clean_fp():
             assert got == set()
         qa = evaluate_anim_qa(sp, fr, op_table=ot, motion_ctx=mc)
         assert not any(f["code"] == "operator-quantization-chatter" for f in qa["findings"])
+
+
+def test_r02_m1_pass2b_deform_flat_field_id_and_micro_motion_qa_exemption(tmp_path: Path):
+    """R0.2: M1 Pass 2b actually deforms (non-zero diff), flat anchored_shear honors field_id, and micro_motion is QA-exempt."""
+    from pixelsmith import anatomy as anat_mod
+    from pixelsmith.grid import Grid
+    from pixelsmith.motion_plan import MOTION_PLAN_SCHEMA, MotionPlanError
+    from pixelsmith.palette import load_palette
+    from pixelsmith.provenance import BuildOpTable, LINEAGE_LOCAL_DEFORM
+
+    pal = load_palette("sweetie16")
+
+    # --- 1. Minimal M1-only spec (anatomy.json, NO layers.json) ---
+    m1_dir = tmp_path / "m1_banner"
+    m1_dir.mkdir()
+    data = np.full((16, 16), -1, dtype=np.int16)
+    data[2:12, 6:10] = 5  # vertical banner cloth
+    Grid(data, pal).save(str(m1_dir / "master.pgrid"))
+
+    pgrid1 = np.where(data >= 0, 0, -1).astype(np.int16)
+    anat_mod.save_parts_grid(str(m1_dir / "master.parts"), pgrid1, ["cloth"])
+
+    anat = {
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {
+            "cloth": {"parent": None, "mirror_of": None, "is_attachment_unit": False, "topology": "single", "connectivity": 4}
+        },
+        "joints": {},
+    }
+    (m1_dir / "anatomy.json").write_text(json.dumps(anat, indent=2), encoding="utf-8")
+
+    mp_m1 = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "organic_environment",
+        "operators": [
+            {
+                "id": "cloth_shear",
+                "kind": "anchored_shear",
+                "part": "cloth",
+                "axis": "x",
+                "anchor_edge": "top",
+                "anchor_lock_lines": 2,
+                "frame_q": {"f0": 0, "f1": 2},
+                "bounds_policy": "error",
+                "layer_collision": "forbid",
+            },
+            {
+                "id": "cloth_shimmer",
+                "kind": "micro_motion",
+                "part": "cloth",
+                "mode": "ramp_shimmer",
+                "ramp_chars": ["5", "6"],
+                "max_pixels_ratio": 0.5,
+            },
+        ],
+    }
+    (m1_dir / "motion_plan.json").write_text(json.dumps(mp_m1, indent=2), encoding="utf-8")
+    spec_m1 = {
+        "name": "m1_banner_wave",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "kind": "key", "duration_ms": 100, "grid": "master.pgrid"},
+            {"id": "f1", "kind": "key", "duration_ms": 100, "base": "f0"},
+        ],
+    }
+    (m1_dir / "spec.json").write_text(json.dumps(spec_m1, indent=2), encoding="utf-8")
+
+    sp = load_spec(str(m1_dir / "spec.json"), workspace_root=str(m1_dir))
+    ot = BuildOpTable(spec_name=sp.name)
+    frames, mctx = resolve_frames_with_motion_context(sp, trace_enabled=True, op_table=ot)
+    # Non-zero deformation in f1 vs f0!
+    assert (frames[1].grid.data != frames[0].grid.data).any()
+    assert frames[1].m1_state is not None
+    assert frames[1].m1_state.rigid["cloth"] is False
+    assert frames[1].lineage is not None
+    assert (frames[1].lineage.lineage_class == LINEAGE_LOCAL_DEFORM).any()
+
+    # R0.1 + R0.2 coordination: micro_motion shimmer must NOT trigger stationary-recolor false positive
+    qa = evaluate_anim_qa(sp, frames, op_table=ot, motion_ctx=mctx)
+    assert not any(
+        f["code"] == "pixel-conservation-anomaly" and f.get("subcode") == "stationary-recolor"
+        for f in qa["findings"]
+    )
+
+    # --- 2. Flat spec anchored_shear driven by field_id produces non-zero warp ---
+    flat_dir = tmp_path / "flat_wind"
+    flat_dir.mkdir()
+    Grid(data, pal).save(str(flat_dir / "master.pgrid"))
+    mp_flat = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "organic_environment",
+        "fields": [{"id": "breeze", "kind": "wind", "axis": "x", "strength": 40.0, "gust_amp": 0.0}],
+        "operators": [
+            {
+                "id": "wind_shear",
+                "kind": "anchored_shear",
+                "axis": "x",
+                "anchor_edge": "top",
+                "anchor_lock_lines": 2,
+                "field_id": "breeze",
+                "field_gain": 0.05,
+                "max_disp_px": 2,
+                "frames": ["f1"],
+            }
+        ],
+    }
+    (flat_dir / "motion_plan.json").write_text(json.dumps(mp_flat, indent=2), encoding="utf-8")
+    spec_flat = {
+        "name": "flat_wind_wave",
+        "master": "master.pgrid",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "kind": "key", "duration_ms": 100, "grid": "master.pgrid"},
+            {"id": "f1", "kind": "key", "duration_ms": 100, "base": "f0"},
+        ],
+    }
+    (flat_dir / "spec.json").write_text(json.dumps(spec_flat, indent=2), encoding="utf-8")
+    sp_f = load_spec(str(flat_dir / "spec.json"), workspace_root=str(flat_dir))
+    fr_f, _ = resolve_frames_with_motion_context(sp_f, trace_enabled=True)
+    assert (fr_f[1].grid.data != fr_f[0].grid.data).any()
+
+    # --- 3. M1 squash_stretch collision enforcement (`forbid` raises, `under` occludes safely) ---
+    m1_col = tmp_path / "m1_col"
+    m1_col.mkdir()
+    d2 = np.full((16, 16), -1, dtype=np.int16)
+    d2[6:10, 4:8] = 3   # part a (left)
+    d2[6:10, 8:12] = 7  # part b (immediately adjacent on right)
+    Grid(d2, pal).save(str(m1_col / "master.pgrid"))
+    pgrid2 = np.full((16, 16), -1, dtype=np.int16)
+    pgrid2[6:10, 4:8] = 0
+    pgrid2[6:10, 8:12] = 1
+    anat_mod.save_parts_grid(str(m1_col / "master.parts"), pgrid2, ["a", "b"])
+    anat2 = {
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {
+            "a": {"parent": None, "mirror_of": None, "is_attachment_unit": False, "topology": "single", "connectivity": 4},
+            "b": {"parent": "a", "mirror_of": None, "is_attachment_unit": False, "topology": "single", "connectivity": 4},
+        },
+        "joints": {
+            "j_b": {"child": "b", "connectivity": 4, "min_contact_edges": 1},
+        },
+    }
+    (m1_col / "anatomy.json").write_text(json.dumps(anat2, indent=2), encoding="utf-8")
+    for policy, expect_err in (("forbid", True), ("under", False)):
+        mp_sq = {
+            "schema": MOTION_PLAN_SCHEMA,
+            "execution_profile": "organic_environment",
+            "operators": [
+                {
+                    "id": "sq_a",
+                    "kind": "squash_stretch",
+                    "part": "a",
+                    "anchor": "center",
+                    "frame_scales": {"f0": [1.0, 1.0], "f1": [1.8, 0.7]},
+                    "bounds_policy": "clip",
+                    "layer_collision": policy,
+                }
+            ],
+        }
+        (m1_col / "motion_plan.json").write_text(json.dumps(mp_sq, indent=2), encoding="utf-8")
+        (m1_col / "spec.json").write_text(json.dumps({
+            "name": "m1_sq_col",
+            "master": "master.pgrid",
+            "anatomy": "anatomy.json",
+            "motion_plan": "motion_plan.json",
+            "loop": False,
+            "frames": [
+                {"id": "f0", "kind": "key", "duration_ms": 100, "grid": "master.pgrid"},
+                {"id": "f1", "kind": "key", "duration_ms": 100, "base": "f0"},
+            ],
+        }, indent=2), encoding="utf-8")
+        sp_c = load_spec(str(m1_col / "spec.json"), workspace_root=str(m1_col))
+        if expect_err:
+            with pytest.raises(MotionPlanError) as exc_i:
+                resolve_frames_with_motion_context(sp_c)
+            assert exc_i.value.code == "motion-layer-collision"
+        else:
+            fr_c, mc_c = resolve_frames_with_motion_context(sp_c)
+            assert mc_c.deform_stats["sq_a"]["occluded_px"] > 0
+            # Part b pixels remained intact (not overwritten!)
+            assert (fr_c[1].grid.data[6:10, 8:12] == 7).all()
+

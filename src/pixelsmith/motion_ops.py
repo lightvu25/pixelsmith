@@ -937,6 +937,176 @@ def _apply_bijective_line_warp_m2(
     }
 
 
+def _apply_bijective_line_warp_m1(
+    st: Any,
+    part_idx: Optional[int],
+    anat: AnatomySpec,
+    *,
+    axis: str,
+    shifts: Dict[int, int],
+    bounds_policy: str = "error",
+    layer_collision: str = "forbid",
+    permitted_occluded_parts: Sequence[str] = (),
+    op_table: Optional[BuildOpTable] = None,
+    frame_id: str = "f0",
+    motion_op_id: str = "op",
+    op_kind: str = "motion:anchored_shear",
+    params: Optional[Dict[str, Any]] = None,
+    parent_op_ids: Sequence[int] = (),
+) -> Dict[str, Any]:
+    """Bijective per-scanline integer warp on an M1 frame state with exact collision & provenance."""
+    c_arr = st.grid.data
+    p_arr = st.part_grid
+    prov_arr = st.prov
+    orig_arr = st.origin_coord
+    h, w = c_arr.shape
+
+    src_mask = (p_arr == part_idx) if part_idx is not None else (c_arr >= 0)
+    pre_mask = src_mask.copy()
+    pre_colors = c_arr.copy()
+    ys, xs = np.nonzero(src_mask)
+    if not len(ys):
+        return {
+            "clipped_px": 0,
+            "occluded_px": 0,
+            "moved_px": 0,
+            "pre_mask": pre_mask,
+            "post_mask": pre_mask,
+            "pre_colors": pre_colors,
+            "post_colors": pre_colors,
+        }
+
+    lifted_src = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())]
+    snap = {
+        (sx, sy): (
+            int(c_arr[sy, sx]),
+            int(p_arr[sy, sx]),
+            int(orig_arr[sy, sx, 0]),
+            int(orig_arr[sy, sx, 1]),
+        )
+        for sx, sy in lifted_src
+    }
+    perm_idxs = {anat.part_to_idx[p] for p in permitted_occluded_parts if p in anat.part_to_idx}
+    non_lifted_occ = (c_arr >= 0) & (~src_mask)
+
+    dst_map: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    clipped = 0
+    occluded = 0
+    for sx, sy in lifted_src:
+        sh = shifts.get(sy if axis == "x" else sx, 0)
+        tx, ty = (sx + sh, sy) if axis == "x" else (sx, sy + sh)
+        if not (0 <= tx < w and 0 <= ty < h):
+            if bounds_policy == "clip":
+                clipped += 1
+                continue
+            raise MotionPlanError(
+                f"motion-out-of-bounds: {motion_op_id} at ({tx},{ty}) on frame {frame_id!r}",
+                code="motion-out-of-bounds",
+            )
+        if bool(non_lifted_occ[ty, tx]):
+            occ_pidx = int(p_arr[ty, tx])
+            if layer_collision == "forbid":
+                raise MotionPlanError(
+                    f"motion-layer-collision: {motion_op_id} collides with M1 pixel at ({tx},{ty})",
+                    code="motion-layer-collision",
+                )
+            elif layer_collision == "under":
+                occluded += 1
+                continue
+            elif layer_collision == "over":
+                if perm_idxs and occ_pidx not in perm_idxs:
+                    raise MotionPlanError(
+                        f"motion-layer-collision: {motion_op_id} overwrites non-permitted part idx={occ_pidx} at ({tx},{ty})",
+                        code="motion-layer-collision",
+                    )
+        dst_map[(tx, ty)] = (sx, sy)
+
+    for sx, sy in lifted_src:
+        c_arr[sy, sx] = TRANSPARENT
+        p_arr[sy, sx] = PART_NONE
+        prov_arr[sy, sx] = 0
+        orig_arr[sy, sx] = (-1, -1)
+
+    for (tx, ty), (sx, sy) in dst_map.items():
+        sc, sp, ox, oy = snap[(sx, sy)]
+        c_arr[ty, tx] = sc
+        p_arr[ty, tx] = sp
+        prov_arr[ty, tx] = PROV_DISPLACED
+        orig_arr[ty, tx] = (ox, oy)
+
+    pname = anat.part_names[part_idx] if (part_idx is not None and 0 <= part_idx < len(anat.part_names)) else None
+    if pname is not None and pname in st.rigid:
+        st.rigid[pname] = False
+    if op_table is not None:
+        oid = op_table.record(
+            frame_id=frame_id,
+            source_file="motion_plan.json",
+            line_no=0,
+            op_kind=op_kind,
+            canonical_cmd=f"{op_kind} {motion_op_id} part={pname}",
+            part=pname,
+            affected_px=len(dst_map),
+            motion_op_id=motion_op_id,
+            params={**(params or {}), "clipped_px": clipped, "occluded_px": occluded},
+            parent_op_ids=parent_op_ids,
+        )
+        if st.lineage is not None:
+            st.lineage.apply_warp_cells(lifted_src, dst_map, oid)
+
+    post_mask = (p_arr == part_idx) if part_idx is not None else (c_arr >= 0)
+    return {
+        "clipped_px": clipped,
+        "occluded_px": occluded,
+        "moved_px": len(dst_map),
+        "pre_mask": pre_mask,
+        "post_mask": post_mask,
+        "pre_colors": pre_colors,
+        "post_colors": c_arr.copy(),
+    }
+
+
+def _filter_squash_collisions(
+    dst_to_src: Dict[Tuple[int, int], Tuple[int, int]],
+    c_arr: np.ndarray,
+    p_arr: Optional[np.ndarray],
+    src_mask: np.ndarray,
+    *,
+    layer_collision: str,
+    permitted_occluded_parts: Sequence[str],
+    anat: Optional[AnatomySpec],
+    motion_op_id: str,
+    target_label: str,
+) -> Tuple[Dict[Tuple[int, int], Tuple[int, int]], int]:
+    """Enforce `layer_collision` (`forbid`/`under`/`over`) for squash_stretch destinations."""
+    non_lifted_occ = (c_arr >= 0) & (~src_mask)
+    perm_idxs = (
+        {anat.part_to_idx[p] for p in permitted_occluded_parts if p in anat.part_to_idx}
+        if anat is not None
+        else set()
+    )
+    filtered: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    occluded = 0
+    for (tx, ty), sxy in dst_to_src.items():
+        if bool(non_lifted_occ[ty, tx]):
+            occ_pidx = int(p_arr[ty, tx]) if p_arr is not None else -1
+            if layer_collision == "forbid":
+                raise MotionPlanError(
+                    f"motion-layer-collision: {motion_op_id} collides with {target_label} at ({tx},{ty})",
+                    code="motion-layer-collision",
+                )
+            elif layer_collision == "under":
+                occluded += 1
+                continue
+            elif layer_collision == "over":
+                if perm_idxs and occ_pidx not in perm_idxs:
+                    raise MotionPlanError(
+                        f"motion-layer-collision: {motion_op_id} overwrites non-permitted part idx={occ_pidx} at ({tx},{ty})",
+                        code="motion-layer-collision",
+                    )
+        filtered[(tx, ty)] = sxy
+    return filtered, occluded
+
+
 def apply_anchored_shear_to_grid(
     grid: Grid,
     *,
@@ -1569,6 +1739,25 @@ def evaluate_motion_pipeline(
                     op_table=op_table, source_file="motion_plan.json", f0_state=states[0],
                 )
                 states[k] = m2r.state
+        elif sop.get("apply_rigid_shift") and sop.get("part") and mode == "m1":
+            anat = spec.anatomy_spec
+            spart = sop["part"]
+            wc_flag = "--with-children" if sop.get("with_children", False) else "--self-only"
+            for k, fs in enumerate(spec.frames):
+                if sop.get("frames") and fs.id not in sop["frames"]:
+                    continue
+                qk = int(res_s["q"][k])
+                if qk == 0:
+                    continue
+                dx = qk if axis == "x" else 0
+                dy = qk if axis == "y" else 0
+                cmd = f"move_part {spart} by {dx},{dy} {wc_flag}".strip()
+                m1r = apply_m1_patch(
+                    states[k], cmd, anat, by_id_m1, fs.id,
+                    m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
+                )
+                states[k] = m1r.state
+                by_id_m1[fs.id] = m1r.state
 
     # Sample field values at each frame timestamp for Wave 2 wave_ripple / cluster_shift
     t_starts = [0.0]
@@ -1691,7 +1880,17 @@ def evaluate_motion_pipeline(
                         scale_x=sx, scale_y=sy, anchor=dop["anchor"], part_mask=pmask,
                         bounds_policy=dop.get("bounds_policy", "error"),
                     )
-                    dst_to_src = sq["dst_to_src"]
+                    dst_to_src, sq_occluded = _filter_squash_collisions(
+                        sq["dst_to_src"],
+                        c_arr,
+                        p_arr,
+                        pmask,
+                        layer_collision=dop.get("layer_collision", "forbid"),
+                        permitted_occluded_parts=dop.get("permitted_occluded_parts") or (),
+                        anat=anat,
+                        motion_op_id=dop["id"],
+                        target_label=f"layer {tlayer!r}",
+                    )
                     lifted = sq["lifted_src"]
                     if lifted:
                         snap = {
@@ -1716,14 +1915,159 @@ def evaluate_motion_pipeline(
                                 frame_id=fs.id, source_file="motion_plan.json", line_no=0,
                                 op_kind="motion:squash_stretch", canonical_cmd=f"motion:squash_stretch {dop['id']} sx={sx:.2f},sy={sy:.2f}",
                                 layer=tlayer, part=dpart, affected_px=len(dst_to_src),
-                                motion_op_id=dop["id"], params={"sx": sx, "sy": sy, "merged_px": sq["merged_px"], "duplicated_px": sq["duplicated_px"]},
+                                motion_op_id=dop["id"], params={"sx": sx, "sy": sy, "merged_px": sq["merged_px"], "duplicated_px": sq["duplicated_px"], "occluded_px": sq_occluded},
                             )
                             st.layer_lineage[tlayer].apply_warp_cells(lifted, dst_to_src, oid)
                     total_merged += sq["merged_px"]
                     total_dup += sq["duplicated_px"]
                     post_mask = (p_arr == pidx) if pidx is not None else (c_arr >= 0)
                     wres = {
-                        "clipped_px": sq["clipped_px"], "occluded_px": 0,
+                        "clipped_px": sq["clipped_px"], "occluded_px": sq_occluded,
+                        "pre_mask": sq["pre_mask"], "post_mask": post_mask,
+                        "pre_colors": sq["pre_colors"], "post_colors": c_arr.copy(),
+                    }
+
+                total_clipped += wres.get("clipped_px", 0)
+                total_occluded += wres.get("occluded_px", 0)
+                pv = validate_post_transform_mask(
+                    frame_id=fs.id, op_id=dop["id"], part_name=dpart,
+                    pre_mask=wres["pre_mask"], post_mask=wres["post_mask"],
+                    pre_colors=wres["pre_colors"], post_colors=wres["post_colors"],
+                    anat=anat,
+                )
+                ctx.post_validation_findings.extend(pv)
+
+            elif mode == "m1":
+                anat = spec.anatomy_spec
+                st = states[k]
+                pidx = anat.part_to_idx[dpart] if dpart and dpart in anat.part_to_idx else None
+                pmask = (st.part_grid == pidx) if pidx is not None else (st.grid.data >= 0)
+
+                if dkind == "anchored_shear":
+                    src_spr = dop.get("source_spring_id")
+                    if src_spr and src_spr in ctx.spring_states:
+                        qk = int(ctx.spring_states[src_spr]["q"][k])
+                    elif dop.get("frame_q") and fs.id in dop["frame_q"]:
+                        qk = int(dop["frame_q"][fs.id])
+                    elif dop.get("field_id") and dop["field_id"] in ctx.field_samples:
+                        fgain = float(dop.get("field_gain", 0.05))
+                        qk = r_half_away(ctx.field_samples[dop["field_id"]][k] * fgain)
+                        if dop.get("max_disp_px") is not None:
+                            md = int(dop["max_disp_px"])
+                            qk = max(-md, min(md, qk))
+                    else:
+                        qk = 0
+                    if qk == 0:
+                        continue
+                    ys, xs = np.nonzero(pmask)
+                    if not len(ys):
+                        continue
+                    shifts, was_clamped = _compute_scanline_shear_profile(
+                        ys.tolist() if dop["axis"] == "x" else xs.tolist(),
+                        qk,
+                        anchor_edge=dop["anchor_edge"],
+                        anchor_lock_lines=int(dop["anchor_lock_lines"]),
+                        curve=dop.get("curve", "quadratic"),
+                        slope_clamp=int(dop.get("slope_clamp", 1)),
+                    )
+                    if was_clamped:
+                        clamped_frames.append(fs.id)
+                        ctx.warnings.append({
+                            "level": "warn",
+                            "tier": "tier3_heuristics",
+                            "code": "shear-slope-clamped",
+                            "frame": fs.id,
+                            "op_id": dop["id"],
+                            "message": f"{fs.id}: {dop['id']!r} slope clamped to |Δs|<={dop.get('slope_clamp', 1)}.",
+                        })
+                    wres = _apply_bijective_line_warp_m1(
+                        st, pidx, anat,
+                        axis=dop["axis"], shifts=shifts,
+                        bounds_policy=dop.get("bounds_policy", "error"),
+                        layer_collision=dop.get("layer_collision", "forbid"),
+                        permitted_occluded_parts=dop.get("permitted_occluded_parts") or (),
+                        op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
+                        op_kind="motion:anchored_shear",
+                        params={"q": qk, "axis": dop["axis"], "anchor_edge": dop["anchor_edge"]},
+                    )
+                elif dkind == "wave_ripple":
+                    ys, xs = np.nonzero(pmask)
+                    if not len(ys):
+                        continue
+                    fval = ctx.field_samples[dop["field_id"]][k] if (dop.get("field_id") and dop["field_id"] in ctx.field_samples) else 0.0
+                    shifts = _compute_wave_ripple_shifts(
+                        ys.tolist() if dop["axis"] == "x" else xs.tolist(),
+                        dop, t_starts[k], field_val=fval,
+                    )
+                    wres = _apply_bijective_line_warp_m1(
+                        st, pidx, anat,
+                        axis=dop["axis"], shifts=shifts,
+                        bounds_policy=dop.get("bounds_policy", "error"),
+                        layer_collision=dop.get("layer_collision", "forbid"),
+                        permitted_occluded_parts=dop.get("permitted_occluded_parts") or (),
+                        op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
+                        op_kind="motion:wave_ripple",
+                        params={"amplitude_px": float(dop["amplitude_px"]), "wavelength_px": float(dop["wavelength_px"])},
+                    )
+                else:  # squash_stretch on M1
+                    scv = dop["frame_scales"].get(fs.id, 1.0)
+                    if isinstance(scv, list):
+                        sx, sy = float(scv[0]), float(scv[1])
+                    else:
+                        sy = float(scv)
+                        sx = (1.0 / sy) if dop.get("preserve_volume", True) else 1.0
+                    c_arr = st.grid.data
+                    p_arr = st.part_grid
+                    orig_arr = st.origin_coord
+                    sq = _apply_squash_stretch_arrays(
+                        c_arr, st.grid.palette,
+                        scale_x=sx, scale_y=sy, anchor=dop["anchor"], part_mask=pmask,
+                        bounds_policy=dop.get("bounds_policy", "error"),
+                    )
+                    dst_to_src, sq_occluded = _filter_squash_collisions(
+                        sq["dst_to_src"],
+                        c_arr,
+                        p_arr,
+                        pmask,
+                        layer_collision=dop.get("layer_collision", "forbid"),
+                        permitted_occluded_parts=dop.get("permitted_occluded_parts") or (),
+                        anat=anat,
+                        motion_op_id=dop["id"],
+                        target_label="M1 frame",
+                    )
+                    lifted = sq["lifted_src"]
+                    if lifted:
+                        snap = {
+                            (x, y): (int(c_arr[y, x]), int(p_arr[y, x]), int(orig_arr[y, x, 0]), int(orig_arr[y, x, 1]))
+                            for x, y in lifted
+                        }
+                        for x, y in lifted:
+                            c_arr[y, x] = TRANSPARENT
+                            p_arr[y, x] = PART_NONE
+                            st.prov[y, x] = 0
+                            orig_arr[y, x] = (-1, -1)
+                        for (tx, ty), sxy in dst_to_src.items():
+                            sc, sp, ox, oy = snap[sxy]
+                            c_arr[ty, tx] = sc
+                            p_arr[ty, tx] = sp
+                            st.prov[ty, tx] = PROV_DISPLACED
+                            orig_arr[ty, tx] = (ox, oy)
+                        if dpart is not None and dpart in st.rigid:
+                            st.rigid[dpart] = False
+                        if op_table is not None:
+                            oid = op_table.record(
+                                frame_id=fs.id, source_file="motion_plan.json", line_no=0,
+                                op_kind="motion:squash_stretch", canonical_cmd=f"motion:squash_stretch {dop['id']} sx={sx:.2f},sy={sy:.2f}",
+                                part=dpart, affected_px=len(dst_to_src),
+                                motion_op_id=dop["id"], params={"sx": sx, "sy": sy, "merged_px": sq["merged_px"], "duplicated_px": sq["duplicated_px"], "occluded_px": sq_occluded},
+                            )
+                            if st.lineage is not None:
+                                st.lineage.apply_warp_cells(lifted, dst_to_src, oid)
+                    total_merged += sq["merged_px"]
+                    total_dup += sq["duplicated_px"]
+                    post_mask = (p_arr == pidx) if pidx is not None else (c_arr >= 0)
+                    wres = {
+                        "clipped_px": sq["clipped_px"], "occluded_px": sq_occluded,
                         "pre_mask": sq["pre_mask"], "post_mask": post_mask,
                         "pre_colors": sq["pre_colors"], "post_colors": c_arr.copy(),
                     }
@@ -1743,7 +2087,18 @@ def evaluate_motion_pipeline(
                 lin = flat_lins[k]
                 if dkind == "anchored_shear":
                     src_spr = dop.get("source_spring_id")
-                    qk = int(ctx.spring_states[src_spr]["q"][k]) if (src_spr and src_spr in ctx.spring_states) else int((dop.get("frame_q") or {}).get(fs.id, 0))
+                    if src_spr and src_spr in ctx.spring_states:
+                        qk = int(ctx.spring_states[src_spr]["q"][k])
+                    elif dop.get("frame_q") and fs.id in dop["frame_q"]:
+                        qk = int(dop["frame_q"][fs.id])
+                    elif dop.get("field_id") and dop["field_id"] in ctx.field_samples:
+                        fgain = float(dop.get("field_gain", 0.05))
+                        qk = r_half_away(ctx.field_samples[dop["field_id"]][k] * fgain)
+                        if dop.get("max_disp_px") is not None:
+                            md = int(dop["max_disp_px"])
+                            qk = max(-md, min(md, qk))
+                    else:
+                        qk = 0
                     if qk == 0:
                         continue
                     shres = apply_anchored_shear_to_grid(
@@ -1942,10 +2297,11 @@ def evaluate_motion_pipeline(
             anat = spec.anatomy_spec
             m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
             m1r = apply_m1_patch(
-                states[k], ov_txt, anat, {fs.id: states[k]}, fs.id,
+                states[k], ov_txt, anat, by_id_m1, fs.id,
                 m0_masks=m0_masks, op_table=op_table, source_file=ov_rel,
             )
             states[k] = m1r.state
+            by_id_m1[fs.id] = m1r.state
             changed_counts[k] += m1r.changed_pixels
         else:
             res = apply_patch(
