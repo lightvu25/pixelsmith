@@ -28,6 +28,7 @@ def test_fault_injection_held_out_recall_and_clean_fp():
     )
     for split in ("dev", "held_out"):
         sp = report["splits"][split]
+        assert len(sp["rig_profiles_tested"]) >= 4, f"{split} tested fewer than 4 rig profiles: {sp['rig_profiles_tested']}"
         assert sp["clean_fp_rate"] <= 0.05, f"{split} clean FP {sp['clean_fp_rate']} > 5%"
         assert sp["overall_recall"] >= 0.95, f"{split} overall recall {sp['overall_recall']} < 95%"
         for fcls, st in sp["by_class"].items():

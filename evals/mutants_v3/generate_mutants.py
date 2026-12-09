@@ -1,9 +1,9 @@
-"""Wave 3 (WP3.4) — Deterministic Seeded Fault-Injection Mutant Corpus & Evaluator.
+"""Wave 3 / R1 — Deterministic Multi-Rig Seeded Fault-Injection Mutant Corpus & Evaluator.
 
-Generates 20 deterministic mutants per fault class (10 Dev + 10 Held-Out = 200 mutants total)
-across all 10 required fault classes, plus 20 clean controls (10 Dev + 10 Held-Out),
-evaluates Wave 3 Provenance + Repair Scope Lock + Four-Tier QA against each instance,
-and writes `evals/mutants_v3/fault_injection_report.json`.
+Generates deterministic mutants across 4 diverse rig profiles (`24x24` compact,
+`32x32` standard, `48x48` tall pico8, `64x64` boss) and 1..12px defect sizes across
+all 10 required fault classes plus clean controls, evaluates Four-Tier QA + Provenance +
+Repair Scope Lock, and writes `evals/mutants_v3/fault_injection_report.json`.
 """
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from pixelsmith.anatomy import format_parts_grid, load_anatomy
+from pixelsmith.anatomy import format_parts_grid
 from pixelsmith.anim import load_spec, resolve_frames_with_trace
-from pixelsmith.grid import Grid
-from pixelsmith.layers import format_mask_grid, format_segments_grid, load_layers
+from pixelsmith.grid import Grid, load_grid
+from pixelsmith.layers import format_mask_grid, format_segments_grid
 from pixelsmith.palette import load_palette
 from pixelsmith.qa import evaluate_anim_qa
 from pixelsmith.repair import capture_snapshot
@@ -50,47 +50,92 @@ EXPECTED_CODES_BY_CLASS: Dict[str, Tuple[str, ...]] = {
     "downstream_base_leak": ("downstream-base-regression",),
 }
 
+RIG_PROFILES: Dict[str, Dict[str, Any]] = {
+    "compact_24": {
+        "size": (24, 24),
+        "palette": "sweetie16",
+        "torso": (4, 5, 14, 19),
+        "arm": (11, 9, 16, 15),
+        "weapon": (16, 7, 20, 16),
+        "dx_choices": (-1, 1),
+        "patch_wh": (1, 1),
+    },
+    "standard_32": {
+        "size": (32, 32),
+        "palette": "sweetie16",
+        "torso": (10, 8, 22, 24),
+        "arm": (18, 12, 24, 18),
+        "weapon": (24, 10, 28, 18),
+        "dx_choices": (-2, -1, 1, 2),
+        "patch_wh": (2, 1),
+    },
+    "tall_48": {
+        "size": (48, 48),
+        "palette": "pico8",
+        "torso": (14, 8, 30, 40),
+        "arm": (24, 18, 33, 26),
+        "weapon": (33, 12, 39, 34),
+        "dx_choices": (-2, -1, 1, 2),
+        "patch_wh": (3, 2),
+    },
+    "boss_64": {
+        "size": (64, 64),
+        "palette": "sweetie16",
+        "torso": (14, 12, 42, 54),
+        "arm": (34, 24, 46, 36),
+        "weapon": (46, 16, 56, 44),
+        "dx_choices": (-3, -2, -1, 1, 2, 3),
+        "patch_wh": (4, 3),
+    },
+}
+RIG_PROFILE_NAMES = tuple(RIG_PROFILES.keys())
+
 
 def _build_base_m2_rig(
     root: Path,
     *,
+    rig_profile: str = "standard_32",
     arm_dx_f1: int = -2,
     arm_dx_f2: int = -1,
     chained_f2: bool = False,
     underpaint_mismatch_at: Optional[Tuple[int, int, int]] = None,
 ) -> Dict[str, Any]:
-    """Build a crisp 32x32 M2 layered character+weapon rig with clean underpainting and 0 baseline defects."""
+    """Build a crisp M2 layered character+weapon rig from `RIG_PROFILES` with 0 baseline defects."""
+    cfg = RIG_PROFILES[rig_profile]
     root.mkdir(parents=True, exist_ok=True)
-    pal = load_palette("sweetie16")
-    w, h = 32, 32
+    pal_name = cfg["palette"]
+    pal = load_palette(pal_name)
+    w, h = cfg["size"]
+    tx0, ty0, tx1, ty1 = cfg["torso"]
+    ax0, ay0, ax1, ay1 = cfg["arm"]
+    wx0, wy0, wx1, wy1 = cfg["weapon"]
     part_names = ["torso", "arm", "weapon"]
 
-    # Layer 'body' (z=0): torso rectangle x=10..21, y=8..23 (color 1 shadow border, 2 warm fill)
+    # Layer 'body' (z=0): torso rectangle (color 1 border, color 2 interior fill)
     body_c = np.full((h, w), -1, dtype=np.int16)
     body_p = np.full((h, w), -1, dtype=np.int16)
     body_s = np.full((h, w), -1, dtype=np.int16)
-    body_c[8:24, 10:22] = 2
-    body_c[8, 10:22] = 1
-    body_c[23, 10:22] = 1
-    body_c[8:24, 10] = 1
-    body_c[8:24, 21] = 1
-    body_p[8:24, 10:22] = 0
-    body_s[8:24, 10:22] = 0
+    body_c[ty0:ty1, tx0:tx1] = 2
+    body_c[ty0, tx0:tx1] = 1
+    body_c[ty1 - 1, tx0:tx1] = 1
+    body_c[ty0:ty1, tx0] = 1
+    body_c[ty0:ty1, tx1 - 1] = 1
+    body_p[ty0:ty1, tx0:tx1] = 0
+    body_s[ty0:ty1, tx0:tx1] = 0
 
-    # Layer 'fg' (z=1): arm overlapping right edge of torso x=18..23, y=12..17 (color 3/4),
-    # weapon gripped by arm x=24..27, y=10..17 (color c/d, 6px solid 4-connected grip contact!)
+    # Layer 'fg' (z=1): arm overlapping right edge of torso (color 3/4), weapon gripped by arm (color c/d)
     fg_c = np.full((h, w), -1, dtype=np.int16)
     fg_p = np.full((h, w), -1, dtype=np.int16)
     fg_s = np.full((h, w), -1, dtype=np.int16)
-    fg_c[12:18, 18:24] = 3
-    fg_c[13:17, 19:23] = 4
-    fg_p[12:18, 18:24] = 1
-    fg_s[12:18, 18:24] = 1
+    fg_c[ay0:ay1, ax0:ax1] = 3
+    fg_c[ay0 + 1 : ay1 - 1, ax0 + 1 : ax1 - 1] = 4
+    fg_p[ay0:ay1, ax0:ax1] = 1
+    fg_s[ay0:ay1, ax0:ax1] = 1
 
-    fg_c[10:18, 24:28] = 13  # 'd' steel mid
-    fg_c[11:17, 25:27] = 12  # 'c' bright edge
-    fg_p[10:18, 24:28] = 2
-    fg_s[10:18, 24:28] = 2
+    fg_c[wy0:wy1, wx0:wx1] = 13  # 'd' steel mid
+    fg_c[wy0 + 1 : wy1 - 1, wx0 + 1 : wx1 - 1] = 12  # 'c' bright edge
+    fg_p[wy0:wy1, wx0:wx1] = 2
+    fg_s[wy0:wy1, wx0:wx1] = 2
 
     # Composite Frame-0 master
     master_c = body_c.copy()
@@ -101,14 +146,13 @@ def _build_base_m2_rig(
     master_p[fg_op] = fg_p[fg_op]
     master_s[fg_op] = fg_s[fg_op]
 
-    # Underpaint of torso behind arm (x=18..21, y=12..17)
+    # Underpaint of torso behind arm
     up_mask = np.zeros((h, w), dtype=bool)
-    up_mask[12:18, 18:22] = True
+    up_mask[ay0:ay1, ax0:tx1] = True
     up_c = np.full((h, w), -1, dtype=np.int16)
     up_c[up_mask] = body_c[up_mask]
     if underpaint_mismatch_at is not None:
         ux, uy, ucol = underpaint_mismatch_at
-        # Inject mismatched color on revealed underpaint strip so adjacent visible torso pixel becomes 1px orphan!
         up_c[uy, ux] = ucol
 
     Grid(master_c, pal).save(str(root / "master.pgrid"))
@@ -166,9 +210,9 @@ def _build_base_m2_rig(
     (root / "layers.json").write_text(json.dumps(layers, indent=2) + "\n", encoding="utf-8")
 
     vp = new_visual_plan(
-        subject="mutant test rig",
-        canvas=[32, 32],
-        palette_source="sweetie16",
+        subject=f"mutant test rig ({rig_profile})",
+        canvas=[w, h],
+        palette_source=pal_name,
         light_dir="none",
         plane_mode="layered",
         anatomy_mode="rigged",
@@ -188,7 +232,7 @@ def _build_base_m2_rig(
     (root / "f2.patch").write_text(f"move_part arm by {arm_dx_f2},0 --with-children\n", encoding="utf-8")
 
     spec_obj = {
-        "name": "rig_test",
+        "name": f"rig_{rig_profile}",
         "master": "master.pgrid",
         "anatomy": "anatomy.json",
         "layers": "layers.json",
@@ -205,6 +249,8 @@ def _build_base_m2_rig(
         "spec_path": root / "spec.json",
         "visual_plan": vp,
         "grip_contracts": [{"hand_part": "arm", "prop_part": "weapon", "min_contact_edges": 2}],
+        "cfg": cfg,
+        "rig_profile": rig_profile,
     }
 
 
@@ -215,31 +261,56 @@ def _evaluate_one_case(
     rng: random.Random,
     tmp_root: Path,
 ) -> Dict[str, Any]:
-    case_dir = tmp_root / f"{split}_{fault_class or 'clean'}_{idx:02d}"
-    dx1 = rng.choice([-2, -1, 1, 2])
-    dx2 = rng.choice([d for d in (-2, -1, 1, 2) if d != dx1])
+    rig_profile = RIG_PROFILE_NAMES[idx % len(RIG_PROFILE_NAMES)]
+    cfg = RIG_PROFILES[rig_profile]
+    tx0, ty0, tx1, ty1 = cfg["torso"]
+    ax0, ay0, ax1, ay1 = cfg["arm"]
+    pw, ph = cfg["patch_wh"]
+    dx_opts = list(cfg["dx_choices"])
+
+    case_dir = tmp_root / f"{split}_{fault_class or 'clean'}_{rig_profile}_{idx:02d}"
+    dx1 = rng.choice(dx_opts)
+    dx2 = rng.choice([d for d in dx_opts if d != dx1])
+
+    # Safe interior region on stationary torso (never touching arm overlap or torso border)
+    safe_x_lo = tx0 + 1
+    safe_x_hi = max(safe_x_lo, ax0 - pw - 2)
+    safe_y_lo = ty0 + 2
+    safe_y_hi = max(safe_y_lo, ty1 - ph - 2)
 
     if fault_class is None:
-        # Clean control case
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
         spec = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         frames, ops = resolve_frames_with_trace(spec)
         rep = evaluate_anim_qa(
-            spec, frames, op_table=ops,
+            spec,
+            frames,
+            op_table=ops,
             visual_plan=ctx["visual_plan"],
             grip_contracts=ctx["grip_contracts"],
         )
         codes = [f["code"] for f in rep["findings"] if f.get("level") in ("fail", "warn")]
-        return {"case": f"{split}_clean_{idx:02d}", "expected": None, "detected_codes": codes, "false_positive": len(codes) > 0}
+        return {
+            "case": f"{split}_clean_{rig_profile}_{idx:02d}",
+            "rig_profile": rig_profile,
+            "expected": None,
+            "detected_codes": codes,
+            "false_positive": len(codes) > 0,
+        }
 
     expected = EXPECTED_CODES_BY_CLASS[fault_class]
 
     if fault_class == "stray_1px_other_part":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        sx = rng.randint(11, 15)
-        sy = rng.randint(10, 20)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        sx = rng.randint(safe_x_lo, safe_x_hi)
+        sy = rng.randint(safe_y_lo, safe_y_hi)
+        sets = "\n".join(
+            f"set {sx + ox},{sy + oy} 4"
+            for oy in range(ph)
+            for ox in range(pw)
+        )
         (case_dir / "f1.patch").write_text(
-            f"move_part arm by {dx1},0 --with-children\nlayer body\nown torso\nset {sx},{sy} 4\n",
+            f"move_part arm by {dx1},0 --with-children\nlayer body\nown torso\n{sets}\n",
             encoding="utf-8",
         )
         spec = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
@@ -247,33 +318,21 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "underpaint_seam_orphan":
-        # Slide arm right (+2) uncovering underpaint at x=18..19; make exposed border isolate a visible torso pixel
-        # Specifically: torso visible col x=17 has color 2 at (17, y0); we paint color 1 on torso visible (17, y0)
-        # surrounded by color 2 except at (18, y0) which was occluded by arm at f0; underpaint at (18, y0) has color 2
-        # -> At f0 arm (color 3) sits at (18,y0), wait: make (17, y0) color 1 connected ONLY to (18, y0) via arm?
-        # Better: at f0 torso has (17, y0)=2, (16, y0)=1, (17, y0-1)=1, (17, y0+1)=1, and (18, y0) under arm has underpaint=1!
-        # Wait: at f0 (18, y0) is arm color 3 (diff from 2), so (17,y0)=2 would already be orphan at f0 unless (18,y0) was 2 at f0!
-        # EXACT real tree_enemy mechanism: in master, (x,y) is adjacent to upper layer pixel of SAME color (e.g. color 1 border)!
-        # When upper layer moves away, underpaint exposes a DIFFERENT color (color 2), isolating (x,y) as a brand-new 1px orphan!
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=2, arm_dx_f2=1)
-        # Re-author f0 so (17, y0) on body has color 3 (matching arm edge at (18, y0)=3!) while neighbors are color 2,
-        # and underpaint at (18, y0) has color 2 (mismatching 3). Moving arm +2 exposes (18, y0)=2, isolating (17, y0)=3!
-        y0 = rng.randint(13, 16)
-        from pixelsmith.grid import load_grid
+        rev_dx = min(2, max(1, tx1 - ax0 - 1))
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=rev_dx, arm_dx_f2=1)
+        y0 = rng.randint(ay0 + 1, ay1 - 2)
         mgrid = load_grid(str(case_dir / "master.pgrid"))
-        mgrid.data[y0, 17] = 3  # matches arm at (18, y0) in Frame 0 (NOT an orphan in f0!)
+        mgrid.data[y0, ax0 - 1] = 3  # matches arm edge at (ax0, y0) in f0, isolated when arm moves right!
         mgrid.save(str(case_dir / "master.pgrid"))
-        # Move arm right by +2 to reveal underpaint at (18, y0) which is color 2 -> (17, y0) becomes brand-new 1px orphan!
-        (case_dir / "f1.patch").write_text("move_part arm by 2,0 --with-children\n", encoding="utf-8")
+        (case_dir / "f1.patch").write_text(f"move_part arm by {rev_dx},0 --with-children\n", encoding="utf-8")
         spec = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         frames, ops = resolve_frames_with_trace(spec)
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "ownership_swap":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        # Reassign an existing arm pixel onto weapon via --reown with identical color
-        tx = 22 + dx1
-        ty = rng.randint(13, 16)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        tx = ax1 - 2 + dx1
+        ty = rng.randint(ay0 + 1, ay1 - 2)
         (case_dir / "f1.patch").write_text(
             f"move_part arm by {dx1},0 --with-children\nlayer fg\nown weapon --reown\nset {tx},{ty} 4\n",
             encoding="utf-8",
@@ -283,9 +342,9 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "material_color_leak":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        lx = rng.randint(11, 16)
-        ly = rng.randint(10, 21)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        lx = rng.randint(safe_x_lo, safe_x_hi)
+        ly = rng.randint(safe_y_lo, safe_y_hi)
         bad_ch = rng.choice(["7", "8", "9", "a", "b", "f"])
         (case_dir / "f1.patch").write_text(
             f"move_part arm by {dx1},0 --with-children\nlayer body\nown torso\nset {lx},{ly} {bad_ch}\n",
@@ -296,25 +355,28 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "layer_order_composite_error":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
         spec = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         frames, ops = resolve_frames_with_trace(spec)
-        # Corrupt flattened composite grid directly so it disagrees with M2 layer stack
-        cx = rng.randint(12, 16)
-        cy = rng.randint(10, 20)
+        cx = rng.randint(safe_x_lo, safe_x_hi)
+        cy = rng.randint(safe_y_lo, safe_y_hi)
         frames[1].grid.data[cy, cx] = (int(frames[1].grid.data[cy, cx]) + 1) % len(frames[1].grid.palette)
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "inplace_recolor_stationary":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
         spec0 = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         fr0, _ = resolve_frames_with_trace(spec0)
         snap = capture_snapshot(spec0, fr0)
-        # Recolor 2px on stationary torso while scope only allows arm layer 'fg'
-        rx = rng.randint(12, 16)
-        ry = rng.randint(10, 20)
+        rx = rng.randint(safe_x_lo, safe_x_hi)
+        ry = rng.randint(safe_y_lo, safe_y_hi)
+        sets = "\n".join(
+            f"set {rx + ox},{ry + oy} 1"
+            for oy in range(ph)
+            for ox in range(pw)
+        )
         (case_dir / "f1.patch").write_text(
-            f"move_part arm by {dx1},0 --with-children\nlayer body\nown torso\nset {rx},{ry} 1\nset {rx+1},{ry} 1\n",
+            f"move_part arm by {dx1},0 --with-children\nlayer body\nown torso\n{sets}\n",
             encoding="utf-8",
         )
         scope = {
@@ -327,16 +389,26 @@ def _evaluate_one_case(
         spec1 = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         fr1, ops1 = resolve_frames_with_trace(spec1)
         rep = evaluate_anim_qa(
-            spec1, fr1, op_table=ops1, visual_plan=ctx["visual_plan"],
-            grip_contracts=ctx["grip_contracts"], repair_scope=scope, before_snapshot=snap,
+            spec1,
+            fr1,
+            op_table=ops1,
+            visual_plan=ctx["visual_plan"],
+            grip_contracts=ctx["grip_contracts"],
+            repair_scope=scope,
+            before_snapshot=snap,
         )
 
     elif fault_class == "stationary_erase":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        ex = rng.randint(12, 16)
-        ey = rng.randint(10, 20)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        ex = rng.randint(safe_x_lo, safe_x_hi)
+        ey = rng.randint(safe_y_lo, safe_y_hi)
+        sets = "\n".join(
+            f"set {ex + ox},{ey + oy} ."
+            for oy in range(ph)
+            for ox in range(pw)
+        )
         (case_dir / "f1.patch").write_text(
-            f"move_part arm by {dx1},0 --with-children\nlayer body\nset {ex},{ey} .\n",
+            f"move_part arm by {dx1},0 --with-children\nlayer body\n{sets}\n",
             encoding="utf-8",
         )
         spec = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
@@ -344,8 +416,7 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "weapon_grip_detached_1_2px":
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        # Move weapon away by (1, 0) or (1, -6) so 4-connected grip contact drops to 0 or 1px!
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
         w_dx = rng.choice([1, 2])
         w_dy = rng.choice([0, -1, 1])
         (case_dir / "f1.patch").write_text(
@@ -357,10 +428,9 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "displaced_hiding_painted":
-        # Adversarial test: move arm by dx1, then paint 1-2 new pixels RIGHT along displaced arm edge
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=dx1, arm_dx_f2=dx2)
-        px = 19 + dx1 + rng.randint(0, 2)
-        py = 11  # directly above displaced arm top row y=12 (inside displaced silhouette boundary)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=dx1, arm_dx_f2=dx2)
+        px = ax0 + 1 + dx1 + rng.randint(0, max(0, (ax1 - ax0) - 4))
+        py = ay0 - 1
         (case_dir / "f1.patch").write_text(
             f"move_part arm by {dx1},0 --with-children\nlayer fg\nown arm\nset {px},{py} 3\n",
             encoding="utf-8",
@@ -370,13 +440,12 @@ def _evaluate_one_case(
         rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=ctx["visual_plan"], grip_contracts=ctx["grip_contracts"])
 
     elif fault_class == "downstream_base_leak":
-        # Chained f0 -> f1 -> f2: edit f1 inside target_frames=["f1"] with isolated_only=True -> leaks into f2!
-        ctx = _build_base_m2_rig(case_dir, arm_dx_f1=-1, arm_dx_f2=-1, chained_f2=True)
+        ctx = _build_base_m2_rig(case_dir, rig_profile=rig_profile, arm_dx_f1=-1, arm_dx_f2=-1, chained_f2=True)
         spec0 = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         fr0, _ = resolve_frames_with_trace(spec0)
         snap = capture_snapshot(spec0, fr0)
-        lx = rng.randint(12, 15)
-        ly = rng.randint(10, 20)
+        lx = rng.randint(safe_x_lo, safe_x_hi)
+        ly = rng.randint(safe_y_lo, safe_y_hi)
         (case_dir / "f1.patch").write_text(
             f"move_part arm by -1,0 --with-children\nlayer body\nown torso\nset {lx},{ly} 1\n",
             encoding="utf-8",
@@ -392,8 +461,13 @@ def _evaluate_one_case(
         spec1 = load_spec(str(ctx["spec_path"]), workspace_root=str(case_dir))
         fr1, ops1 = resolve_frames_with_trace(spec1)
         rep = evaluate_anim_qa(
-            spec1, fr1, op_table=ops1, visual_plan=ctx["visual_plan"],
-            grip_contracts=ctx["grip_contracts"], repair_scope=scope, before_snapshot=snap,
+            spec1,
+            fr1,
+            op_table=ops1,
+            visual_plan=ctx["visual_plan"],
+            grip_contracts=ctx["grip_contracts"],
+            repair_scope=scope,
+            before_snapshot=snap,
         )
     else:
         raise ValueError(f"unknown fault_class {fault_class!r}")
@@ -401,7 +475,8 @@ def _evaluate_one_case(
     codes = sorted({f["code"] for f in rep["findings"] if f.get("level") in ("fail", "warn")})
     detected = any(c in expected for c in codes)
     return {
-        "case": f"{split}_{fault_class}_{idx:02d}",
+        "case": f"{split}_{fault_class}_{rig_profile}_{idx:02d}",
+        "rig_profile": rig_profile,
         "expected": list(expected),
         "detected_codes": codes,
         "detected": detected,
@@ -416,10 +491,11 @@ def run_fault_injection_benchmark(
     clean_held_out: int = 10,
     out_report_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run deterministic Dev + Frozen Held-Out fault-injection evaluation."""
+    """Run deterministic multi-rig Dev + Frozen Held-Out fault-injection evaluation."""
     results: Dict[str, Any] = {
-        "schema": "pixelsmith-fault-injection-report/1",
+        "schema": "pixelsmith-fault-injection-report/2",
         "seeds": {"dev": 20261208, "held_out": 20269999},
+        "rig_profiles": list(RIG_PROFILE_NAMES),
         "splits": {},
     }
 
@@ -437,8 +513,11 @@ def run_fault_injection_benchmark(
             class_stats: Dict[str, Any] = {}
             total_det = 0
             total_mut = 0
+            seen_rigs: set[str] = {c["rig_profile"] for c in clean_cases}
             for fcls in FAULT_CLASSES:
                 cases = [_evaluate_one_case(split, fcls, i, rng, tmp_root) for i in range(n_mut)]
+                for c in cases:
+                    seen_rigs.add(c["rig_profile"])
                 det = sum(1 for c in cases if c["detected"])
                 rec = det / float(max(1, n_mut))
                 total_det += det
@@ -457,6 +536,7 @@ def run_fault_injection_benchmark(
                 "total_mutants": total_mut,
                 "total_detected": total_det,
                 "overall_recall": round(total_det / float(max(1, total_mut)), 4),
+                "rig_profiles_tested": sorted(seen_rigs),
                 "by_class": class_stats,
             }
 
@@ -470,6 +550,10 @@ if __name__ == "__main__":
     report_path = Path(__file__).resolve().parent / "fault_injection_report.json"
     rep = run_fault_injection_benchmark(out_report_path=report_path)
     ho = rep["splits"]["held_out"]
-    print(f"Held-Out Mutants: {ho['total_detected']}/{ho['total_mutants']} recall={ho['overall_recall']:.1%} | clean FP={ho['clean_false_positives']}/{ho['clean_controls']} ({ho['clean_fp_rate']:.1%})")
+    print(
+        f"Held-Out Mutants ({len(ho['rig_profiles_tested'])} rigs): "
+        f"{ho['total_detected']}/{ho['total_mutants']} recall={ho['overall_recall']:.1%} | "
+        f"clean FP={ho['clean_false_positives']}/{ho['clean_controls']} ({ho['clean_fp_rate']:.1%})"
+    )
     for fcls, st in ho["by_class"].items():
         print(f"  {fcls:30s}: {st['detected']}/{st['count']} ({st['recall']:.0%})")

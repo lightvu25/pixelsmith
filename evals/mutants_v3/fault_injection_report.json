@@ -1,9 +1,15 @@
 {
-  "schema": "pixelsmith-fault-injection-report/1",
+  "schema": "pixelsmith-fault-injection-report/2",
   "seeds": {
     "dev": 20261208,
     "held_out": 20269999
   },
+  "rig_profiles": [
+    "compact_24",
+    "standard_32",
+    "tall_48",
+    "boss_64"
+  ],
   "splits": {
     "dev": {
       "clean_controls": 10,
@@ -12,6 +18,12 @@
       "total_mutants": 100,
       "total_detected": 100,
       "overall_recall": 1.0,
+      "rig_profiles_tested": [
+        "boss_64",
+        "compact_24",
+        "standard_32",
+        "tall_48"
+      ],
       "by_class": {
         "stray_1px_other_part": {
           "count": 10,
@@ -82,6 +94,12 @@
       "total_mutants": 100,
       "total_detected": 100,
       "overall_recall": 1.0,
+      "rig_profiles_tested": [
+        "boss_64",
+        "compact_24",
+        "standard_32",
+        "tall_48"
+      ],
       "by_class": {
         "stray_1px_other_part": {
           "count": 10,
