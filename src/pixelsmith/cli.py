@@ -70,6 +70,7 @@ from .profiles import (
 )
 from .provenance import format_trace_query, query_trace
 from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa, format_qa_report
+from .qa_evidence import export_qa_evidence
 from .output_package import verify_output_package
 from .scene import build_scene_package, composite_scene_frames, load_scene_spec, render_scene_layers
 from .aseprite_io import import_aseprite_to_dir
@@ -1032,13 +1033,62 @@ def cmd_repair_check(a: argparse.Namespace) -> int:
     return 0 if rep["state"] == "PASS" else 1
 
 
+def _validate_evidence_args(a: argparse.Namespace) -> Tuple[Optional[str], int, int]:
+    edir = getattr(a, "evidence_dir", None)
+    escale = int(getattr(a, "evidence_scale", 6))
+    emax = int(getattr(a, "evidence_max_clusters", 0))
+    if escale < 1:
+        raise SpecError(f"--evidence-scale must be >= 1 (got {escale})", code="invalid-spec-field")
+    if emax < 0:
+        raise SpecError(f"--evidence-max-clusters must be >= 0 (got {emax})", code="invalid-spec-field")
+    return edir, escale, emax
+
+
 def cmd_qa(a: argparse.Namespace) -> int:
+    ev_dir, ev_scale, ev_max = _validate_evidence_args(a)
+    ev_store: Optional[dict] = {} if ev_dir else None
+    ev_comp_frames: Optional[Sequence[np.ndarray]] = None
+    ev_layer_frames = None
+    ev_frame_map = None
+
     target = Path(a.target)
-    if target.is_dir() and (target / "spec.json").is_file():
-        target = target / "spec.json"
-    is_anim = target.suffix.lower() == ".json"
+    if target.is_dir():
+        if (target / "spec.json").is_file():
+            target = target / "spec.json"
+        elif (target / "scene.json").is_file():
+            target = target / "scene.json"
+    is_json = target.suffix.lower() == ".json"
+    is_scene = False
+    if is_json and target.is_file():
+        try:
+            raw_probe = json.loads(target.read_text(encoding="utf-8"))
+            is_scene = isinstance(raw_probe, dict) and raw_probe.get("schema") == "pixelsmith-scene/1"
+        except Exception:
+            is_scene = False
     vp_obj = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
-    if is_anim:
+    vp_dir = Path(a.visual_plan).resolve().parent if a.visual_plan else None
+    if is_scene:
+        sc_spec, bdir = load_scene_spec(str(target))
+        if vp_obj is None and (bdir / "visual_plan.json").is_file():
+            vp_obj = load_visual_plan(str(bdir / "visual_plan.json"), workspace_root=a.workspace_root)
+            vp_dir = bdir
+        rendered = render_scene_layers(sc_spec, base_dir=bdir)
+        comp_frames, lframes = composite_scene_frames(sc_spec, rendered)
+        rep = evaluate_scene_qa(
+            sc_spec,
+            comp_frames,
+            layer_frames=lframes,
+            layer_meta=rendered["layer_meta"],
+            visual_plan=vp_obj,
+            detail_telemetry=rendered,
+            base_dir=bdir,
+            plan_dir=vp_dir,
+            ignored_codes=a.ignore or (),
+            evidence_store=ev_store,
+        )
+        ev_comp_frames = comp_frames
+        ev_layer_frames = lframes
+    elif is_json:
         spec = load_spec(str(target), workspace_root=a.workspace_root)
         if vp_obj is None and spec.sprite_root is not None:
             vp_cand = spec.sprite_root / "visual_plan.json"
@@ -1085,7 +1135,11 @@ def cmd_qa(a: argparse.Namespace) -> int:
             ignored_codes=a.ignore or (),
             motion_ctx=motion_ctx,
             choreo=choreo_obj,
+            evidence_store=ev_store,
         )
+        if ev_dir:
+            ev_comp_frames = [np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8) for rf in frames]
+            ev_frame_map = {rf.spec.id: idx for idx, rf in enumerate(frames)}
     else:
         grid = load_grid(str(target))
         anat = load_anatomy(a.anatomy, workspace_root=a.workspace_root) if a.anatomy else None
@@ -1098,11 +1152,38 @@ def cmd_qa(a: argparse.Namespace) -> int:
             layers_spec=lspec,
             acceptance_path=a.acceptance,
             ignored_codes=a.ignore or (),
+            evidence_store=ev_store,
         )
+        if ev_dir:
+            ev_comp_frames = [np.asarray(grid.to_image(1).convert("RGBA"), dtype=np.uint8)]
+            ev_frame_map = {"master": 0}
+
+    ev_index = None
+    if ev_dir and ev_comp_frames is not None:
+        ev_index = export_qa_evidence(
+            rep,
+            out_dir=ev_dir,
+            comp_frames=ev_comp_frames,
+            layer_frames=ev_layer_frames,
+            frame_id_to_index=ev_frame_map,
+            evidence_store=ev_store,
+            scale=ev_scale,
+            max_clusters=ev_max,
+        )
+
     if a.json:
-        _print(json.dumps(rep, indent=2))
+        out_rep = dict(rep)
+        if ev_index is not None:
+            out_rep["evidence_dir"] = ev_index["out_dir"]
+            out_rep["evidence_index"] = ev_index
+        _print(json.dumps(out_rep, indent=2))
     else:
         _print(format_qa_report(rep))
+        if ev_index is not None:
+            _print(
+                f"EVIDENCE: {ev_index['out_dir']} ({ev_index['crop_count']} crop(s), "
+                f"{ev_index['overview_count']} overview(s), index=evidence_index.json)"
+            )
     t1_fail = rep["tier1_invariants"]["state"] == "FAIL"
     t2_fail = rep["tier2_contracts"]["state"] == "FAIL"
     t3_warn = rep["tier3_heuristics"]["state"] == "WARNING"
@@ -1430,6 +1511,10 @@ def cmd_motion_bake(a: argparse.Namespace) -> int:
 
 
 def cmd_scene_build(a: argparse.Namespace) -> int:
+    if getattr(a, "evidence_dir", None) and not getattr(a, "qa", False):
+        raise SpecError("--evidence-dir requires --qa on scene build", code="invalid-spec-field")
+    ev_dir, ev_scale, ev_max = _validate_evidence_args(a)
+
     res = build_scene_package(
         a.scene,
         a.out,
@@ -1440,11 +1525,15 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         aseprite_cli=a.aseprite_cli,
     )
     qa_rep = None
+    ev_index = None
     if a.qa:
-        spec, bdir = load_scene_spec(a.scene)
-        rendered = render_scene_layers(spec, base_dir=bdir)
+        spec = res["spec"]
+        bdir = res["base_dir"]
+        rendered = res["rendered"]
         comp_frames, lframes = composite_scene_frames(spec, rendered)
         vp = load_visual_plan(a.visual_plan) if getattr(a, "visual_plan", None) else None
+        vp_dir = Path(a.visual_plan).resolve().parent if getattr(a, "visual_plan", None) else None
+        ev_store: Optional[dict] = {} if ev_dir else None
         qa_rep = evaluate_scene_qa(
             spec,
             comp_frames,
@@ -1452,7 +1541,22 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
             layer_meta=rendered["layer_meta"],
             visual_plan=vp,
             detail_telemetry=rendered,
+            base_dir=bdir,
+            plan_dir=vp_dir,
+            ignored_codes=getattr(a, "ignore", None) or (),
+            evidence_store=ev_store,
         )
+        if ev_dir:
+            ev_index = export_qa_evidence(
+                qa_rep,
+                out_dir=ev_dir,
+                comp_frames=comp_frames,
+                layer_frames=lframes,
+                frame_id_to_index=None,
+                evidence_store=ev_store,
+                scale=ev_scale,
+                max_clusters=ev_max,
+            )
 
     ver = res.get("verification")
     payload = {
@@ -1463,6 +1567,9 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         "verification": ver,
         "qa": qa_rep,
     }
+    if ev_index is not None:
+        payload["evidence_dir"] = ev_index["out_dir"]
+        payload["evidence_index"] = ev_index
     if a.json:
         _print(json.dumps(payload, indent=2))
     else:
@@ -1480,20 +1587,30 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
                 _print(f"FAIL [{f['code']}] {f['message']}")
         if qa_rep is not None:
             _print(format_qa_report(qa_rep))
+        if ev_index is not None:
+            _print(
+                f"EVIDENCE: {ev_index['out_dir']} ({ev_index['crop_count']} crop(s), "
+                f"{ev_index['overview_count']} overview(s), index=evidence_index.json)"
+            )
     if ver and not ver["passed"]:
         return 1
     if qa_rep is not None and (
         qa_rep["tier1_invariants"]["state"] == "FAIL" or qa_rep["tier2_contracts"]["state"] == "FAIL"
     ):
         return 1
+    if qa_rep is not None and getattr(a, "strict", False) and qa_rep["tier3_heuristics"]["state"] == "WARNING":
+        return 1
     return 0
 
 
 def cmd_scene_check(a: argparse.Namespace) -> int:
+    ev_dir, ev_scale, ev_max = _validate_evidence_args(a)
     spec, bdir = load_scene_spec(a.scene)
     rendered = render_scene_layers(spec, base_dir=bdir)
     comp_frames, lframes = composite_scene_frames(spec, rendered)
     vp = load_visual_plan(a.visual_plan) if getattr(a, "visual_plan", None) else None
+    vp_dir = Path(a.visual_plan).resolve().parent if getattr(a, "visual_plan", None) else None
+    ev_store: Optional[dict] = {} if ev_dir else None
     qa_rep = evaluate_scene_qa(
         spec,
         comp_frames,
@@ -1501,11 +1618,36 @@ def cmd_scene_check(a: argparse.Namespace) -> int:
         layer_meta=rendered["layer_meta"],
         visual_plan=vp,
         detail_telemetry=rendered,
+        base_dir=bdir,
+        plan_dir=vp_dir,
+        ignored_codes=getattr(a, "ignore", None) or (),
+        evidence_store=ev_store,
     )
+    ev_index = None
+    if ev_dir:
+        ev_index = export_qa_evidence(
+            qa_rep,
+            out_dir=ev_dir,
+            comp_frames=comp_frames,
+            layer_frames=lframes,
+            frame_id_to_index=None,
+            evidence_store=ev_store,
+            scale=ev_scale,
+            max_clusters=ev_max,
+        )
     if a.json:
-        _print(json.dumps(qa_rep, indent=2))
+        out_rep = dict(qa_rep)
+        if ev_index is not None:
+            out_rep["evidence_dir"] = ev_index["out_dir"]
+            out_rep["evidence_index"] = ev_index
+        _print(json.dumps(out_rep, indent=2))
     else:
         _print(format_qa_report(qa_rep))
+        if ev_index is not None:
+            _print(
+                f"EVIDENCE: {ev_index['out_dir']} ({ev_index['crop_count']} crop(s), "
+                f"{ev_index['overview_count']} overview(s), index=evidence_index.json)"
+            )
     if qa_rep["tier1_invariants"]["state"] == "FAIL" or qa_rep["tier2_contracts"]["state"] == "FAIL":
         return 1
     if a.strict and qa_rep["tier3_heuristics"]["state"] == "WARNING":
@@ -1850,7 +1992,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.set_defaults(func=cmd_repair_check)
 
     s = sub.add_parser("qa", help="four-tier epistemic QA report (Tier 1..4 + INDETERMINATE + audit)")
-    s.add_argument("target", help=".pgrid sprite or animation spec.json")
+    s.add_argument("target", help=".pgrid sprite, animation spec.json, or scene.json")
     s.add_argument("--visual-plan", help="visual_plan.json contract")
     s.add_argument("--choreography", help="optional choreography.json contract (auto-detected from spec if omitted)")
     s.add_argument("--anatomy", help="anatomy.json (for static .pgrid QA)")
@@ -1860,6 +2002,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--acceptance", help="human acceptance JSON path")
     s.add_argument("--workspace-root", help="trusted workspace root directory")
     s.add_argument("--ignore", action="append", metavar="CODE")
+    s.add_argument("--evidence-dir", metavar="DIR", help="optional directory for annotated visual QA crops and overviews")
+    s.add_argument("--evidence-scale", type=int, default=6, help="integer nearest-neighbor zoom scale for evidence crops (default 6)")
+    s.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     s.add_argument("--json", action="store_true")
     s.add_argument("--strict", action="store_true", help="also exit 1 on Tier-3 warnings")
     s.set_defaults(func=cmd_qa)
@@ -2014,16 +2159,25 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--preview-scale", type=int, default=1, help="integer nearest-neighbor preview scale (default 1)")
     x.add_argument("--verify", action="store_true", default=True, help="verify all 9 OD-F output contract checks (default on)")
     x.add_argument("--no-verify", dest="verify", action="store_false", help="skip post-export verification")
-    x.add_argument("--qa", action="store_true", help="also run scene temporal & detail coverage QA")
-    x.add_argument("--visual-plan", help="optional visual_plan.json for detail_hierarchy QA coverage")
+    x.add_argument("--qa", action="store_true", help="also run static (QA-1..QA-6) & temporal (QA-7) scene QA")
+    x.add_argument("--strict", action="store_true", help="treat Tier-3 QA warnings as failure when --qa is set")
+    x.add_argument("--ignore", action="append", metavar="CODE", help="suppress a Tier-3 diagnostic code when --qa is set")
+    x.add_argument("--visual-plan", help="optional visual_plan.json for material, lighting, attachment & detail QA")
+    x.add_argument("--evidence-dir", metavar="DIR", help="optional directory for annotated visual QA crops and overviews (requires --qa)")
+    x.add_argument("--evidence-scale", type=int, default=6, help="integer nearest-neighbor zoom scale for evidence crops (default 6)")
+    x.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_build)
 
-    x = scs.add_parser("check", help="validate scene.json and run scene temporal & detail coverage QA")
+    x = scs.add_parser("check", help="validate scene.json and run static (QA-1..QA-6) & temporal (QA-7) scene QA")
     x.add_argument("scene", help="path to scene.json (pixelsmith-scene/1)")
-    x.add_argument("--visual-plan", help="optional visual_plan.json for detail_hierarchy QA coverage")
+    x.add_argument("--visual-plan", help="optional visual_plan.json for material, lighting, attachment & detail QA")
     x.add_argument("--strict", action="store_true")
+    x.add_argument("--ignore", action="append", metavar="CODE", help="suppress a Tier-3 diagnostic code (recorded in overridden_checks)")
+    x.add_argument("--evidence-dir", metavar="DIR", help="optional directory for annotated visual QA crops and overviews")
+    x.add_argument("--evidence-scale", type=int, default=6, help="integer nearest-neighbor zoom scale for evidence crops (default 6)")
+    x.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_check)
 

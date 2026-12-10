@@ -11,7 +11,9 @@ reasons and audits spec/CLI check overrides (`overridden_checks`).
 """
 from __future__ import annotations
 
+import copy
 import json
+from hashlib import blake2b
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -28,7 +30,7 @@ from .animlint import lint_animation
 from .grid import Grid
 from .layers import LayersSpec, check_layers_f0, compute_composite_stack
 from .lint import lint_grid
-from .palette import CHARSET, to_hex
+from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
 from .provenance import (
     LINEAGE_EMPTY,
     LINEAGE_LOCAL_DEFORM,
@@ -53,18 +55,24 @@ _TIER1_CODES = {
     "layer-composite-mismatch",
     "frame0-ownership-mismatch",
     "frame0-layer-composite-mismatch",
+    "composite-mismatch-f0",
     "provenance-unknown-opaque",
     "unowned-pixels",
     "unowned-segments",
     "missing-frame-parts",
     "palette-too-large",
+    "palette-exceeds-255",
     "empty",
     "empty-sprite",
+    "empty-composite",
     "deform-hole-created",
 }
 
 _TIER2_CODES = {
     "material-color-violation",
+    "scene-palette-violation",
+    "scene-component-missing",
+    "structural-attachment-broken",
     "material-deform-violation",
     "deform-connectivity-broken",
     "motion-layer-collision",
@@ -74,16 +82,28 @@ _TIER2_CODES = {
     "downstream-base-regression",
     "joint-disconnected",
     "joint-contact-insufficient",
+    "joint-gap",
+    "wrong-contact-zone",
     "forbidden-contact",
     "pin-violation",
     "underpaint-gap",
     "underpaint-coverage-gap",
+    "underpaint-incomplete",
+    "underpaint-overwrites-visible",
+    "underpaint-outside-occluder",
+    "underpaint-exceeds-expected-coverage",
     "unrestored-hole",
+    "new-part-hole",
     "area-drift",
+    "part-area-drift",
     "part-split",
     "part-disconnected",
+    "topology-change",
+    "wrong-parent",
+    "left-behind",
     "mirror-asymmetry",
     "seam-break",
+    "segment-seam-gap",
     "ownership-swap-anomaly",
     "dynamic-detail-unanimated",
     "static-detail-drift",
@@ -117,13 +137,39 @@ def _orphan_mask_8conn(data: np.ndarray) -> np.ndarray:
     return op & (~same)
 
 
-def _intentional_1px_set(visual_plan: Optional[Dict[str, Any]]) -> Set[Tuple[int, int]]:
+def _intentional_1px_set(
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    grid_shape: Optional[Tuple[int, int]] = None,
+    part_grid: Optional[np.ndarray] = None,
+    part_names: Optional[Sequence[str]] = None,
+) -> Set[Tuple[int, int]]:
     out: Set[Tuple[int, int]] = set()
     if not visual_plan:
         return out
-    for item in visual_plan.get("pixel_grammar", {}).get("intentional_1px") or []:
+    pg = visual_plan.get("pixel_grammar") or {}
+    for item in pg.get("intentional_1px") or []:
         for pt in item.get("coords") or []:
             out.add((int(pt[0]), int(pt[1])))
+    for item in pg.get("intentional_clusters") or []:
+        if item.get("kind") == "negative_space":
+            continue
+        for pt in item.get("coords") or []:
+            out.add((int(pt[0]), int(pt[1])))
+        if item.get("mask") is not None and grid_shape is not None:
+            from .masks import build_mask_from_spec
+            mh, mw = grid_shape
+            m = build_mask_from_spec(item["mask"], mw, mh) > 0
+            ys, xs = np.nonzero(m)
+            for py, px in zip(ys.tolist(), xs.tolist()):
+                out.add((int(px), int(py)))
+        if item.get("part") and part_grid is not None and part_names is not None:
+            name_to_idx = {n: i for i, n in enumerate(part_names)}
+            pidx = name_to_idx.get(str(item["part"]))
+            if pidx is not None:
+                ys, xs = np.nonzero(part_grid == pidx)
+                for py, px in zip(ys.tolist(), xs.tolist()):
+                    out.add((int(px), int(py)))
     for dh in visual_plan.get("detail_hierarchy") or []:
         if dh.get("scale") == "micro":
             for pt in dh.get("coords") or []:
@@ -180,26 +226,48 @@ def _check_detail_hierarchy_shallow(
             "level": "warn",
             "tier": "tier3_heuristics",
             "code": "detail-hierarchy-shallow",
+            "qa_stage": "QA-4",
+            "enforcement_class": "detect",
+            "disposition": "review_required",
+            "severity": "low",
+            "confidence": "medium",
+            "category": "spatial_coherence",
+            "detection_method": "detail_hierarchy_scale_coverage",
             "canvas": [int(canvas_w), int(canvas_h)],
             "scales": sorted(scales),
+            "evidence": {"canvas": [int(canvas_w), int(canvas_h)], "declared_scales": sorted(scales)},
             "message": (
                 f"visual_plan.detail_hierarchy on {canvas_w}x{canvas_h} asset declares only 'primary' scale; "
                 "consider adding secondary/tertiary/micro structural details where appropriate."
             ),
+            "recommended_action": "Add secondary/tertiary/micro detail entries or set pixel_grammar.minimal_style=true for intentionally minimalist art.",
         }]
     return []
 
 
-def _emissive_or_vfx_chars(visual_plan: Optional[Dict[str, Any]]) -> Set[int]:
+def _emissive_or_vfx_chars(
+    visual_plan: Optional[Dict[str, Any]],
+    palette: Optional[Sequence[Tuple[int, int, int]]] = None,
+) -> Set[int]:
     chars: Set[int] = set()
     if not visual_plan:
         return chars
+    rgb_to_idx = {tuple(int(c) for c in col): idx for idx, col in enumerate(palette)} if palette else {}
     for mdef in (visual_plan.get("materials") or {}).values():
-        if mdef.get("surface_class") in ("emissive", "vfx"):
+        lr = mdef.get("lighting_response")
+        is_em = mdef.get("surface_class") in ("emissive", "vfx") or (isinstance(lr, dict) and bool(lr.get("emissive")))
+        if is_em:
             for ch in mdef.get("palette_chars") or []:
                 pos = CHARSET.find(ch)
                 if pos >= 0:
                     chars.add(pos)
+            for hx in mdef.get("palette_hex") or []:
+                try:
+                    rgb = parse_hex(hx)
+                    if rgb in rgb_to_idx:
+                        chars.add(rgb_to_idx[rgb])
+                except ValueError:
+                    pass
     return chars
 
 
@@ -223,18 +291,28 @@ def check_material_colors(
     if not mats:
         return [], [{"check": "material-color-violation", "tier": "tier2_contracts", "reason": "visual_plan.materials is empty"}]
 
-    # Build part -> union of allowed palette indices
+    # Build part -> union of allowed palette indices (supporting both palette_chars and palette_hex)
+    rgb_to_grid_idx = {tuple(int(c) for c in col): idx for idx, col in enumerate(grid.palette)}
+
+    def _mat_allowed_indices(mdef: Dict[str, Any]) -> Set[int]:
+        out_idx = {CHARSET.find(ch) for ch in (mdef.get("palette_chars") or []) if CHARSET.find(ch) >= 0}
+        for hx in mdef.get("palette_hex") or []:
+            rgb = parse_hex(hx)
+            if rgb in rgb_to_grid_idx:
+                out_idx.add(rgb_to_grid_idx[rgb])
+        return out_idx
+
     part_allowed: Dict[str, Set[int]] = {}
     for _mid, mdef in mats.items():
-        allowed_idx = {CHARSET.find(ch) for ch in mdef["palette_chars"] if CHARSET.find(ch) >= 0}
+        allowed_idx = _mat_allowed_indices(mdef)
         for pname in mdef.get("assigned_parts") or []:
             part_allowed.setdefault(pname, set()).update(allowed_idx)
 
     if not part_allowed:
         # Global union check when no per-part material assignment exists
-        all_allowed = set()
+        all_allowed: Set[int] = set()
         for mdef in mats.values():
-            all_allowed.update(CHARSET.find(ch) for ch in mdef["palette_chars"] if CHARSET.find(ch) >= 0)
+            all_allowed.update(_mat_allowed_indices(mdef))
         op = grid.data >= 0
         ys, xs = np.nonzero(op)
         bad_coords = [(int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist()) if int(grid.data[y, x]) not in all_allowed]
@@ -371,7 +449,9 @@ def check_static_orphans_with_contract(
     orph = _orphan_mask_8conn(grid.data)
     if not orph.any():
         return []
-    exempt = _intentional_1px_set(visual_plan)
+    exempt = _intentional_1px_set(
+        visual_plan, grid_shape=grid.data.shape, part_grid=part_grid, part_names=part_names
+    )
     ys, xs = np.nonzero(orph)
     flagged: List[Tuple[int, int]] = []
     by_part: Dict[str, List[Tuple[int, int]]] = {}
@@ -441,7 +521,7 @@ def check_shading_and_pillow(
     # Exclude 1px silhouette border (dark outline) and emissive/vfx colors
     pad = np.pad(op, 1, constant_values=False)
     interior = op & pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]
-    emissive = _emissive_or_vfx_chars(visual_plan)
+    emissive = _emissive_or_vfx_chars(visual_plan, palette=grid.palette)
     if emissive:
         for idx_c in emissive:
             interior = interior & (grid.data != idx_c)
@@ -509,6 +589,8 @@ def check_cluster_and_silhouette(
     baseline_lone_ratio: Optional[float] = None,
     lin: Optional[Any] = None,
     op_table: Optional[BuildOpTable] = None,
+    part_grid: Optional[np.ndarray] = None,
+    part_names: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Tier-3: Pixel cluster coherence (lone-pixel / checkerboard density) and 1x silhouette readability."""
     op = grid.data >= 0
@@ -516,7 +598,9 @@ def check_cluster_and_silhouette(
     if n_op == 0:
         return [], {"opaque_px": 0, "lone_ratio": 0.0, "checker_2x2": 0, "fill_ratio": 0.0}
 
-    exempt = _intentional_1px_set(visual_plan)
+    exempt = _intentional_1px_set(
+        visual_plan, grid_shape=grid.data.shape, part_grid=part_grid, part_names=part_names
+    )
     orph = _orphan_mask_8conn(grid.data)
     if exempt or (lin is not None and op_table is not None):
         oys, oxs = np.nonzero(orph)
@@ -713,6 +797,42 @@ def _filter_ignored_tier3(
     ]
 
 
+def _populate_post_filter_evidence(
+    final_findings: Sequence[Dict[str, Any]],
+    evidence_store: Optional[Dict[int, Dict[str, Any]]],
+    raw_ev_by_id: Dict[int, Dict[str, Any]],
+    *,
+    default_frame: Any = 0,
+) -> None:
+    """Populate caller's opt-in `evidence_store` strictly from post-filter finding indices."""
+    if evidence_store is None:
+        return
+    evidence_store.clear()
+    for idx, f in enumerate(final_findings):
+        raw = raw_ev_by_id.get(id(f))
+        if raw is not None and "per_frame" in raw:
+            evidence_store[idx] = raw
+            continue
+        frame_k = f.get("frame", default_frame)
+        if raw is not None:
+            evidence_store[idx] = {"per_frame": {frame_k: raw}}
+        else:
+            coords_pt = [(int(pt[0]), int(pt[1])) for pt in (f.get("coords") or [])]
+            bb = f.get("bbox")
+            if bb is None and coords_pt:
+                bb = _coords_bbox(coords_pt)
+            evidence_store[idx] = {
+                "per_frame": {
+                    frame_k: {
+                        "frame": frame_k,
+                        "bbox": list(bb) if bb is not None else None,
+                        "coords": coords_pt,
+                        "layer": f.get("layer"),
+                    }
+                }
+            }
+
+
 def evaluate_static_qa(
     grid: Grid,
     *,
@@ -723,6 +843,7 @@ def evaluate_static_qa(
     grip_contracts: Optional[Sequence[Dict[str, Any]]] = None,
     acceptance_path: Optional[str | Path] = None,
     ignored_codes: Sequence[str] = (),
+    evidence_store: Optional[Dict[int, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run four-tier epistemic QA on a static sprite or rigged Frame-0 master."""
     if not isinstance(grid, Grid) or grid.data.ndim != 2 or grid.width <= 0 or grid.height <= 0:
@@ -780,7 +901,21 @@ def evaluate_static_qa(
         tier4 = {"state": "PENDING_HUMAN_REVIEW", "code": "no-master-acceptance", "message": "Human visual review required at 1x and 8x."}
 
     overridden = [{"source": "cli.--ignore", "key": c, "value": "ignored", "message": f"CLI ignored {c!r}"} for c in sorted(set(ignored_codes))]
+    raw_ev_by_id: Dict[int, Dict[str, Any]] = {}
+    if evidence_store is not None:
+        for f in findings:
+            coords_pt = [(int(pt[0]), int(pt[1])) for pt in (f.get("coords") or [])]
+            bb = f.get("bbox")
+            if bb is None and coords_pt:
+                bb = _coords_bbox(coords_pt)
+            raw_ev_by_id[id(f)] = {
+                "frame": f.get("frame", "master"),
+                "bbox": list(bb) if bb is not None else None,
+                "coords": coords_pt,
+                "layer": f.get("layer"),
+            }
     findings = _filter_ignored_tier3(findings, ignored_codes)
+    _populate_post_filter_evidence(findings, evidence_store, raw_ev_by_id, default_frame="master")
     return _build_four_tier_report(
         subject=Path(grid_path).name if grid_path else "static_grid",
         findings=findings,
@@ -806,10 +941,12 @@ def evaluate_anim_qa(
     motion_ctx: Optional[Any] = None,
     motion_plan: Optional[Dict[str, Any]] = None,
     choreo: Optional[Dict[str, Any]] = None,
+    evidence_store: Optional[Dict[int, Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Run four-tier epistemic QA across a resolved animation (with provenance when available)."""
     findings: List[Dict[str, Any]] = []
     indeterminate: List[Dict[str, Any]] = []
+    anim_raw_ev_by_id: Dict[int, Dict[str, Any]] = {}
 
     # 1. Existing animlint findings mapped into epistemic tiers (suppressing new-orphans when all new orphans are exempted)
     f0 = frames[0]
@@ -1020,7 +1157,7 @@ def evaluate_anim_qa(
                     ),
                 })
             if part_orphs:
-                findings.append({
+                _po_rec = {
                     "level": "warn",
                     "tier": "tier3_heuristics",
                     "code": "part-local-orphan",
@@ -1028,7 +1165,11 @@ def evaluate_anim_qa(
                     "coords": part_orphs[:32],
                     "count": len(part_orphs),
                     "message": f"frame ({fid}): {len(part_orphs)} new 1px orphan pixel(s) not present in master (e.g. {part_orphs[:6]}).",
-                })
+                }
+                findings.append(_po_rec)
+                if evidence_store is not None:
+                    _pts = [(int(p[0]), int(p[1])) for p in part_orphs]
+                    anim_raw_ev_by_id[id(_po_rec)] = {"frame": fid, "bbox": _coords_bbox(_pts), "coords": _pts, "layer": None}
 
         # B. Provenance-backed pixel conservation anomaly (stray paint / hidden paint / stationary erase / unexpected recolor)
         # Active on rigged specs (M1/M2) or frames with rigid displacement; flat hand-drawn frames rely on orphan/fragment checks
@@ -1109,7 +1250,7 @@ def evaluate_anim_qa(
                     oid0 = int(lin.op_id_grid[rcoords[0][1], rcoords[0][0]])
                     rec0 = op_table.get(oid0) if op_table else None
                     op_ref = f"{rec0.source_file}:{rec0.line_no}" if rec0 else f"op:{oid0}"
-                    findings.append({
+                    _rc_rec = {
                         "level": "warn",
                         "tier": "tier3_heuristics",
                         "code": "pixel-conservation-anomaly",
@@ -1119,7 +1260,11 @@ def evaluate_anim_qa(
                         "op_ref": op_ref,
                         "count": len(rcoords),
                         "message": f"frame ({fid}): {len(rcoords)} localized in-place recolor pixel(s) at {rcoords[:6]} via {op_ref}.",
-                    })
+                    }
+                    findings.append(_rc_rec)
+                    if evidence_store is not None:
+                        _rpts = [(int(p[0]), int(p[1])) for p in rcoords]
+                        anim_raw_ev_by_id[id(_rc_rec)] = {"frame": fid, "bbox": _coords_bbox(_rpts), "coords": _rpts, "layer": None}
 
         # C. Material/color conservation across frames (catches player/idle f1 cyan 17px -> 0px!)
         for c_idx, c0_cnt in f0_color_counts.items():
@@ -1150,7 +1295,7 @@ def evaluate_anim_qa(
             # Identify smallest extra component(s) as stray fragments
             by_sz = sorted(extra_big, key=len)
             stray = by_sz[0]
-            findings.append({
+            _st_rec = {
                 "level": "warn",
                 "tier": "tier3_heuristics",
                 "code": "stray-fragments",
@@ -1161,7 +1306,11 @@ def evaluate_anim_qa(
                     f"frame ({fid}): {len(extra_big) - len(f0_big)} extra disconnected non-VFX fragment(s) "
                     f"(smallest {len(stray)}px at {stray[:4]})."
                 ),
-            })
+            }
+            findings.append(_st_rec)
+            if evidence_store is not None:
+                _spts = [(int(p[0]), int(p[1])) for p in stray]
+                anim_raw_ev_by_id[id(_st_rec)] = {"frame": fid, "bbox": _coords_bbox(_spts), "coords": _spts, "layer": None}
 
         # E. Cluster drift vs master
         cl_f, _ = check_cluster_and_silhouette(
@@ -1209,6 +1358,7 @@ def evaluate_anim_qa(
     # 4. Overridden check audit + Tier-3 ignore filtering (never suppresses Tier-1/Tier-2)
     overridden = audit_overridden_checks(spec, ignored_codes=ignored_codes)
     findings = _filter_ignored_tier3(findings, ignored_codes)
+    _populate_post_filter_evidence(findings, evidence_store, anim_raw_ev_by_id, default_frame=(frames[0].spec.id if frames else 0))
 
     # 5. Tier-4 Human Review / Acceptance Record (hash-verified via verify_acceptance)
     tier4: Dict[str, Any] = {
@@ -1587,6 +1737,3867 @@ def _normalize_detail_op_signature(ops: Sequence[Dict[str, Any]]) -> str:
     return json.dumps(cleaned, sort_keys=True, separators=(",", ":"))
 
 
+_DISCRETE_SCENE_KINDS = frozenset({"pgrid", "image", "sprite", "solid", "promoted_detail"})
+_NON_LIGHT_CHECK_ROLES = frozenset({"sky", "cloud", "atmosphere", "water", "vfx", "emissive"})
+_NON_LIGHT_CHECK_SURFACES = frozenset({"emissive", "vfx", "cloud", "atmosphere", "liquid"})
+_SCATTER_CATEGORIES = frozenset({"vegetation", "vfx", "sky", "cloud", "atmosphere"})
+_LIGHT_DIR_VECTORS: Dict[str, Tuple[float, float]] = {
+    "top-left": (-0.707, -0.707),
+    "top-right": (0.707, -0.707),
+    "top": (0.0, -1.0),
+    "bottom": (0.0, 1.0),
+    "side-left": (-1.0, 0.0),
+    "side-right": (1.0, 0.0),
+}
+
+
+def _pack_rgb_u32(rgba: np.ndarray) -> np.ndarray:
+    """Pack opaque RGB pixels into int32 `(r<<16)|(g<<8)|b`; transparent (`a==0`) becomes `-1`."""
+    arr = np.asarray(rgba, dtype=np.uint8)
+    op = arr[..., 3] > 0
+    rgb = arr[..., :3].astype(np.int32)
+    packed = (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2]
+    return np.where(op, packed, -1)
+
+
+def _pack_rgb_tuple(rgb: Tuple[int, int, int]) -> int:
+    return (int(rgb[0]) << 16) | (int(rgb[1]) << 8) | int(rgb[2])
+
+
+def _unpack_rgb_hex(val: int) -> str:
+    return f"#{(val >> 16) & 0xFF:02x}{(val >> 8) & 0xFF:02x}{val & 0xFF:02x}"
+
+
+def _coords_bbox(coords: Sequence[Tuple[int, int]]) -> Optional[List[int]]:
+    if not coords:
+        return None
+    xs = [int(p[0]) for p in coords]
+    ys = [int(p[1]) for p in coords]
+    x0, x1 = min(xs), max(xs)
+    y0, y1 = min(ys), max(ys)
+    return [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+
+
+def _mask_bbox(mask: np.ndarray) -> Optional[List[int]]:
+    ys, xs = np.nonzero(mask)
+    if not len(ys):
+        return None
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    return [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+
+
+def _dilate_8(mask: np.ndarray, steps: int) -> np.ndarray:
+    out = np.asarray(mask, dtype=bool).copy()
+    if steps <= 0 or not out.any():
+        return out
+    h, w = out.shape
+    for _ in range(steps):
+        pad = np.pad(out, 1, constant_values=False)
+        nxt = out.copy()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                nxt |= pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+        out = nxt
+    return out
+
+
+def _make_scene_diagnostic(
+    *,
+    code: str,
+    tier: str,
+    level: str,
+    qa_stage: str,
+    enforcement_class: str,
+    disposition: str,
+    severity: str,
+    confidence: str,
+    category: str,
+    message: str,
+    detection_method: str,
+    recommended_action: str,
+    layer: Optional[str] = None,
+    component: Optional[str] = None,
+    coords: Optional[Sequence[Tuple[int, int]]] = None,
+    bbox: Optional[List[int]] = None,
+    evidence: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Construct a structured finding compatible with `pixelsmith-qa-report/1`."""
+    rec: Dict[str, Any] = {
+        "level": level,
+        "tier": tier,
+        "code": code,
+        "qa_stage": qa_stage,
+        "enforcement_class": enforcement_class,
+        "disposition": disposition,
+        "severity": severity,
+        "confidence": confidence,
+        "category": category,
+        "detection_method": detection_method,
+        "message": message,
+        "recommended_action": recommended_action,
+    }
+    if layer is not None:
+        rec["layer"] = layer
+    if component is not None:
+        rec["component"] = component
+    if coords is not None:
+        rec["coords"] = [[int(x), int(y)] for x, y in list(coords)[:16]]
+        rec["count"] = len(coords)
+        if bbox is None:
+            bbox = _coords_bbox(coords)
+    if bbox is not None:
+        rec["bbox"] = [int(v) for v in bbox]
+    if evidence is not None:
+        rec["evidence"] = evidence
+    return rec
+
+
+def _resolve_plan_palette_rgb(
+    spec: Dict[str, Any],
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+) -> Optional[List[Tuple[int, int, int]]]:
+    if spec.get("_resolved_palette"):
+        return [tuple(int(c) for c in col) for col in spec["_resolved_palette"]]
+    if not visual_plan:
+        return None
+    psrc = str((visual_plan.get("palette_light") or {}).get("palette_source", "") or "")
+    if not psrc or psrc.lower().startswith("extract:"):
+        return None
+    from .grid import load_grid
+
+    for root in (plan_dir, base_dir, Path(".")):
+        if root is None:
+            continue
+        cand = Path(psrc) if Path(psrc).is_absolute() else (root / psrc)
+        if cand.is_file() and cand.suffix.lower() in (".pgrid", ".txt"):
+            try:
+                return [tuple(int(c) for c in col) for col in load_grid(str(cand)).palette]
+            except Exception:
+                pass
+    try:
+        return [tuple(int(c) for c in col) for col in load_palette(psrc)]
+    except Exception:
+        return None
+
+
+def _resolve_scene_materials(
+    spec: Dict[str, Any],
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+) -> Tuple[Dict[str, Set[int]], Dict[str, Dict[str, Any]], Set[int]]:
+    """Resolve `visual_plan.materials` into packed 24-bit RGB sets and surface metadata."""
+    mat_rgbs: Dict[str, Set[int]] = {}
+    mat_defs: Dict[str, Dict[str, Any]] = {}
+    emissive_rgbs: Set[int] = set()
+    if not visual_plan or not isinstance(visual_plan.get("materials"), dict):
+        return mat_rgbs, mat_defs, emissive_rgbs
+    pal = _resolve_plan_palette_rgb(spec, visual_plan, base_dir=base_dir, plan_dir=plan_dir)
+    for mid, mdef in visual_plan["materials"].items():
+        mat_defs[mid] = mdef
+        allowed: Set[int] = set()
+        for hx in mdef.get("palette_hex") or []:
+            try:
+                allowed.add(_pack_rgb_tuple(parse_hex(hx)))
+            except ValueError:
+                pass
+        if pal is not None:
+            for ch in mdef.get("palette_chars") or []:
+                pos = CHARSET.find(ch)
+                if 0 <= pos < len(pal):
+                    allowed.add(_pack_rgb_tuple(pal[pos]))
+        mat_rgbs[mid] = allowed
+        lr = mdef.get("lighting_response")
+        is_em = mdef.get("surface_class") in ("emissive", "vfx") or (
+            isinstance(lr, dict) and bool(lr.get("emissive"))
+        )
+        if is_em:
+            emissive_rgbs.update(allowed)
+    return mat_rgbs, mat_defs, emissive_rgbs
+
+
+SCENE_QA_DETECTOR_VERSION = "scene-qa-v3"
+
+
+def _array_digest(arr: np.ndarray) -> str:
+    """Canonical blake2b digest covering array shape, dtype, and contiguous bytes."""
+    c = np.ascontiguousarray(arr)
+    return blake2b(f"{c.shape}:{c.dtype}:".encode("ascii") + c.tobytes(), digest_size=16).hexdigest()
+
+
+def _canon_cache_val(v: Any) -> Any:
+    if isinstance(v, bool) or v is None or isinstance(v, (int, str)):
+        return v
+    if isinstance(v, float):
+        r = round(float(v), 12)
+        return 0.0 if r == 0.0 else r
+    if isinstance(v, (list, tuple)):
+        return [_canon_cache_val(x) for x in v]
+    if isinstance(v, set):
+        return sorted(_canon_cache_val(x) for x in v)
+    if isinstance(v, dict):
+        return {str(k): _canon_cache_val(val) for k, val in sorted(v.items(), key=lambda kv: str(kv[0]))}
+    return str(v)
+
+
+def _cache_digest(namespace: str, payload: Any) -> str:
+    """Deterministic canonical JSON cache key digest."""
+    encoded = json.dumps(_canon_cache_val(payload), sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return blake2b(namespace.encode("ascii") + b":" + encoded, digest_size=16).hexdigest()
+
+
+def _mul_un8_scalar(a: int, b: int) -> int:
+    """Exact Aseprite integer un8 multiply parity matching `compositor.py:64-65`."""
+    return ((int(a) * int(b) + 0x80) * 257) >> 16
+
+
+def _derive_detail_nearest_root(spec: Dict[str, Any]) -> Dict[str, str]:
+    """Derive `detail_id -> nearest_emission_root` from `spec['layers']` (exact parity with `scene.py:2449-2454`)."""
+    out: Dict[str, str] = {}
+    for ld in spec.get("layers") or []:
+        lid = str(ld["id"])
+        details = list(ld.get("details") or [])
+        by_id: Dict[str, Dict[str, Any]] = {str(d["id"]): d for d in details}
+        # Depth-first pre-order matching scene.py
+        children: Dict[str, List[Dict[str, Any]]] = {lid: []}
+        for d in details:
+            children.setdefault(str(d["id"]), [])
+        for di, d in enumerate(details):
+            pid = str(d.get("parent_id") or lid)
+            children.setdefault(pid, []).append((int(d.get("z_sub", di)), di, d))
+        root_map: Dict[str, str] = {lid: lid}
+
+        def _walk(pid_cur: str) -> None:
+            kids = sorted(children.get(pid_cur, []), key=lambda t: (t[0], t[1]))
+            for _, _, dspec in kids:
+                did = str(dspec["id"])
+                if bool(dspec.get("promote_to_layer", False)):
+                    root_map[did] = did
+                else:
+                    root_map[did] = root_map.get(pid_cur, lid)
+                out[did] = root_map[did]
+                _walk(did)
+
+        _walk(lid)
+    return out
+
+
+def _find_sealed_alpha_holes_8conn(op: np.ndarray, max_area: int = 8) -> List[List[Tuple[int, int]]]:
+    """Exact 1px-rim BFS reduction finding all 8-sealed interior transparent cavities (`1 <= area <= max_area`).
+
+    Zero arbitrary minimum opaque-pixel cutoff: a minimal 3x3 ring (8 opaque pixels around a 1px cavity)
+    is always detected and matches full `connected_components_mask(~op, 8)` bit-for-bit.
+    """
+    assert 1 <= max_area <= 8
+    h, w = op.shape
+    if h < 3 or w < 3 or (not op.any()) or op.all():
+        return []
+    trans = ~op
+    cand = trans & _dilate_8(op, 1)
+    if not cand.any():
+        return []
+    deep_trans = trans & (~cand)
+    deep_dil = _dilate_8(deep_trans, 1) if deep_trans.any() else np.zeros((h, w), dtype=bool)
+    tcomps = connected_components_mask(cand, 8)
+    pinholes: List[List[Tuple[int, int]]] = []
+    for tc in tcomps:
+        if 1 <= len(tc) <= max_area:
+            if any(x <= 0 or y <= 0 or x >= w - 1 or y >= h - 1 for x, y in tc):
+                continue
+            if any(deep_dil[y, x] for x, y in tc):
+                continue
+            pinholes.append(tc)
+    return pinholes
+
+
+def _find_tiny_islands_and_main_masses_8conn(
+    op: np.ndarray,
+    all8_op: np.ndarray,
+    disc_ex: np.ndarray,
+    *,
+    max_island: int = 3,
+    min_main: int = 20,
+) -> Tuple[List[List[Tuple[int, int]]], int]:
+    """Exact 1px-rim BFS reduction for unexempted tiny islands (`<= max_island`) + cropped main-mass count."""
+    assert 1 <= max_island <= 8
+    n_op = int(op.sum())
+    if n_op < min_main:
+        return [], 0
+    core = op & all8_op
+    if not core.any():
+        # Cannot have a 20px mass without or with no all8? Actually thin snake >= 20px can have zero all8!
+        # Fall back cleanly on bbox-cropped `op` when core is empty (safe and rare).
+        bb = _mask_bbox(op)
+        if bb is None:
+            return [], 0
+        x0, y0, bw, bh = bb
+        ocomps_raw = connected_components_mask(op[y0 : y0 + bh, x0 : x0 + bw], 8)
+        ocomps = [[(cx + x0, cy + y0) for cx, cy in c] for c in ocomps_raw]
+        big_comps = [c for c in ocomps if len(c) >= min_main]
+        if not big_comps:
+            return [], 0
+        tiny = [c for c in ocomps if len(c) <= max_island and not all(disc_ex[y, x] for x, y in c)]
+        return tiny, len(big_comps)
+
+    rim = op & (~all8_op)
+    if not rim.any():
+        return [], 1
+    core_dil = _dilate_8(core, 1)
+    rim_comps = connected_components_mask(rim, 8)
+    tiny_islands = [
+        c
+        for c in rim_comps
+        if len(c) <= max_island
+        and (not any(core_dil[y, x] for x, y in c))
+        and (not all(disc_ex[y, x] for x, y in c))
+    ]
+    if not (1 <= len(tiny_islands) <= 8) or sum(len(c) for c in tiny_islands) >= max(6, int(0.05 * n_op)):
+        return tiny_islands, 0
+    bb = _mask_bbox(op)
+    if bb is None:
+        return [], 0
+    x0, y0, bw, bh = bb
+    crop_comps = connected_components_mask(op[y0 : y0 + bh, x0 : x0 + bw], 8)
+    big_cnt = sum(1 for c in crop_comps if len(c) >= min_main)
+    return tiny_islands, big_cnt
+
+
+def _op_alters_color(op: Dict[str, Any]) -> bool:
+    """True for operators that modify pixel RGB values/appearance (kept for compatibility & detail parent modulation)."""
+    kind = str(op.get("kind", ""))
+    if kind in ("brightness_pulse", "opacity_pulse", "dither_pulse", "palette_cycle", "ramp_shift"):
+        return True
+    if kind == "pixel_pulse" and str(op.get("mode", "brightness")) in ("brightness", "ramp"):
+        return True
+    return False
+
+
+def _op_alters_continuous_palette(op: Dict[str, Any]) -> bool:
+    """True ONLY for operators whose continuous/unpaletted RGB math leaves declared discrete palette membership."""
+    kind = str(op.get("kind", ""))
+    if kind == "brightness_pulse":
+        return True
+    if kind == "dither_pulse" and not op.get("palette"):
+        return True
+    if kind == "pixel_pulse" and str(op.get("mode", "brightness")) == "brightness":
+        return True
+    return False
+
+
+def _op_alters_alpha_partial(op: Dict[str, Any]) -> bool:
+    kind = str(op.get("kind", ""))
+    if kind == "opacity_pulse":
+        return True
+    if kind == "dither_pulse" and bool(op.get("dither_alpha", False)):
+        return True
+    return False
+
+
+def _build_scene_exemptions(
+    visual_plan: Optional[Dict[str, Any]],
+    w: int,
+    h: int,
+    *,
+    mask_base_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Build strictly isolated exemption masks from `pixel_grammar` and `detail_hierarchy(scale='micro')`.
+
+    - `mat_ex`: ONLY `pixel_grammar.intentional_1px`
+    - `pg_cluster_ex`: `pixel_grammar.intentional_1px` + `pixel_grammar.intentional_clusters(kind != 'negative_space')`
+      (eligible for both orphan-color & disconnected-cluster)
+    - `detail_orph_ex`: `detail_hierarchy(scale='micro')` (eligible ONLY for orphan-color/broken-contour;
+      NEVER feeds `layer_disc_ex`!)
+    - `explicit_holes_ex`: `pixel_grammar.allowed_holes` + `pixel_grammar.intentional_clusters(kind == 'negative_space')`
+    Zero legacy `semantic_components` loop remains here: component/detail connectivity & hole ownership are
+    resolved explicitly per frame in `evaluate_scene_qa`.
+    """
+    from .masks import build_mask_from_spec
+
+    mat_g = np.zeros((h, w), dtype=bool)
+    mat_l: Dict[str, np.ndarray] = {}
+    pg_cluster_g = np.zeros((h, w), dtype=bool)
+    pg_cluster_l: Dict[str, np.ndarray] = {}
+    detail_orph_g = np.zeros((h, w), dtype=bool)
+    detail_orph_l: Dict[str, np.ndarray] = {}
+    holes_g = np.zeros((h, w), dtype=bool)
+    holes_l: Dict[str, np.ndarray] = {}
+
+    if not visual_plan:
+        return {
+            "mat_g": mat_g, "mat_l": mat_l,
+            "pg_cluster_g": pg_cluster_g, "pg_cluster_l": pg_cluster_l,
+            "detail_orph_g": detail_orph_g, "detail_orph_l": detail_orph_l,
+            "holes_g": holes_g, "holes_l": holes_l,
+        }
+
+    def _target(mapping: Dict[str, np.ndarray], fallback: np.ndarray, lid: Optional[str]) -> np.ndarray:
+        if lid:
+            if lid not in mapping:
+                mapping[lid] = np.zeros((h, w), dtype=bool)
+            return mapping[lid]
+        return fallback
+
+    pg = visual_plan.get("pixel_grammar") or {}
+    for item in pg.get("intentional_1px") or []:
+        lid = item.get("layer_id")
+        mt = _target(mat_l, mat_g, lid)
+        pt_t = _target(pg_cluster_l, pg_cluster_g, lid)
+        for pt in item.get("coords") or []:
+            x, y = int(pt[0]), int(pt[1])
+            if 0 <= x < w and 0 <= y < h:
+                mt[y, x] = True
+                pt_t[y, x] = True
+
+    for item in pg.get("intentional_clusters") or []:
+        lid = item.get("layer_id")
+        is_neg = item.get("kind") == "negative_space"
+        tgt = _target(holes_l if is_neg else pg_cluster_l, holes_g if is_neg else pg_cluster_g, lid)
+        has_geo = False
+        if item.get("coords"):
+            has_geo = True
+            for pt in item["coords"]:
+                x, y = int(pt[0]), int(pt[1])
+                if 0 <= x < w and 0 <= y < h:
+                    tgt[y, x] = True
+        if item.get("mask") is not None:
+            has_geo = True
+            tgt |= build_mask_from_spec(item["mask"], w, h, base_dir=mask_base_dir) > 0
+        if not has_geo and lid:
+            tgt[:, :] = True
+
+    for item in pg.get("allowed_holes") or []:
+        lid = item.get("layer_id")
+        tgt = _target(holes_l, holes_g, lid)
+        has_geo = False
+        if item.get("bbox"):
+            has_geo = True
+            bx, by, bw, bh = (int(v) for v in item["bbox"])
+            x0, y0 = max(0, bx), max(0, by)
+            x1, y1 = min(w, bx + bw), min(h, by + bh)
+            if x1 > x0 and y1 > y0:
+                tgt[y0:y1, x0:x1] = True
+        if item.get("mask") is not None:
+            has_geo = True
+            tgt |= build_mask_from_spec(item["mask"], w, h, base_dir=mask_base_dir) > 0
+        if not has_geo and lid:
+            tgt[:, :] = True
+
+    for dh in visual_plan.get("detail_hierarchy") or []:
+        if dh.get("scale") == "micro":
+            tgt = _target(detail_orph_l, detail_orph_g, dh.get("layer_id"))
+            for pt in dh.get("coords") or []:
+                x, y = int(pt[0]), int(pt[1])
+                if 0 <= x < w and 0 <= y < h:
+                    tgt[y, x] = True
+            if dh.get("mask") is not None:
+                tgt |= build_mask_from_spec(dh["mask"], w, h, base_dir=mask_base_dir) > 0
+
+    return {
+        "mat_g": mat_g, "mat_l": mat_l,
+        "pg_cluster_g": pg_cluster_g, "pg_cluster_l": pg_cluster_l,
+        "detail_orph_g": detail_orph_g, "detail_orph_l": detail_orph_l,
+        "holes_g": holes_g, "holes_l": holes_l,
+    }
+
+
+def _eval_region_material_and_contamination(
+    *,
+    arr: np.ndarray,
+    packed: np.ndarray,
+    region_mask: np.ndarray,
+    assigned_mats: Set[str],
+    allowed_mats_for_union: Set[str],
+    mat_rgbs: Dict[str, Set[int]],
+    mat_defs: Dict[str, Dict[str, Any]],
+    mat_exempt_mask: np.ndarray,
+    layer_id: Optional[str],
+    component_id: Optional[str],
+    entity_label: str,
+    comp_masks: Optional[Dict[str, np.ndarray]] = None,
+    comp_assigned_mats: Optional[Dict[str, Set[str]]] = None,
+) -> List[Dict[str, Any]]:
+    """Shared QA-2 material-color & cross-material color-contamination evaluator for layers, components, and details."""
+    allowed_rgb: Set[int] = set()
+    for mid in allowed_mats_for_union:
+        allowed_rgb.update(mat_rgbs.get(mid, set()))
+    if not allowed_rgb:
+        return []
+    allowed_arr = np.fromiter(allowed_rgb, dtype=np.int32)
+    bad_mask = region_mask & (arr[..., 3] == 255) & (~np.isin(packed, allowed_arr)) & (~mat_exempt_mask)
+    if not bad_mask.any():
+        return []
+
+    out: List[Dict[str, Any]] = []
+    bys, bxs = np.nonzero(bad_mask)
+    bpts = [(int(x), int(y)) for y, x in zip(bys.tolist(), bxs.tolist())]
+    bad_vals = [int(v) for v in np.unique(packed[bad_mask]).tolist()]
+    bad_hexes = sorted({_unpack_rgb_hex(v) for v in bad_vals})[:8]
+
+    foreign_hits: Dict[str, List[str]] = {}
+    for omid, orgbs in mat_rgbs.items():
+        if omid in allowed_mats_for_union:
+            continue
+        ov_vals = [v for v in bad_vals if v in orgbs]
+        if ov_vals:
+            foreign_hits[omid] = sorted({_unpack_rgb_hex(v) for v in ov_vals})
+
+    is_strict = any(bool(mat_defs.get(mid, {}).get("strict_palette", False)) for mid in assigned_mats)
+    method = "component_material_ramp_membership" if component_id else "material_ramp_membership"
+    if is_strict:
+        out.append(_make_scene_diagnostic(
+            code="material-color-violation",
+            tier="tier2_contracts",
+            level="fail",
+            qa_stage="QA-2",
+            enforcement_class="enforce",
+            disposition="confirmed_violation",
+            severity="high",
+            confidence="high",
+            category="color_integrity",
+            layer=layer_id,
+            component=component_id,
+            coords=bpts,
+            detection_method=method,
+            evidence={
+                "assigned_materials": sorted(assigned_mats),
+                "offending_colors": bad_hexes,
+                "foreign_material_matches": foreign_hits,
+            },
+            message=f"{entity_label} (materials={sorted(assigned_mats)}): {len(bpts)} pixel(s) violate strict material palette ({', '.join(bad_hexes[:4])}).",
+            recommended_action="Recolor pixels into the assigned material ramp or assign the proper component material.",
+        ))
+    else:
+        disp = "review_required" if len(bpts) <= 6 else "suspected_defect"
+        out.append(_make_scene_diagnostic(
+            code="material-color-mismatch",
+            tier="tier3_heuristics",
+            level="warn",
+            qa_stage="QA-2",
+            enforcement_class="detect",
+            disposition=disp,
+            severity="medium" if len(bpts) > 6 else "low",
+            confidence="medium",
+            category="color_integrity",
+            layer=layer_id,
+            component=component_id,
+            coords=bpts,
+            detection_method=method,
+            evidence={
+                "assigned_materials": sorted(assigned_mats),
+                "offending_colors": bad_hexes,
+                "foreign_material_matches": foreign_hits,
+            },
+            message=f"{entity_label} (materials={sorted(assigned_mats)}): {len(bpts)} pixel(s) outside declared material colors ({', '.join(bad_hexes[:4])}).",
+            recommended_action="Visually review whether pixels are intentional accents/reflections or material color mismatches.",
+        ))
+
+    if foreign_hits:
+        foreign_rgb_set: Set[int] = set()
+        for omid in foreign_hits:
+            foreign_rgb_set.update(mat_rgbs.get(omid, set()) - allowed_rgb)
+        if foreign_rgb_set:
+            f_arr = np.fromiter(foreign_rgb_set, dtype=np.int32)
+            contam_mask = bad_mask & np.isin(packed, f_arr)
+            if contam_mask.any():
+                cys, cxs = np.nonzero(contam_mask)
+                cpts = [(int(x), int(y)) for y, x in zip(cys.tolist(), cxs.tolist())]
+                near_foreign = False
+                if comp_masks and comp_assigned_mats:
+                    for ocid, ocmask in comp_masks.items():
+                        if ocid == component_id:
+                            continue
+                        if comp_assigned_mats.get(ocid, set()) & set(foreign_hits.keys()):
+                            if bool((contam_mask & _dilate_8(ocmask, 3)).any()):
+                                near_foreign = True
+                                break
+                ev: Dict[str, Any] = {
+                    "target_materials": sorted(assigned_mats),
+                    "foreign_materials": foreign_hits,
+                    "contaminated_px": len(cpts),
+                }
+                if comp_masks and comp_assigned_mats and component_id:
+                    ev["near_foreign_boundary"] = near_foreign
+                out.append(_make_scene_diagnostic(
+                    code="color-contamination",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-2",
+                    enforcement_class="detect",
+                    disposition="suspected_defect",
+                    severity="medium",
+                    confidence="high" if (near_foreign or len(cpts) <= 32) else "medium",
+                    category="color_integrity",
+                    layer=layer_id,
+                    component=component_id,
+                    coords=cpts,
+                    detection_method="component_boundary_color_leak" if component_id else "cross_material_color_leak",
+                    evidence=ev,
+                    message=(
+                        f"{entity_label}: {len(cpts)} pixel(s) match foreign material(s) {sorted(foreign_hits.keys())}"
+                        + (" along component boundary." if near_foreign else " (potential color contamination).")
+                    ),
+                    recommended_action="Inspect whether foreign material colors bled across component boundaries or represent intentional details (e.g., moss or reflected light).",
+                ))
+    return out
+
+
+def _evaluate_layer_holes_and_classify(
+    *,
+    lid: str,
+    kind: str,
+    h: int,
+    w: int,
+    op: np.ndarray,
+    arr_alpha_digest: str,
+    bm: str,
+    base_op: int,
+    layer_allow_holes: Optional[bool],
+    explicit_allowed_holes: np.ndarray,
+    allow_holes_regions_fi: Sequence[Dict[str, Any]],
+    dither_alpha_declared: bool,
+    dither_prov_valid: bool,
+    dither_prov_reason: Optional[str],
+    dither_prov_fi: Optional[Dict[str, Any]],
+    effective_dither_ex_mask: np.ndarray,
+    hole_cache: Dict[str, Dict[str, Any]],
+    force_full_scan: bool = False,
+) -> Tuple[str, Dict[str, Any], bool]:
+    """Domain 2a (`layer_hole_cache`): 1px-rim / full-BFS detection + 4-stage classification (strictly orthogonal to connectivity_policy)."""
+    regions_sig = [
+        (
+            r["entity_kind"],
+            r["owner_id"],
+            r["parent_id"],
+            bool(r["is_colors_filtered"]),
+            bool(r["has_decl_mask"]),
+            r["decl_mask_hash"],
+            r["op_footprint_hash"],
+            bool(r["allow_holes"]),
+        )
+        for r in allow_holes_regions_fi
+    ]
+    if dither_prov_fi is not None:
+        prov_for_hash = {k: v for k, v in dither_prov_fi.items() if k != "frame_idx"}
+    else:
+        prov_for_hash = {
+            "valid": False,
+            "dither_alpha_declared": dither_alpha_declared,
+            "reason": dither_prov_reason if dither_alpha_declared else None,
+            "final_alpha_digest": arr_alpha_digest,
+        }
+    hole_key = _cache_digest(
+        "layer_hole",
+        {
+            "detector_version": SCENE_QA_DETECTOR_VERSION,
+            "layer_id": lid,
+            "kind": kind,
+            "canvas_shape": [h, w],
+            "dither_alpha_declared": dither_alpha_declared,
+            "dither_alpha_prov_valid": dither_prov_valid,
+            "dither_alpha_prov_reason": dither_prov_reason if dither_alpha_declared else None,
+            "dither_alpha_exemption_mask_hash": _array_digest(effective_dither_ex_mask),
+            "dither_alpha_provenance_digest": _cache_digest("dither_prov", prov_for_hash),
+            "blend_mode": bm,
+            "base_opacity": base_op,
+            "op_hash": _array_digest(op),
+            "allow_holes": layer_allow_holes,
+            "explicit_allowed_holes_hash": _array_digest(explicit_allowed_holes),
+            "allow_holes_regions_digest": regions_sig,
+        },
+    )
+    if hole_key in hole_cache:
+        return hole_key, hole_cache[hole_key], True
+
+    confirmed: List[List[Tuple[int, int]]] = []
+    ambiguous_ownership: List[List[Tuple[int, int]]] = []
+    unverified_dither: List[List[Tuple[int, int]]] = []
+    cand_owners: Set[str] = set()
+    partial_dither_counts = {"confirmed": 0, "ambiguous_ownership": 0, "unverified_dither_provenance": 0}
+
+    has_child_forbid = any(r["allow_holes"] is False for r in allow_holes_regions_fi)
+    layer_fully_allows_holes = (layer_allow_holes is True) and (not has_child_forbid)
+
+    if kind in ("pgrid", "image", "sprite", "promoted_detail") and (not layer_fully_allows_holes) and h >= 3 and w >= 3 and op.any() and (~op).any():
+        if force_full_scan:
+            tcomps = connected_components_mask(~op, 8)
+            raw_holes = [
+                tc
+                for tc in tcomps
+                if 1 <= len(tc) <= 8 and not any(x <= 0 or y <= 0 or x >= w - 1 or y >= h - 1 for x, y in tc)
+            ]
+        else:
+            raw_holes = _find_sealed_alpha_holes_8conn(op, max_area=8)
+
+        forbid_regs = [r for r in allow_holes_regions_fi if r["allow_holes"] is False]
+        allow_regs = [r for r in allow_holes_regions_fi if r["allow_holes"] is True]
+
+        for tc in raw_holes:
+            # Step 1: Explicit pixel_grammar.allowed_holes / negative_space
+            if all(explicit_allowed_holes[y, x] for x, y in tc):
+                continue
+
+            # Step 2: Exact per-frame pixel-provenance alpha-dither exemption
+            partial_dither_here = False
+            if dither_prov_valid:
+                if all(effective_dither_ex_mask[y, x] for x, y in tc):
+                    continue
+                if any(effective_dither_ex_mask[y, x] for x, y in tc):
+                    partial_dither_here = True
+
+            # Compute B_8(tc) lazily only if needed by boundary-owned regions
+            b8_tc: Optional[List[Tuple[int, int]]] = None
+            tc_set: Optional[Set[Tuple[int, int]]] = None
+
+            def _reg_match(reg: Dict[str, Any]) -> Tuple[bool, bool]:
+                nonlocal b8_tc, tc_set
+                if reg["has_decl_mask"] and not reg["is_colors_filtered"]:
+                    dm = reg["decl_mask"]
+                    if dm is None:
+                        return False, False
+                    full_m = all(dm[y, x] for x, y in tc)
+                    part_m = (not full_m) and any(dm[y, x] for x, y in tc)
+                    return full_m, part_m
+                op_e = reg["op_footprint"]
+                if op_e is None:
+                    return False, False
+                if b8_tc is None:
+                    tc_set = set(tc)
+                    b8_pts: Set[Tuple[int, int]] = set()
+                    for cx, cy in tc:
+                        for dy in (-1, 0, 1):
+                            for dx in (-1, 0, 1):
+                                if dy == 0 and dx == 0:
+                                    continue
+                                nx, ny = cx + dx, cy + dy
+                                if 0 <= nx < w and 0 <= ny < h and (nx, ny) not in tc_set:
+                                    b8_pts.add((nx, ny))
+                    b8_tc = sorted(b8_pts)
+                if not b8_tc:
+                    return False, False
+                full_m = all(op_e[y, x] for x, y in b8_tc)
+                part_m = (not full_m) and any(op_e[y, x] for x, y in b8_tc)
+                return full_m, part_m
+
+            forbid_matches = [(_reg_match(r), r) for r in forbid_regs]
+            allow_matches = [(_reg_match(r), r) for r in allow_regs]
+
+            forbid_full = any(fm[0] for fm, _ in forbid_matches)
+            forbid_partial = any(fm[1] for fm, _ in forbid_matches)
+            allow_full_owners = [r["owner_id"] for fm, r in allow_matches if fm[0]]
+            allow_part_owners = [r["owner_id"] for fm, r in allow_matches if fm[1]]
+
+            # Step 3: Semantic allow_holes precedence 1..6 (with nested allow_holes=False straddle protection)
+            if forbid_full:
+                if dither_alpha_declared and not dither_prov_valid:
+                    unverified_dither.append(tc)
+                    if partial_dither_here:
+                        partial_dither_counts["unverified_dither_provenance"] += 1
+                else:
+                    confirmed.append(tc)
+                    if partial_dither_here:
+                        partial_dither_counts["confirmed"] += 1
+            elif (layer_allow_holes is True or bool(allow_full_owners)) and forbid_partial:
+                ambiguous_ownership.append(tc)
+                if partial_dither_here:
+                    partial_dither_counts["ambiguous_ownership"] += 1
+                for oid in allow_full_owners:
+                    cand_owners.add(oid)
+                if layer_allow_holes is True:
+                    cand_owners.add(lid)
+            elif layer_allow_holes is True:
+                continue
+            elif allow_full_owners:
+                continue
+            elif allow_part_owners:
+                ambiguous_ownership.append(tc)
+                if partial_dither_here:
+                    partial_dither_counts["ambiguous_ownership"] += 1
+                for oid in allow_part_owners:
+                    cand_owners.add(oid)
+            else:
+                if dither_alpha_declared and not dither_prov_valid:
+                    unverified_dither.append(tc)
+                    if partial_dither_here:
+                        partial_dither_counts["unverified_dither_provenance"] += 1
+                else:
+                    confirmed.append(tc)
+                    if partial_dither_here:
+                        partial_dither_counts["confirmed"] += 1
+
+    res = {
+        "confirmed_pinholes": confirmed,
+        "ambiguous_ownership_pinholes": ambiguous_ownership,
+        "unverified_dither_alpha_pinholes": unverified_dither,
+        "cand_owners": sorted(cand_owners),
+        "partial_dither_counts": partial_dither_counts,
+        "dither_prov_valid": dither_prov_valid,
+        "dither_alpha_declared": dither_alpha_declared,
+        "dither_prov_reason": dither_prov_reason if (dither_alpha_declared and not dither_prov_valid) else None,
+        "blend_mode": bm,
+        "base_opacity": base_op,
+    }
+    hole_cache[hole_key] = res
+    return hole_key, res, False
+
+
+def _evaluate_layer_islands_cached(
+    *,
+    lid: str,
+    kind: str,
+    h: int,
+    w: int,
+    op: np.ndarray,
+    all8_op: np.ndarray,
+    disc_ex: np.ndarray,
+    connectivity_policy: Optional[str],
+    allow_disconnected: Optional[bool],
+    island_cache: Dict[str, Dict[str, Any]],
+    force_full_scan: bool = False,
+) -> Tuple[str, Dict[str, Any], bool]:
+    """Domain 2b (`layer_island_cache`): strictly orthogonal to allow_holes and isolated from detail_orph_ex."""
+    island_key = _cache_digest(
+        "layer_island",
+        {
+            "detector_version": SCENE_QA_DETECTOR_VERSION,
+            "layer_id": lid,
+            "kind": kind,
+            "canvas_shape": [h, w],
+            "op_hash": _array_digest(op),
+            "disc_ex_hash": _array_digest(disc_ex),
+            "connectivity_policy": connectivity_policy,
+            "allow_disconnected": allow_disconnected,
+        },
+    )
+    if island_key in island_cache:
+        return island_key, island_cache[island_key], True
+
+    is_scatter = (connectivity_policy == "scatter") or (connectivity_policy is None and allow_disconnected is True)
+    n_op = int(op.sum())
+    tiny_islands: List[List[Tuple[int, int]]] = []
+    big_cnt = 0
+    if kind in ("pgrid", "image", "sprite", "promoted_detail") and (not is_scatter) and n_op >= 20:
+        if force_full_scan:
+            ocomps = connected_components_mask(op, 8)
+            big_comps = [c for c in ocomps if len(c) >= 20]
+            if big_comps:
+                tiny = [c for c in ocomps if len(c) <= 3 and not all(disc_ex[y, x] for x, y in c)]
+                if 1 <= len(tiny) <= 8 and sum(len(c) for c in tiny) < max(6, int(0.05 * n_op)):
+                    tiny_islands = tiny
+                    big_cnt = len(big_comps)
+        else:
+            tiny, big_c = _find_tiny_islands_and_main_masses_8conn(op, all8_op, disc_ex, max_island=3, min_main=20)
+            if big_c >= 1 and 1 <= len(tiny) <= 8 and sum(len(c) for c in tiny) < max(6, int(0.05 * n_op)):
+                tiny_islands = tiny
+                big_cnt = big_c
+
+    res = {"tiny_islands": tiny_islands, "big_cnt": big_cnt}
+    island_cache[island_key] = res
+    return island_key, res, False
+
+
+def _evaluate_orphan_pixels_delta_or_full(
+    *,
+    lid: str,
+    h: int,
+    w: int,
+    arr: np.ndarray,
+    op: np.ndarray,
+    packed: np.ndarray,
+    orph_mask: np.ndarray,
+    all8_op: np.ndarray,
+    nbr_op_cnt: np.ndarray,
+    cand_orph: np.ndarray,
+    layer_orph_ex: np.ndarray,
+    appear_pal_ex: np.ndarray,
+    layer_allowed_rgb: Optional[Set[int]],
+    rgb_to_mats: Dict[int, Set[str]],
+    cfg_sig: str,
+    prev_state: Optional[Dict[str, Any]],
+    force_full_scan: bool = False,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any], bool]:
+    """R=1 exact delta rescan vs full-layer evaluation for `orphan-color-pixel`."""
+    uniq_p = np.unique(packed[op]) if op.any() else np.empty((0,), dtype=np.int32)
+    if len(uniq_p):
+        uniq_rgb = np.stack([(uniq_p >> 16) & 0xFF, (uniq_p >> 8) & 0xFF, uniq_p & 0xFF], axis=-1).astype(np.uint8)
+        uniq_lab = srgb_to_lab(uniq_rgb)
+        col_to_lab = {int(v): uniq_lab[i] for i, v in enumerate(uniq_p.tolist())}
+    else:
+        col_to_lab = {}
+
+    def _eval_pixel(py: int, px: int) -> Tuple[Optional[Tuple[float, float, bool, int]], Optional[Tuple[float, float, int]]]:
+        cv = int(packed[py, px])
+        clab = col_to_lab[cv]
+        nvals = [
+            int(packed[py + dy, px + dx])
+            for dy in (-1, 0, 1)
+            for dx in (-1, 0, 1)
+            if not (dy == 0 and dx == 0)
+            and 0 <= py + dy < h
+            and 0 <= px + dx < w
+            and int(packed[py + dy, px + dx]) >= 0
+        ]
+        if not nvals:
+            return None, None
+        min_de = 999.0
+        min_dab = 999.0
+        min_hue_jump = 999.0
+        c_pix = float(np.hypot(clab[1], clab[2]))
+        h_pix = float(np.arctan2(clab[2], clab[1]))
+        for nv in set(nvals):
+            nlab = col_to_lab[nv]
+            de = float(np.linalg.norm(clab - nlab))
+            dab = float(np.hypot(clab[1] - nlab[1], clab[2] - nlab[2]))
+            c_nb = float(np.hypot(nlab[1], nlab[2]))
+            if c_pix >= 10.0 and c_nb >= 10.0:
+                dh_ang = abs(h_pix - float(np.arctan2(nlab[2], nlab[1])))
+                if dh_ang > np.pi:
+                    dh_ang = 2.0 * float(np.pi) - dh_ang
+                hue_jump = float(2.0 * np.sqrt(c_pix * c_nb) * np.sin(0.5 * dh_ang))
+            else:
+                hue_jump = dab
+            if de < min_de:
+                min_de = de
+            if dab < min_dab:
+                min_dab = dab
+            if hue_jump < min_hue_jump:
+                min_hue_jump = hue_jump
+        is_foreign = layer_allowed_rgb is not None and cv not in layer_allowed_rgb
+        cv_mats = rgb_to_mats.get(cv)
+        if not is_foreign and cv_mats:
+            if any(bool(cv_mats & rgb_to_mats.get(nv, set())) for nv in set(nvals)):
+                return None, None
+        is_interior = bool(all8_op[py, px])
+        uniform_surround = len(set(nvals)) == 1
+        if is_interior:
+            is_susp = is_foreign or min_dab >= 22.0 or (uniform_surround and min_de >= 45.0)
+        else:
+            is_susp = is_foreign or (min_dab >= 30.0 and min_hue_jump >= 24.0)
+        if is_susp:
+            return (min_de, min_dab, is_foreign, cv), None
+        if is_interior and (not rgb_to_mats) and min_de >= 15.0:
+            return None, (min_de, min_dab, cv)
+        return None, None
+
+    used_delta = False
+    susp_records: Dict[Tuple[int, int], Tuple[float, float, bool, int]] = {}
+    dense_records: Dict[Tuple[int, int], Tuple[float, float, int]] = {}
+
+    if (not force_full_scan) and prev_state is not None and prev_state["cfg"] == cfg_sig:
+        diff = (
+            np.any(arr != prev_state["arr"], axis=-1)
+            | (layer_orph_ex != prev_state["orph_ex"])
+            | (appear_pal_ex != prev_state["pal_ex"])
+        )
+        rescan = _dilate_8(diff, 1)
+        if float(rescan.mean()) < 0.60:
+            used_delta = True
+            susp_records = {k: v for k, v in prev_state["susp_records"].items() if not rescan[k[0], k[1]]}
+            dense_records = {k: v for k, v in prev_state["dense_records"].items() if not rescan[k[0], k[1]]}
+            scan_mask = cand_orph & rescan
+            if scan_mask.any():
+                oys, oxs = np.nonzero(scan_mask)
+                for py, px in zip(oys.tolist(), oxs.tolist()):
+                    sr, dr = _eval_pixel(py, px)
+                    if sr is not None:
+                        susp_records[(py, px)] = sr
+                    elif dr is not None:
+                        dense_records[(py, px)] = dr
+
+    if not used_delta:
+        if cand_orph.any():
+            oys, oxs = np.nonzero(cand_orph)
+            for py, px in zip(oys.tolist(), oxs.tolist()):
+                sr, dr = _eval_pixel(py, px)
+                if sr is not None:
+                    susp_records[(py, px)] = sr
+                elif dr is not None:
+                    dense_records[(py, px)] = dr
+
+    new_state = {
+        "cfg": cfg_sig,
+        "arr": arr,
+        "orph_ex": layer_orph_ex,
+        "pal_ex": appear_pal_ex,
+        "susp_records": dict(susp_records),
+        "dense_records": dict(dense_records),
+    }
+
+    sorted_susp = sorted(susp_records.items(), key=lambda kv: kv[0])
+    sorted_dense = sorted(dense_records.items(), key=lambda kv: kv[0])
+
+    n_interior = int(all8_op.sum())
+    total_int_orph = int((cand_orph & all8_op).sum())
+    uncoherent_orph_cnt = len(sorted_susp) + len(sorted_dense)
+    high_density_noise = uncoherent_orph_cnt >= 12 and (uncoherent_orph_cnt / float(max(1, n_interior))) > 0.03
+
+    finding: Optional[Dict[str, Any]] = None
+    if sorted_susp or high_density_noise:
+        rep_pts: List[Tuple[int, int]] = []
+        max_min_dab = 0.0
+        max_min_de = 0.0
+        foreign_count = 0
+        sample_ev: List[Dict[str, Any]] = []
+        if sorted_susp:
+            for (py, px), (mde, mdab, is_f, cv) in sorted_susp:
+                rep_pts.append((px, py))
+                max_min_dab = max(max_min_dab, mdab)
+                max_min_de = max(max_min_de, mde)
+                if is_f:
+                    foreign_count += 1
+                if len(sample_ev) < 5:
+                    sample_ev.append({
+                        "coord": [px, py],
+                        "color": _unpack_rgb_hex(cv),
+                        "min_neighbor_delta_e": round(mde, 1),
+                        "min_neighbor_delta_ab": round(mdab, 1),
+                        "outside_material": is_f,
+                    })
+        elif sorted_dense:
+            for (py, px), (mde, mdab, cv) in sorted_dense:
+                rep_pts.append((px, py))
+                max_min_de = max(max_min_de, mde)
+                max_min_dab = max(max_min_dab, mdab)
+                if len(sample_ev) < 5:
+                    sample_ev.append({
+                        "coord": [px, py],
+                        "color": _unpack_rgb_hex(cv),
+                        "min_neighbor_delta_e": round(mde, 1),
+                        "min_neighbor_delta_ab": round(mdab, 1),
+                        "outside_material": False,
+                    })
+        disp = "suspected_defect" if (foreign_count > 0 or max_min_dab >= 30.0 or high_density_noise) else "review_required"
+        finding = _make_scene_diagnostic(
+            code="orphan-color-pixel",
+            tier="tier3_heuristics",
+            level="warn",
+            qa_stage="QA-2",
+            enforcement_class="detect",
+            disposition=disp,
+            severity="medium" if disp == "suspected_defect" else "low",
+            confidence="high" if foreign_count > 0 else "medium",
+            category="color_integrity",
+            layer=lid,
+            coords=rep_pts,
+            detection_method="8conn_color_orphan_lab_scan",
+            evidence={
+                "suspicious_px": len(rep_pts),
+                "total_interior_orphans": total_int_orph,
+                "foreign_material_orphans": foreign_count,
+                "max_min_delta_ab": round(max_min_dab, 1),
+                "max_min_delta_e": round(max_min_de, 1),
+                "samples": sample_ev,
+            },
+            message=(
+                f"layer {lid!r}: {len(rep_pts)} suspicious isolated color pixel(s) "
+                f"(max chroma delta_ab={max_min_dab:.1f}, first at {rep_pts[0]})."
+            ),
+            recommended_action="Review in material/lighting context; never auto-erase intentional glints, accents, or moss—declare valid 1px accents in intentional_1px.",
+        )
+        finding["_full_coords"] = rep_pts
+    return finding, new_state, used_delta
+
+
+def _cluster_seam_points(pts: Sequence[Tuple[int, int]], radius: int = 12) -> List[Dict[str, Any]]:
+    """Deterministic `radius`-px spatial clustering for `composite-boundary-artifact` evidence."""
+    if not pts:
+        return []
+    pts_s = sorted(set((int(x), int(y)) for x, y in pts), key=lambda p: (p[1], p[0]))
+    visited = [False] * len(pts_s)
+    clusters: List[Dict[str, Any]] = []
+    for i in range(len(pts_s)):
+        if visited[i]:
+            continue
+        q = [i]
+        visited[i] = True
+        cpts: List[Tuple[int, int]] = []
+        while q:
+            cur = q.pop(0)
+            cx, cy = pts_s[cur]
+            cpts.append((cx, cy))
+            for j in range(len(pts_s)):
+                if not visited[j]:
+                    nx, ny = pts_s[j]
+                    if max(abs(nx - cx), abs(ny - cy)) <= radius:
+                        visited[j] = True
+                        q.append(j)
+        cpts.sort(key=lambda p: (p[1], p[0]))
+        clusters.append({
+            "bbox": _coords_bbox(cpts),
+            "count": len(cpts),
+            "coords": [[x, y] for x, y in cpts[:8]],
+        })
+    clusters.sort(key=lambda c: (c["bbox"][1], c["bbox"][0]))
+    return clusters
+
+
+def _evaluate_composite_boundary_delta_or_full(
+    *,
+    h: int,
+    w: int,
+    comp_fi: np.ndarray,
+    active_stack: Sequence[Dict[str, Any]],
+    union_orph_ex_fi: np.ndarray,
+    dither_forbidden_map: Dict[str, bool],
+    ordered_dither_active_map: Dict[str, bool],
+    layer_offsets: Dict[str, Tuple[int, int]],
+    comp_cache: Dict[str, Tuple[List[Dict[str, Any]], bool]],
+    prev_comp_state: Optional[Dict[str, Any]],
+    force_full_scan: bool = False,
+) -> Tuple[str, List[Dict[str, Any]], bool, Optional[Dict[str, Any]], bool]:
+    """Domain 6 (`composite_qa_cache`) + exact R=3 delta rescan for `composite-boundary-artifact`."""
+    stack_cache_sig = [
+        (
+            a["id"],
+            a["stack_idx"],
+            a["kind"],
+            a["blend_mode"],
+            a["eff_opacity"],
+            _array_digest(a["arr"]),
+            _canon_cache_val(a["dither"]),
+            bool(dither_forbidden_map.get(a["id"], False)),
+            bool(ordered_dither_active_map.get(a["id"], False)),
+            bool(a["allow_hard_overlay_edges"]),
+        )
+        for a in active_stack
+    ]
+    any_vis_nz = len(active_stack) > 0
+    comp_key = _cache_digest(
+        "composite_qa",
+        {
+            "detector_version": SCENE_QA_DETECTOR_VERSION,
+            "canvas_shape": [h, w],
+            "comp_rgba_hash": _array_digest(comp_fi),
+            "any_visible_nonzero_opacity_fi": any_vis_nz,
+            "stack_digest": stack_cache_sig,
+            "union_orph_ex_hash": _array_digest(union_orph_ex_fi),
+        },
+    )
+    if comp_key in comp_cache:
+        findings_c, used_d = comp_cache[comp_key]
+        return comp_key, findings_c, True, prev_comp_state, False
+
+    if len(active_stack) < 2:
+        comp_cache[comp_key] = ([], False)
+        return comp_key, [], False, prev_comp_state, False
+
+    # Pass 1: Compositor-parity stack decomposition (zero blanket kind exclusions!)
+    top_opaque_stack = np.full((h, w), -1, dtype=np.int32)
+    opaque_overlap_cnt = np.zeros((h, w), dtype=np.int16)
+    discrete_comp_packed = np.full((h, w), -1, dtype=np.int32)
+    per_layer_is_op: List[np.ndarray] = []
+    per_layer_is_tr: List[np.ndarray] = []
+    per_layer_packed: List[np.ndarray] = []
+
+    for pos, a in enumerate(active_stack):
+        arr_L = a["arr"]
+        eff_op = int(a["eff_opacity"])
+        is_op = (arr_L[..., 3] == 255) if (a["blend_mode"] == "normal" and eff_op == 255) else np.zeros((h, w), dtype=bool)
+        is_tr = (arr_L[..., 3] > 0) & (~is_op)
+        packed_L = _pack_rgb_u32(arr_L)
+        per_layer_is_op.append(is_op)
+        per_layer_is_tr.append(is_tr)
+        per_layer_packed.append(packed_L)
+        if is_op.any():
+            top_opaque_stack = np.where(is_op, pos, top_opaque_stack)
+            opaque_overlap_cnt += is_op.astype(np.int16)
+            discrete_comp_packed = np.where(is_op, packed_L, discrete_comp_packed)
+
+    # Pass 2: Stack-bounded visibility against final top_opaque_stack
+    orig_layer_orphan = np.zeros((h, w), dtype=bool)
+    translucent_above_mask = np.zeros((h, w), dtype=bool)
+    hard_translucent_edge_mask = np.zeros((h, w), dtype=bool)
+    for pos, a in enumerate(active_stack):
+        arr_L = a["arr"]
+        eff_op = int(a["eff_opacity"])
+        is_tr = per_layer_is_tr[pos]
+        packed_L = per_layer_packed[pos]
+        l_orph = _orphan_mask_8conn(packed_L)
+        orig_layer_orphan |= l_orph & (arr_L[..., 3] > 0) & (pos >= top_opaque_stack)
+        translucent_above_mask |= is_tr & (pos > top_opaque_stack)
+        if not a["allow_hard_overlay_edges"] and is_tr.any():
+            ea = (arr_L[..., 3].astype(np.int32) * eff_op + 127) // 255
+            ea_pad = np.pad(ea, 1, mode="edge")
+            max_grad = np.maximum(
+                np.maximum(np.abs(ea - ea_pad[:-2, 1:-1]), np.abs(ea - ea_pad[2:, 1:-1])),
+                np.maximum(np.abs(ea - ea_pad[1:-1, :-2]), np.abs(ea - ea_pad[1:-1, 2:])),
+            )
+            hard_translucent_edge_mask |= is_tr & (max_grad >= 64) & (pos > top_opaque_stack)
+
+    comp_op = comp_fi[..., 3] > 0
+    comp_packed = _pack_rgb_u32(comp_fi)
+    comp_orph = _orphan_mask_8conn(comp_packed)
+    cop_pad = np.pad(comp_op, 1, constant_values=False)
+    comp_all8 = comp_op.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            comp_all8 &= cop_pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+
+    seam_zone = _dilate_8(opaque_overlap_cnt >= 2, 1) | hard_translucent_edge_mask
+    cand_seam = comp_orph & comp_all8 & seam_zone & (~orig_layer_orphan) & (~union_orph_ex_fi)
+
+    # Color Lab tables for composite & discrete stack
+    u_c = np.unique(comp_packed[comp_op]) if comp_op.any() else np.empty((0,), dtype=np.int32)
+    if len(u_c):
+        u_rgb = np.stack([(u_c >> 16) & 0xFF, (u_c >> 8) & 0xFF, u_c & 0xFF], axis=-1).astype(np.uint8)
+        u_lab = srgb_to_lab(u_rgb)
+        c2l = {int(v): u_lab[i] for i, v in enumerate(u_c.tolist())}
+    else:
+        c2l = {}
+
+    disc_op = discrete_comp_packed >= 0
+    u_dc = np.unique(discrete_comp_packed[disc_op]) if disc_op.any() else np.empty((0,), dtype=np.int32)
+    if len(u_dc):
+        ud_rgb = np.stack([(u_dc >> 16) & 0xFF, (u_dc >> 8) & 0xFF, u_dc & 0xFF], axis=-1).astype(np.uint8)
+        ud_lab = srgb_to_lab(ud_rgb)
+        dc2l = {int(v): ud_lab[i] for i, v in enumerate(u_dc.tolist())}
+    else:
+        dc2l = {}
+
+    disc_orph_mask = _orphan_mask_8conn(discrete_comp_packed)
+    dop_pad = np.pad(disc_op, 1, constant_values=False)
+    disc_all8 = disc_op.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            disc_all8 &= dop_pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
+
+    def _eval_seam_pixel(py: int, px: int) -> Optional[Tuple[Optional[str], str, str]]:
+        vis_pos = int(top_opaque_stack[py, px])
+        vis_lid = active_stack[vis_pos]["id"] if vis_pos >= 0 else None
+
+        # Higher-stack opaque neighbors occluding 8-neighbors of (px, py)
+        higher_occ: List[Tuple[int, int]] = []
+        best_occ_pos = -1
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                nx, ny = px + dx, py + dy
+                if 0 <= nx < w and 0 <= ny < h:
+                    occ_here_pos = -1
+                    for hp in range(len(active_stack) - 1, max(-1, vis_pos), -1):
+                        if per_layer_is_op[hp][ny, nx]:
+                            occ_here_pos = hp
+                            break
+                    if occ_here_pos > vis_pos:
+                        higher_occ.append((dx, dy))
+                        if occ_here_pos > best_occ_pos:
+                            best_occ_pos = occ_here_pos
+
+        def _is_check_a_dither_fp() -> bool:
+            # Rule 1: never suppress 8-surrounded pinhole peeks!
+            if len(higher_occ) == 8 or vis_pos < 0 or len(higher_occ) == 0:
+                return False
+            vlid = active_stack[vis_pos]["id"]
+            if dither_forbidden_map.get(vlid, False):
+                return False
+            d_eligible = (
+                active_stack[vis_pos]["dither"] is not None
+                or ordered_dither_active_map.get(vlid, False)
+                or active_stack[vis_pos]["kind"] == "gradient"
+            )
+            if not d_eligible:
+                return False
+            v_packed = per_layer_packed[vis_pos]
+            v_op = v_packed >= 0
+            c_val = int(v_packed[py, px])
+            if c_val < 0:
+                return False
+            stride2 = 0
+            for sx, sy in ((-2, -2), (-2, 0), (-2, 2), (0, -2), (0, 2), (2, -2), (2, 0), (2, 2)):
+                tx, ty = px + sx, py + sy
+                if 0 <= tx < w and 0 <= ty < h and int(v_packed[ty, tx]) == c_val:
+                    stride2 += 1
+            if stride2 < 2:
+                return False
+            for dx, dy in higher_occ:
+                nx, ny = px + dx, py + dy
+                if not bool(v_op[ny, nx]):
+                    continue
+                if int(v_packed[ny, nx]) == c_val:
+                    return True
+                # Shared 2x2 Bayer quad on V containing both (px, py) and (nx, ny) has >=2 pixels of c_val
+                qx0 = min(px, nx)
+                qx1 = max(px, nx)
+                qy0 = min(py, ny)
+                qy1 = max(py, ny)
+                for ox_q in range(max(0, qx1 - 1), min(w - 1, qx0 + 1)):
+                    for oy_q in range(max(0, qy1 - 1), min(h - 1, qy0 + 1)):
+                        if ox_q <= px <= ox_q + 1 and oy_q <= py <= oy_q + 1 and ox_q <= nx <= ox_q + 1 and oy_q <= ny <= oy_q + 1:
+                            block = v_packed[oy_q : oy_q + 2, ox_q : ox_q + 2]
+                            if int((block == c_val).sum()) >= 2:
+                                return True
+            return False
+
+        if not translucent_above_mask[py, px]:
+            if not higher_occ:
+                return None
+            cv = int(comp_packed[py, px])
+            cl = c2l[cv]
+            nvals = {
+                int(comp_packed[py + dy, px + dx])
+                for dy in (-1, 0, 1)
+                for dx in (-1, 0, 1)
+                if not (dy == 0 and dx == 0)
+            }
+            if -1 in nvals or not nvals:
+                return None
+            min_dab = min(float(np.hypot(cl[1] - c2l[nv][1], cl[2] - c2l[nv][2])) for nv in nvals)
+            if min_dab < 22.0 or _is_check_a_dither_fp():
+                return None
+            occ_lid = active_stack[best_occ_pos]["id"]
+            return (vis_lid, occ_lid, "discrete_overlap")
+
+        # Case 2: translucent_above_mask[py, px] is True
+        if higher_occ and disc_orph_mask[py, px] and disc_all8[py, px]:
+            dcv = int(discrete_comp_packed[py, px])
+            dcl = dc2l[dcv]
+            dnvals = {
+                int(discrete_comp_packed[py + dy, px + dx])
+                for dy in (-1, 0, 1)
+                for dx in (-1, 0, 1)
+                if not (dy == 0 and dx == 0)
+            }
+            if -1 not in dnvals and dnvals:
+                min_ddab = min(float(np.hypot(dcl[1] - dc2l[nv][1], dcl[2] - dc2l[nv][2])) for nv in dnvals)
+                if min_ddab >= 22.0 and not _is_check_a_dither_fp():
+                    occ_lid = active_stack[best_occ_pos]["id"]
+                    return (vis_lid, occ_lid, "discrete_under_translucent")
+
+        if hard_translucent_edge_mask[py, px]:
+            cv = int(comp_packed[py, px])
+            cl = c2l[cv]
+            nvals = {
+                int(comp_packed[py + dy, px + dx])
+                for dy in (-1, 0, 1)
+                for dx in (-1, 0, 1)
+                if not (dy == 0 and dx == 0)
+            }
+            if -1 not in nvals and nvals:
+                min_dab = min(float(np.hypot(cl[1] - c2l[nv][1], cl[2] - c2l[nv][2])) for nv in nvals)
+                if min_dab >= 22.0:
+                    # Top active translucent layer covering (py, px) above vis_pos
+                    top_tr_pos = -1
+                    for tp in range(len(active_stack) - 1, max(-1, vis_pos), -1):
+                        if per_layer_is_tr[tp][py, px]:
+                            top_tr_pos = tp
+                            break
+                    occ_lid = active_stack[top_tr_pos]["id"] if top_tr_pos >= 0 else (
+                        active_stack[best_occ_pos]["id"] if best_occ_pos >= 0 else active_stack[-1]["id"]
+                    )
+                    return (vis_lid, occ_lid, "uncertain_translucent_blend")
+        return None
+
+    stack_cfg_sig = [
+        (
+            a["id"],
+            a["stack_idx"],
+            a["kind"],
+            a["blend_mode"],
+            _canon_cache_val(a["dither"]),
+            bool(dither_forbidden_map.get(a["id"], False)),
+            bool(ordered_dither_active_map.get(a["id"], False)),
+            bool(a["allow_hard_overlay_edges"]),
+        )
+        for a in active_stack
+    ]
+    used_delta = False
+    seam_records: Dict[Tuple[int, int], Tuple[Optional[str], str, str]] = {}
+
+    if (
+        (not force_full_scan)
+        and prev_comp_state is not None
+        and prev_comp_state["stack_cfg_sig"] == stack_cfg_sig
+    ):
+        comp_diff = np.any(comp_fi != prev_comp_state["comp"], axis=-1) | (union_orph_ex_fi != prev_comp_state["union_orph_ex"])
+        for a, prev_a in zip(active_stack, prev_comp_state["layers"]):
+            comp_diff |= np.any(a["arr"] != prev_a["arr"], axis=-1)
+            if int(a["eff_opacity"]) != int(prev_a["eff_opacity"]):
+                comp_diff |= (a["arr"][..., 3] > 0) | (prev_a["arr"][..., 3] > 0)
+        rescan = _dilate_8(comp_diff, 3)
+        if float(rescan.mean()) < 0.60:
+            used_delta = True
+            seam_records = {k: v for k, v in prev_comp_state["seam_records"].items() if not rescan[k[0], k[1]]}
+            scan_m = cand_seam & rescan
+            if scan_m.any():
+                eys, exs = np.nonzero(scan_m)
+                for py, px in zip(eys.tolist(), exs.tolist()):
+                    rec_s = _eval_seam_pixel(py, px)
+                    if rec_s is not None:
+                        seam_records[(py, px)] = rec_s
+
+    if not used_delta:
+        if cand_seam.any():
+            eys, exs = np.nonzero(cand_seam)
+            for py, px in zip(eys.tolist(), exs.tolist()):
+                rec_s = _eval_seam_pixel(py, px)
+                if rec_s is not None:
+                    seam_records[(py, px)] = rec_s
+
+    new_comp_state = {
+        "stack_cfg_sig": stack_cfg_sig,
+        "comp": comp_fi,
+        "union_orph_ex": union_orph_ex_fi,
+        "layers": [{"arr": a["arr"], "eff_opacity": a["eff_opacity"]} for a in active_stack],
+        "seam_records": dict(seam_records),
+    }
+
+    # Deterministic grouping by (visible_layer, occluding_layer, attribution)
+    grouped: Dict[Tuple[Optional[str], str, str], List[Tuple[int, int]]] = {}
+    for (py, px), grp_key in sorted(seam_records.items(), key=lambda kv: kv[0]):
+        grouped.setdefault(grp_key, []).append((px, py))
+
+    out_findings: List[Dict[str, Any]] = []
+    for (vis_lid, occ_lid, attribution), pts in sorted(grouped.items(), key=lambda kv: ((kv[0][0] or ""), kv[0][1], kv[0][2])):
+        ref_lid = vis_lid or occ_lid
+        ox, oy = layer_offsets.get(ref_lid, (0, 0))
+        local_coords = [[px - ox, py - oy] for px, py in pts[:16]]
+        clusters = _cluster_seam_points(pts, radius=12)
+        overlap_layers = sorted({l for l in (vis_lid, occ_lid) if l})
+        disp = "review_required"
+        conf = "low" if attribution == "uncertain_translucent_blend" else "medium"
+        rec = _make_scene_diagnostic(
+            code="composite-boundary-artifact",
+            tier="tier3_heuristics",
+            level="warn",
+            qa_stage="QA-6",
+            enforcement_class="detect",
+            disposition=disp,
+            severity="low",
+            confidence=conf,
+            category="compositing_integrity",
+            layer=vis_lid,
+            coords=pts,
+            detection_method="post_composite_emergent_orphan_seam",
+            evidence={
+                "visible_layer": vis_lid,
+                "occluding_layer": occ_lid,
+                "overlapping_layers": overlap_layers,
+                "attribution": attribution,
+                "emergent_seam_px": len(pts),
+                "local_coords": local_coords,
+                "clusters": clusters,
+            },
+            message=(
+                f"composite ({attribution}: {vis_lid or 'background'} -> {occ_lid}): "
+                f"{len(pts)} emergent high-contrast 1px seam pixel(s) (first at {pts[0]})."
+            ),
+            recommended_action="Inspect layer overlap or overlay edge boundaries in the final composite to confirm clean occlusion and no leftover peeking pixels.",
+        )
+        rec["_full_coords"] = list(pts)
+        out_findings.append(rec)
+
+    comp_cache[comp_key] = (out_findings, used_delta)
+    return comp_key, out_findings, False, new_comp_state, used_delta
+
+
+def _coords_to_8conn_clusters(pts: Sequence[Tuple[int, int]], w: int, h: int) -> List[frozenset]:
+    if not pts:
+        return []
+    m = np.zeros((h, w), dtype=bool)
+    for x, y in pts:
+        if 0 <= x < w and 0 <= y < h:
+            m[y, x] = True
+    return [frozenset(c) for c in connected_components_mask(m, 8)]
+
+
+def _has_1to1_cluster_bijection(
+    c_fi: Sequence[frozenset],
+    c_pred: Sequence[frozenset],
+) -> bool:
+    n = len(c_fi)
+    if n != len(c_pred):
+        return False
+    if n == 0:
+        return True
+    adj = [[j for j in range(n) if len(c_fi[i] & c_pred[j]) > 0] for i in range(n)]
+    if any(not lst for lst in adj):
+        return False
+    match_r = [-1] * n
+
+    def _dfs(u: int, seen: List[bool]) -> bool:
+        for v in adj[u]:
+            if seen[v]:
+                continue
+            seen[v] = True
+            if match_r[v] < 0 or _dfs(match_r[v], seen):
+                match_r[v] = u
+                return True
+        return False
+
+    for u in range(n):
+        if not _dfs(u, [False] * n):
+            return False
+    return True
+
+
+def _aggregate_cross_frame_findings(
+    per_frame_raw: List[Tuple[int, Dict[str, Any], Dict[str, Any]]],
+    *,
+    w: int,
+    h: int,
+    meta_by_id: Dict[str, Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Identity-based cross-frame aggregation (zero proximity tolerance; full per_frame retention)."""
+    tracks: List[Dict[str, Any]] = []
+
+    def _offending_sig(f: Dict[str, Any]) -> Any:
+        code = str(f.get("code", ""))
+        ev = f.get("evidence") or {}
+        if code in ("scene-palette-violation", "scene-palette-drift", "material-color-violation", "material-color-mismatch"):
+            return tuple(sorted(str(c) for c in (ev.get("offending_colors") or ())))
+        if code == "color-contamination":
+            fm = ev.get("foreign_materials") or {}
+            return tuple((str(k), tuple(sorted(fm[k]))) for k in sorted(fm.keys()))
+        if code == "unexpected-alpha-hole":
+            return (
+                int(ev.get("hole_count", 0)),
+                tuple(ev.get("hole_areas") or ()),
+                str(ev.get("hole_bucket_kind", "confirmed")),
+            )
+        if code == "disconnected-cluster":
+            return (int(ev.get("island_count", 0)), tuple(ev.get("island_sizes") or ()))
+        if code == "composite-boundary-artifact":
+            return (ev.get("visible_layer"), ev.get("occluding_layer"), ev.get("attribution"))
+        if code == "structural-attachment-broken":
+            return str(ev.get("relation", ""))
+        return ""
+
+    def _occlusion_sig(f: Dict[str, Any]) -> Any:
+        if f.get("code") != "unexpected-alpha-hole":
+            return None
+        ev = f.get("evidence") or {}
+        return (
+            ev.get("composite_visibility_status"),
+            int(ev.get("self_eff_opacity", 255)) == 0,
+            bool(ev.get("visible_in_composite", True)),
+            int(ev.get("visible_hole_count", 0)),
+            int(ev.get("occluded_hole_count", 0)),
+            tuple(ev.get("occluding_layers") or ()),
+        )
+
+    for fi, rf, fev in per_frame_raw:
+        f_clean = dict(rf)
+        full_coords = f_clean.pop("_full_coords", None)
+        if full_coords is None:
+            full_coords = list(fev.get("coords") or [])
+        source_cache_key = f_clean.pop("_source_cache_key", None)
+
+        agg_key = (
+            f_clean.get("code"),
+            f_clean.get("tier"),
+            f_clean.get("layer"),
+            f_clean.get("component"),
+            f_clean.get("severity"),
+            f_clean.get("disposition"),
+            _offending_sig(f_clean),
+            _occlusion_sig(f_clean),
+        )
+
+        p_fi = frozenset((int(x), int(y)) for x, y in full_coords)
+        c_fi = _coords_to_8conn_clusters(full_coords, w, h) if p_fi else []
+        b_fi = tuple(fev["bbox"]) if fev.get("bbox") is not None else None
+
+        lid = f_clean.get("layer")
+        lmeta = meta_by_id.get(str(lid)) if lid is not None else None
+        fshifts = lmeta.get("frame_shifts") if lmeta is not None else None
+        has_wrap = bool(lmeta.get("has_wrap_op", False)) if lmeta is not None else False
+        off = tuple(lmeta.get("offset") or [0, 0]) if lmeta is not None else (0, 0)
+        lsize = tuple(lmeta.get("local_size") or [w, h]) if lmeta is not None else (w, h)
+
+        matched_track: Optional[Dict[str, Any]] = None
+        corr_kind = ""
+        coords_changed = False
+
+        # Search matching tracks in reverse creation order
+        for tr in reversed(tracks):
+            if tr["agg_key"] != agg_key:
+                continue
+            prev_fi = tr["frames"][-1]
+            if prev_fi >= fi:
+                continue
+            p_prev = tr["last_p"]
+            c_prev = tr["last_c"]
+            b_prev = tr["last_b"]
+
+            if fshifts is not None and prev_fi < len(fshifts) and fi < len(fshifts):
+                dx = int(fshifts[fi][0]) - int(fshifts[prev_fi][0])
+                dy = int(fshifts[fi][1]) - int(fshifts[prev_fi][1])
+                ox, oy = int(off[0]), int(off[1])
+                lw_t, lh_t = max(1, int(lsize[0])), max(1, int(lsize[1]))
+
+                def _tx_pt(pt: Tuple[int, int]) -> Optional[Tuple[int, int]]:
+                    px0, py0 = pt
+                    if has_wrap:
+                        nx = ox + ((px0 - ox + dx) % lw_t)
+                        ny = oy + ((py0 - oy + dy) % lh_t)
+                    else:
+                        nx = px0 + dx
+                        ny = py0 + dy
+                    if 0 <= nx < w and 0 <= ny < h:
+                        return (nx, ny)
+                    return None
+
+                if p_fi and p_prev:
+                    p_pred = frozenset(np_pt for pt in p_prev for np_pt in [_tx_pt(pt)] if np_pt is not None)
+                    c_pred = [
+                        frozenset(np_pt for pt in comp for np_pt in [_tx_pt(pt)] if np_pt is not None)
+                        for comp in c_prev
+                    ]
+                    c_pred = [cp for cp in c_pred if cp]
+                    union_n = len(p_fi | p_pred)
+                    iou = (len(p_fi & p_pred) / float(union_n)) if union_n > 0 else 0.0
+                    if _has_1to1_cluster_bijection(c_fi, c_pred) and iou >= 0.5:
+                        matched_track = tr
+                        corr_kind = "exact_static" if (dx == 0 and dy == 0) else "transform_exact"
+                        coords_changed = bool(dx != 0 or dy != 0)
+                        break
+                elif (not p_fi) and (not p_prev) and b_fi is not None and b_prev is not None:
+                    bx, by, bw, bh = b_prev
+                    if has_wrap:
+                        rx0, ry0 = _tx_pt((bx, by)) or (bx + dx, by + dy)
+                        b_pred = (rx0, ry0, bw, bh)
+                        ix0 = max(b_fi[0], b_pred[0])
+                        iy0 = max(b_fi[1], b_pred[1])
+                        ix1 = min(b_fi[0] + b_fi[2], b_pred[0] + b_pred[2])
+                        iy1 = min(b_fi[1] + b_fi[3], b_pred[1] + b_pred[3])
+                        inter = max(0, ix1 - ix0) * max(0, iy1 - iy0)
+                        uni = b_fi[2] * b_fi[3] + b_pred[2] * b_pred[3] - inter
+                        ok_b = (uni > 0 and (inter / float(uni)) >= 0.8) or (b_pred == b_fi)
+                    else:
+                        b_pred = (bx + dx, by + dy, bw, bh)
+                        ok_b = (b_pred == b_fi)
+                    if ok_b:
+                        matched_track = tr
+                        corr_kind = "exact_static" if (dx == 0 and dy == 0) else "transform_exact"
+                        coords_changed = bool(dx != 0 or dy != 0)
+                        break
+            else:
+                same_cache = source_cache_key is not None and tr["last_cache_key"] == source_cache_key
+                same_pixels = bool(p_fi and p_prev and p_fi == p_prev)
+                if (prev_fi == fi - 1) or same_pixels or same_cache:
+                    if p_fi and p_prev:
+                        union_n = len(p_fi | p_prev)
+                        iou = (len(p_fi & p_prev) / float(union_n)) if union_n > 0 else 0.0
+                        if _has_1to1_cluster_bijection(c_fi, c_prev) and iou >= 0.5:
+                            matched_track = tr
+                            corr_kind = "exact_pixel_identity" if (same_pixels or same_cache) else "contiguous_mask_overlap"
+                            coords_changed = p_fi != p_prev
+                            break
+                    elif (not p_fi) and (not p_prev) and b_fi is not None and b_prev is not None and b_fi == b_prev:
+                        matched_track = tr
+                        corr_kind = "exact_pixel_identity" if same_cache else "contiguous_mask_overlap"
+                        coords_changed = False
+                        break
+
+        if matched_track is not None:
+            matched_track["frames"].append(fi)
+            matched_track["per_frame"][fi] = fev
+            matched_track["last_p"] = p_fi
+            matched_track["last_c"] = c_fi
+            matched_track["last_b"] = b_fi
+            matched_track["last_cache_key"] = source_cache_key
+            if coords_changed:
+                matched_track["frame_coords_changed"] = True
+            if matched_track["correspondence"] in ("exact_static", "exact_pixel_identity") and corr_kind in ("transform_exact", "contiguous_mask_overlap"):
+                matched_track["correspondence"] = corr_kind
+        else:
+            f_clean["frame"] = fi
+            f_clean["frames"] = [fi]
+            tracks.append({
+                "agg_key": agg_key,
+                "finding": f_clean,
+                "frames": [fi],
+                "per_frame": {fi: fev},
+                "last_p": p_fi,
+                "last_c": c_fi,
+                "last_b": b_fi,
+                "last_cache_key": source_cache_key,
+                "correspondence": "exact_static",
+                "frame_coords_changed": False,
+            })
+
+    final_findings: List[Dict[str, Any]] = []
+    final_per_frame: List[Dict[str, Any]] = []
+    for tr in tracks:
+        f_out = tr["finding"]
+        f_out["frame"] = tr["frames"][0]
+        f_out["frames"] = list(tr["frames"])
+        ev = dict(f_out.get("evidence") or {})
+        ev["frames_detected"] = list(tr["frames"])
+        if len(tr["frames"]) >= 2:
+            ev["correspondence"] = tr["correspondence"]
+            ev["frame_coords_changed"] = tr["frame_coords_changed"]
+        f_out["evidence"] = ev
+        final_findings.append(f_out)
+        final_per_frame.append({"per_frame": tr["per_frame"]})
+    return final_findings, final_per_frame
+
+
+def _evaluate_scene_multiframe_core(
+    spec: Dict[str, Any],
+    composite_frames: Sequence[np.ndarray],
+    *,
+    layer_frames: Optional[Dict[str, Sequence[np.ndarray]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    detail_telemetry: Optional[Dict[str, Any]] = None,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+    frame_indices: Optional[Sequence[int]] = None,
+    _force_full_scan: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any], Dict[str, Any]]:
+    """Adaptive Exhaustive QA-1..QA-6 engine over every distinct frame & layer state."""
+    from .masks import build_mask_from_spec
+    from .output_package import _expand_to_canvas_rgba
+    from .scene import _warp_mask_through_detail_chain
+
+    total_n_frames = len(composite_frames)
+    if total_n_frames == 0:
+        return [], [], [], {"layers_inspected": 0, "layer_metrics": {}, "static_findings": 0}, {"strategy": "adaptive_exhaustive", "detector_version": SCENE_QA_DETECTOR_VERSION, "total_frames": 0, "frames_inspected": [], "layers": {}}
+
+    eval_frames = list(frame_indices) if frame_indices is not None else list(range(total_n_frames))
+    comp0 = np.asarray(composite_frames[eval_frames[0]], dtype=np.uint8)
+    h, w = comp0.shape[:2]
+    mask_dir = plan_dir or base_dir
+
+    def _get_f(flist: Sequence[Any], fi: int) -> Any:
+        return flist[fi] if fi < len(flist) else flist[0]
+
+    # Build normalized, tri-state, compositor-stack-sorted layer metadata
+    spec_layers_by_id = {str(ld["id"]): ld for ld in (spec.get("layers") or [])}
+    detail_owner_layer: Dict[str, str] = {}
+    detail_spec_by_id: Dict[str, Dict[str, Any]] = {}
+    for ld in spec.get("layers") or []:
+        lid_own = str(ld["id"])
+        for dd in ld.get("details") or []:
+            did = str(dd["id"])
+            detail_owner_layer[did] = lid_own
+            detail_spec_by_id[did] = dd
+
+    meta_list_raw: List[Dict[str, Any]] = []
+    if layer_meta:
+        for idx_m, m in enumerate(layer_meta):
+            lid = str(m["id"])
+            sl = spec_layers_by_id.get(lid) or detail_spec_by_id.get(lid) or {}
+            own_sl = spec_layers_by_id.get(detail_owner_layer.get(lid, ""), sl)
+            merged = dict(m)
+            merged.setdefault("z", int(own_sl.get("z", idx_m)))
+            merged.setdefault("visible", bool(sl.get("visible", True)))
+            merged.setdefault("opacity", int(sl.get("opacity", 255)))
+            merged.setdefault("blend_mode", str(sl.get("blend_mode", "normal")))
+            merged.setdefault("offset", list(own_sl.get("offset", [0, 0])))
+            merged.setdefault("cel_opacities", [255] * total_n_frames)
+            merged.setdefault("operators_raw", copy.deepcopy(sl.get("operators") or []))
+            merged.setdefault("material", sl.get("material"))
+            merged.setdefault("semantic_role", sl.get("semantic_role"))
+            merged.setdefault("connectivity_policy", sl.get("connectivity_policy"))
+            if "allow_disconnected" not in merged:
+                merged["allow_disconnected"] = sl.get("allow_disconnected")
+            if "allow_holes" not in merged:
+                merged["allow_holes"] = sl.get("allow_holes")
+            merged.setdefault("allow_hard_overlay_edges", bool(own_sl.get("allow_hard_overlay_edges", False)))
+            merged.setdefault("strict_palette", own_sl.get("strict_palette"))
+            merged.setdefault("mask_feathered", bool(isinstance(sl.get("mask"), dict) and int(sl["mask"].get("feather", 0) or 0) > 0))
+            merged.setdefault("has_wrap_op", False)
+            merged.setdefault("frame_shifts", None)
+            meta_list_raw.append(merged)
+    elif layer_frames:
+        for idx_m, lid in enumerate(layer_frames):
+            sl = spec_layers_by_id.get(lid) or {}
+            ops_sl = list(sl.get("operators") or [])
+            meta_list_raw.append({
+                "id": lid,
+                "kind": str(sl.get("kind", "image")),
+                "z": int(sl.get("z", idx_m)),
+                "visible": bool(sl.get("visible", True)),
+                "opacity": int(sl.get("opacity", 255)),
+                "cel_opacities": [255] * total_n_frames,
+                "blend_mode": str(sl.get("blend_mode", "normal")),
+                "offset": list(sl.get("offset", [0, 0])),
+                "local_size": [w, h],
+                "dither": sl.get("dither"),
+                "operators": [op.get("kind") for op in ops_sl],
+                "operators_raw": ops_sl,
+                "has_wrap_op": False,
+                "frame_shifts": None,
+                "material": sl.get("material"),
+                "semantic_role": sl.get("semantic_role"),
+                "connectivity_policy": sl.get("connectivity_policy"),
+                "allow_disconnected": sl.get("allow_disconnected"),
+                "allow_holes": sl.get("allow_holes"),
+                "allow_hard_overlay_edges": bool(sl.get("allow_hard_overlay_edges", False)),
+                "strict_palette": sl.get("strict_palette"),
+                "mask_feathered": bool(isinstance(sl.get("mask"), dict) and int(sl["mask"].get("feather", 0) or 0) > 0),
+            })
+
+    meta_list: List[Dict[str, Any]] = [
+        m for _, m in sorted(enumerate(meta_list_raw), key=lambda t: (int(t[1].get("z", t[0])), t[0]))
+    ]
+    meta_by_id: Dict[str, Dict[str, Any]] = {str(m["id"]): m for m in meta_list}
+    layer_offsets: Dict[str, Tuple[int, int]] = {
+        str(m["id"]): (int((m.get("offset") or [0, 0])[0]), int((m.get("offset") or [0, 0])[1]))
+        for m in meta_list
+    }
+
+    known_layer_ids = {str(m["id"]) for m in meta_list} | set(spec_layers_by_id.keys())
+    detail_meta_map: Dict[str, Dict[str, Any]] = (detail_telemetry or {}).get("detail_meta") or {}
+    known_detail_ids = set(detail_spec_by_id.keys()) | set(detail_meta_map.keys())
+
+    # Exact `detail_nearest_root` routing (with spec-walk fallback for `detail_telemetry=None`)
+    spec_nearest_root = _derive_detail_nearest_root(spec)
+    telem_nearest_root = (detail_telemetry or {}).get("detail_nearest_root") or {}
+    detail_nearest_root: Dict[str, str] = {}
+    for did in known_detail_ids:
+        detail_nearest_root[did] = str(telem_nearest_root.get(did) or spec_nearest_root.get(did) or detail_owner_layer.get(did, ""))
+
+    # Expand world_detail_frames cleanly for all frames
+    world_details_all: Dict[str, List[np.ndarray]] = {}
+    for did, flist in ((detail_telemetry or {}).get("world_detail_frames") or {}).items():
+        if not flist:
+            continue
+        owner_lid = detail_owner_layer.get(did)
+        owner_ld = spec_layers_by_id.get(owner_lid or "") or {}
+        off_raw = owner_ld.get("offset", [0, 0])
+        off = (int(off_raw[0]), int(off_raw[1]))
+        world_details_all[did] = [_expand_to_canvas_rgba(np.asarray(fa, dtype=np.uint8), w, h, off) for fa in flist]
+
+    world_detail_envelopes: Dict[str, List[np.ndarray]] = (detail_telemetry or {}).get("world_detail_envelopes") or {}
+    detail_warp_ctx: Dict[str, Dict[str, Any]] = (detail_telemetry or {}).get("detail_warp_ctx") or {}
+    bright_masks_map: Dict[str, List[np.ndarray]] = (detail_telemetry or {}).get("pixel_pulse_brightness_masks") or {}
+    dither_masks_map: Dict[str, List[np.ndarray]] = (detail_telemetry or {}).get("dither_alpha_exemption_masks") or {}
+    dither_prov_map: Dict[str, List[Dict[str, Any]]] = (detail_telemetry or {}).get("dither_alpha_provenance") or {}
+    detail_cops_map: Dict[str, Optional[List[int]]] = (detail_telemetry or {}).get("detail_cel_opacities") or {}
+
+    # -----------------------------------------------------------------------
+    # Phase 0: Frame-Independent Setup, Materials, Exemptions & QA-1 References
+    # -----------------------------------------------------------------------
+    mat_rgbs, mat_defs, emissive_rgbs = _resolve_scene_materials(spec, visual_plan, base_dir=base_dir, plan_dir=plan_dir)
+    rgb_to_mats: Dict[int, Set[str]] = {}
+    for mid, rgb_set in mat_rgbs.items():
+        for rv in rgb_set:
+            rgb_to_mats.setdefault(rv, set()).add(mid)
+    global_mat_rgbs_digest = _cache_digest("global_mats", {mid: sorted(rgbs) for mid, rgbs in mat_rgbs.items()})
+    emissive_rgbs_digest = _cache_digest("emissives", sorted(emissive_rgbs))
+
+    ex_sets = _build_scene_exemptions(visual_plan, w, h, mask_base_dir=mask_dir)
+    mat_ex_global: np.ndarray = ex_sets["mat_g"]
+    mat_ex_by_layer: Dict[str, np.ndarray] = ex_sets["mat_l"]
+    pg_cluster_g: np.ndarray = ex_sets["pg_cluster_g"]
+    pg_cluster_l: Dict[str, np.ndarray] = ex_sets["pg_cluster_l"]
+    detail_orph_g: np.ndarray = ex_sets["detail_orph_g"]
+    detail_orph_l: Dict[str, np.ndarray] = ex_sets["detail_orph_l"]
+    holes_global: np.ndarray = ex_sets["holes_g"]
+    holes_by_layer: Dict[str, np.ndarray] = ex_sets["holes_l"]
+
+    # Layer role, dither policy & form flags from visual_plan
+    vp_planes = (visual_plan or {}).get("planes") or {}
+    vp_layer_roles: Dict[str, str] = dict(vp_planes.get("layer_roles") or {})
+    vp_pg = (visual_plan or {}).get("pixel_grammar") or {}
+    vp_dither_policy = str(vp_pg.get("dither_policy", "none"))
+    vp_dither_layers = set(vp_pg.get("dither_layers") or [])
+    vp_no_dither_layers = set(vp_pg.get("no_dither_layers") or [])
+    vp_pl = (visual_plan or {}).get("palette_light") or {}
+    vp_strict_palette = bool(vp_pl.get("strict_palette", False))
+    vp_outline_mode = str(vp_pl.get("outline_mode", ""))
+    vp_form_mode = str(((visual_plan or {}).get("form") or {}).get("mode", ""))
+    vp_minimal = bool(vp_pg.get("minimal_style", False))
+
+    scene_pal_rgb: Optional[Set[int]] = None
+    if spec.get("_resolved_palette"):
+        scene_pal_rgb = {_pack_rgb_tuple(tuple(int(c) for c in col)) for col in spec["_resolved_palette"]}
+    scene_pal_digest = _cache_digest("scene_pal", sorted(scene_pal_rgb)) if scene_pal_rgb is not None else None
+
+    # Pre-resolve primary & secondary lighting
+    primary_light_dir: Optional[str] = None
+    primary_light_vec: Optional[Tuple[float, float]] = None
+    primary_light_pos: Optional[Tuple[float, float]] = None
+    secondary_sources: List[Dict[str, Any]] = []
+    if visual_plan:
+        ld_str = str(vp_pl.get("light_dir", "none"))
+        if ld_str in _LIGHT_DIR_VECTORS:
+            primary_light_dir = ld_str
+            primary_light_vec = _LIGHT_DIR_VECTORS[ld_str]
+        l_cfg = vp_pl.get("lighting")
+        if isinstance(l_cfg, dict):
+            srcs = list(l_cfg.get("sources") or [])
+            has_explicit_primary = any(s.get("role") == "primary" and s.get("kind") == "directional" for s in srcs)
+            used_implicit_primary = False
+            for src in srcs:
+                srole = src.get("role")
+                skind = src.get("kind")
+                is_primary_dir = (skind == "directional") and (
+                    srole == "primary" or (not has_explicit_primary and srole is None and not used_implicit_primary)
+                )
+                if is_primary_dir:
+                    used_implicit_primary = True
+                    sdir = src.get("direction")
+                    if isinstance(sdir, str) and sdir in _LIGHT_DIR_VECTORS:
+                        primary_light_dir = sdir
+                        primary_light_vec = _LIGHT_DIR_VECTORS[sdir]
+                    elif isinstance(sdir, list) and len(sdir) == 2:
+                        mag = float(np.hypot(float(sdir[0]), float(sdir[1])))
+                        if mag > 0:
+                            primary_light_dir = f"[{sdir[0]},{sdir[1]}]"
+                            primary_light_vec = (float(sdir[0]) / mag, float(sdir[1]) / mag)
+                    elif isinstance(src.get("position"), list) and len(src["position"]) == 2:
+                        primary_light_pos = (float(src["position"][0]), float(src["position"][1]))
+                        primary_light_dir = f"pos({primary_light_pos[0]:.0f},{primary_light_pos[1]:.0f})"
+                elif srole in ("secondary", "local", "accent") or skind in ("point", "emissive", "reflected", "area"):
+                    secondary_sources.append(src)
+
+    # Resolve materials, component registry, static detail exemptions (pixels), and Phase 0 QA-1 checks
+    dh_by_id: Dict[str, Dict[str, Any]] = {}
+    comp_by_id: Dict[str, Dict[str, Any]] = {}
+    layer_assigned_mats: Dict[str, Set[str]] = {}
+    layer_sub_mats: Dict[str, Set[str]] = {}
+    detail_assigned_mats: Dict[str, Set[str]] = {}
+    comp_assigned_mats: Dict[str, Set[str]] = {}
+
+    for m in meta_list:
+        if m.get("material"):
+            layer_assigned_mats.setdefault(str(m["id"]), set()).add(str(m["material"]))
+    for ld in spec.get("layers") or []:
+        lid = str(ld["id"])
+        for dd in ld.get("details") or []:
+            did = str(dd["id"])
+            tgt = detail_nearest_root.get(did, lid)
+            if dd.get("material"):
+                detail_assigned_mats.setdefault(did, set()).add(str(dd["material"]))
+                layer_sub_mats.setdefault(lid, set()).add(str(dd["material"]))
+                layer_sub_mats.setdefault(tgt, set()).add(str(dd["material"]))
+            if dd.get("pixels"):
+                # ONLY enters detail_orph_l (NEVER disc_ex!)
+                ox_d, oy_d = int((ld.get("offset") or [0, 0])[0]), int((ld.get("offset") or [0, 0])[1])
+                tgt_m = detail_orph_l.setdefault(tgt, np.zeros((h, w), dtype=bool))
+                for pt in dd["pixels"]:
+                    px_d, py_d = int(pt[0]) + ox_d, int(pt[1]) + oy_d
+                    if 0 <= px_d < w and 0 <= py_d < h:
+                        tgt_m[py_d, px_d] = True
+
+    if visual_plan:
+        for mid, mdef in (visual_plan.get("materials") or {}).items():
+            for lid in mdef.get("assigned_layers") or []:
+                layer_assigned_mats.setdefault(str(lid), set()).add(mid)
+            for did in mdef.get("assigned_details") or []:
+                detail_assigned_mats.setdefault(str(did), set()).add(mid)
+                own_l = detail_owner_layer.get(str(did))
+                if own_l:
+                    layer_sub_mats.setdefault(own_l, set()).add(mid)
+                if str(did) in detail_nearest_root:
+                    layer_sub_mats.setdefault(detail_nearest_root[str(did)], set()).add(mid)
+            for cid in mdef.get("assigned_components") or []:
+                comp_assigned_mats.setdefault(str(cid), set()).add(mid)
+        for dh in visual_plan.get("detail_hierarchy") or []:
+            dh_by_id[str(dh["id"])] = dh
+            if dh.get("material"):
+                mid = str(dh["material"])
+                if dh.get("layer_id"):
+                    layer_sub_mats.setdefault(str(dh["layer_id"]), set()).add(mid)
+        for sc in visual_plan.get("semantic_components") or []:
+            cid = str(sc["id"])
+            comp_by_id[cid] = sc
+            if sc.get("material"):
+                comp_assigned_mats.setdefault(cid, set()).add(str(sc["material"]))
+                if sc.get("layer_id"):
+                    layer_sub_mats.setdefault(str(sc["layer_id"]), set()).add(str(sc["material"]))
+
+    indeterminate: List[Dict[str, Any]] = []
+    frame0_static_findings: List[Dict[str, Any]] = []
+    frame0_static_per_frame: List[Dict[str, Any]] = []
+    all_frames_list = list(range(total_n_frames))
+
+    def _emit_phase0_finding(rec: Dict[str, Any]) -> None:
+        rec["frame"] = 0
+        rec["frames"] = list(all_frames_list)
+        ev = dict(rec.get("evidence") or {})
+        ev["frames_detected"] = list(all_frames_list)
+        rec["evidence"] = ev
+        coords_pt = [(int(p[0]), int(p[1])) for p in (rec.get("coords") or [])]
+        bb = rec.get("bbox") or (_coords_bbox(coords_pt) if coords_pt else None)
+        pf = {
+            fi_p: {
+                "frame": fi_p,
+                "bbox": list(bb) if bb is not None else None,
+                "coords": list(coords_pt),
+                "layer": rec.get("layer"),
+            }
+            for fi_p in eval_frames
+        }
+        frame0_static_findings.append(rec)
+        frame0_static_per_frame.append({"per_frame": pf})
+
+    if visual_plan:
+        ref_layers: List[Tuple[str, str]] = []
+        ref_details: List[Tuple[str, str]] = []
+        for mid, mdef in (visual_plan.get("materials") or {}).items():
+            for lid in mdef.get("assigned_layers") or []:
+                ref_layers.append((f"materials.{mid}.assigned_layers", str(lid)))
+            for did in mdef.get("assigned_details") or []:
+                ref_details.append((f"materials.{mid}.assigned_details", str(did)))
+        for sc in visual_plan.get("semantic_components") or []:
+            if sc.get("layer_id"):
+                ref_layers.append((f"semantic_components.{sc['id']}", str(sc["layer_id"])))
+            if sc.get("detail_id"):
+                ref_details.append((f"semantic_components.{sc['id']}", str(sc["detail_id"])))
+        for dh in visual_plan.get("detail_hierarchy") or []:
+            if dh.get("layer_id"):
+                ref_layers.append((f"detail_hierarchy.{dh['id']}", str(dh["layer_id"])))
+        for lid in vp_dither_layers:
+            ref_layers.append(("pixel_grammar.dither_layers", str(lid)))
+        for lid in vp_no_dither_layers:
+            ref_layers.append(("pixel_grammar.no_dither_layers", str(lid)))
+        for lid in vp_layer_roles:
+            ref_layers.append(("planes.layer_roles", str(lid)))
+        if isinstance(vp_pl.get("lighting"), dict):
+            for src in vp_pl["lighting"].get("sources") or []:
+                for lid in src.get("affects_layers") or []:
+                    ref_layers.append((f"lighting.sources.{src['id']}.affects_layers", str(lid)))
+
+        reported_missing: Set[Tuple[str, str]] = set()
+        for src_label, lid in ref_layers:
+            if lid not in known_layer_ids and (src_label, lid) not in reported_missing:
+                reported_missing.add((src_label, lid))
+                _emit_phase0_finding(_make_scene_diagnostic(
+                    code="scene-component-missing",
+                    tier="tier2_contracts",
+                    level="fail",
+                    qa_stage="QA-1",
+                    enforcement_class="enforce",
+                    disposition="confirmed_violation",
+                    severity="high",
+                    confidence="high",
+                    category="structural_integrity",
+                    layer=lid,
+                    component=src_label,
+                    detection_method="layer_id_cross_reference",
+                    evidence={"source": src_label, "missing_layer_id": lid, "available_layers": sorted(known_layer_ids)},
+                    message=f"{src_label} references unknown scene layer {lid!r}.",
+                    recommended_action="Align layer_id in visual_plan.json with scene.json layers[].id.",
+                ))
+        for src_label, did in ref_details:
+            if did not in known_detail_ids and (src_label, did) not in reported_missing:
+                reported_missing.add((src_label, did))
+                _emit_phase0_finding(_make_scene_diagnostic(
+                    code="scene-component-missing",
+                    tier="tier2_contracts",
+                    level="fail",
+                    qa_stage="QA-1",
+                    enforcement_class="enforce",
+                    disposition="confirmed_violation",
+                    severity="high",
+                    confidence="high",
+                    category="structural_integrity",
+                    component=src_label,
+                    detection_method="detail_id_cross_reference",
+                    evidence={"source": src_label, "missing_detail_id": did, "available_details": sorted(known_detail_ids)},
+                    message=f"{src_label} references unknown scene detail {did!r}.",
+                    recommended_action="Align detail_id / assigned_details in visual_plan.json with scene.json details[].id.",
+                ))
+
+    # Effective detail policies, dynamic eligibility & cross-file `invalid-connectivity-policy`
+    detail_eff_dynamic: Dict[str, bool] = {}
+    detail_eff_cpol: Dict[str, Optional[str]] = {}
+    detail_eff_aholes: Dict[str, Optional[bool]] = {}
+    detail_parent_mod_color: Dict[str, bool] = {}
+    detail_self_exempt_color: Dict[str, bool] = {}
+    detail_parent_mod_alpha: Dict[str, bool] = {}
+    detail_alters_dither_only: Dict[str, bool] = {}
+
+    for did, dd in sorted(detail_spec_by_id.items()):
+        dh = dh_by_id.get(did)
+        eff_role = dd.get("motion_role") if dd.get("motion_role") is not None else (dh.get("motion_role") if dh else None)
+        eff_cond_active = dd.get("condition_active") if dd.get("condition_active") is not None else (dh.get("condition_active") if dh else None)
+        is_dyn = (eff_role == "dynamic") or (eff_role == "conditional" and eff_cond_active is True)
+        detail_eff_dynamic[did] = is_dyn
+
+        eff_cpol = dd.get("connectivity_policy") if dd.get("connectivity_policy") is not None else (dh.get("connectivity_policy") if dh else None)
+        if eff_cpol is None and dd.get("allow_disconnected") is True:
+            eff_cpol = "scatter"
+        elif eff_cpol is None and dd.get("allow_disconnected") is False:
+            eff_cpol = "connected"
+        detail_eff_cpol[did] = eff_cpol
+        detail_eff_aholes[did] = dd.get("allow_holes")
+
+        if dh and dh.get("connectivity_policy") == "allow_animated_fragments" and (not is_dyn):
+            _emit_phase0_finding(_make_scene_diagnostic(
+                code="invalid-connectivity-policy",
+                tier="tier2_contracts",
+                level="fail",
+                qa_stage="QA-1",
+                enforcement_class="enforce",
+                disposition="confirmed_violation",
+                severity="high",
+                confidence="high",
+                category="structural_integrity",
+                layer=detail_owner_layer.get(did),
+                component=did,
+                detection_method="cross_file_connectivity_policy_check",
+                evidence={"source": f"detail_hierarchy.{did}", "motion_role": eff_role, "condition_active": eff_cond_active},
+                message=f"detail_hierarchy.{did} declares connectivity_policy='allow_animated_fragments' on non-dynamic detail {did!r}.",
+                recommended_action="Set motion_role='dynamic' (or active conditional) on the detail, or use 'connected' / explicit intentional_clusters.",
+            ))
+
+        d_ops = dd.get("operators") or []
+        d_dither = dd.get("dither")
+        has_cont_color = any(_op_alters_continuous_palette(o) for o in d_ops) or (d_dither is not None and not d_dither.get("palette"))
+        detail_self_exempt_color[did] = has_cont_color
+        detail_parent_mod_color[did] = (
+            has_cont_color
+            or str(dd.get("blend_mode", "normal")) != "normal"
+            or int(dd.get("opacity", 255)) < 255
+            or any(_op_alters_alpha_partial(o) for o in d_ops)
+        )
+        detail_parent_mod_alpha[did] = (
+            str(dd.get("blend_mode", "normal")) != "normal"
+            or int(dd.get("opacity", 255)) < 255
+            or any(_op_alters_alpha_partial(o) for o in d_ops)
+            or bool((d_dither or {}).get("dither_alpha"))
+        )
+        detail_alters_dither_only[did] = (d_dither is not None) or any(o.get("kind") == "dither_pulse" for o in d_ops)
+
+    # Pre-validate semantic_components cross-file connectivity policies & under-specified allow_holes
+    sc_static_masks: Dict[str, Optional[np.ndarray]] = {}
+    for cid, sc in sorted(comp_by_id.items()):
+        lid_sc = sc.get("layer_id")
+        did_sc = sc.get("detail_id")
+        if sc.get("mask") is not None:
+            sc_static_masks[cid] = build_mask_from_spec(sc["mask"], w, h, base_dir=mask_dir) > 0
+        else:
+            sc_static_masks[cid] = None
+        if sc.get("connectivity_policy") == "allow_animated_fragments":
+            if did_sc and did_sc in known_detail_ids and (not detail_eff_dynamic.get(did_sc, False)):
+                _emit_phase0_finding(_make_scene_diagnostic(
+                    code="invalid-connectivity-policy",
+                    tier="tier2_contracts",
+                    level="fail",
+                    qa_stage="QA-1",
+                    enforcement_class="enforce",
+                    disposition="confirmed_violation",
+                    severity="high",
+                    confidence="high",
+                    category="structural_integrity",
+                    layer=detail_nearest_root.get(did_sc, lid_sc),
+                    component=cid,
+                    detection_method="cross_file_connectivity_policy_check",
+                    evidence={"source": f"semantic_components.{cid}", "detail_id": did_sc},
+                    message=f"semantic_component {cid!r} declares connectivity_policy='allow_animated_fragments' for non-dynamic detail {did_sc!r}.",
+                    recommended_action="Set motion_role='dynamic' (or active conditional) on detail_id or change connectivity_policy.",
+                ))
+        if sc.get("allow_holes") is True and sc.get("mask") is None and not did_sc:
+            indeterminate.append({
+                "check": "allow-holes-scope-ambiguous",
+                "tier": "tier3_heuristics",
+                "component": cid,
+                "layer": lid_sc,
+                "reason": (
+                    f"semantic_component {cid!r} sets allow_holes=true without 'mask' or 'detail_id'; "
+                    "cannot scope exemption safely to component interior without broad layer bypass."
+                ),
+            })
+
+    # Precompute static chain visibility/opacity info for details (used for Phase 1 routing & dither active check)
+    def _detail_static_chain_active(did: str) -> bool:
+        own_lid = detail_owner_layer.get(did)
+        if not own_lid:
+            return True
+        by_id_own = {str(d["id"]): d for d in (spec_layers_by_id.get(own_lid, {}).get("details") or [])}
+        cur: Optional[str] = did
+        while cur is not None and cur != own_lid:
+            dnode = by_id_own.get(cur)
+            if dnode is None:
+                break
+            if not bool(dnode.get("visible", True)) or int(dnode.get("opacity", 255)) == 0:
+                return False
+            if bool(dnode.get("promote_to_layer", False)):
+                break
+            cur = dnode.get("parent_id")
+        return True
+
+    # Initialize Orthogonal Caches + Frame Coverage Telemetry
+    layer_qa_cache: Dict[str, Tuple[List[Dict[str, Any]], Dict[str, Any]]] = {}
+    layer_hole_cache: Dict[str, Dict[str, Any]] = {}
+    layer_island_cache: Dict[str, Dict[str, Any]] = {}
+    hole_occlusion_cache: Dict[str, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = {}
+    region_mat_cache: Dict[str, List[Dict[str, Any]]] = {}
+    attach_cache: Dict[str, Optional[Dict[str, Any]]] = {}
+    composite_qa_cache: Dict[str, Tuple[List[Dict[str, Any]], bool]] = {}
+
+    prev_orph_state: Dict[str, Dict[str, Any]] = {}
+    prev_comp_state: Optional[Dict[str, Any]] = None
+
+    dither_unavail_seen: Set[Tuple[str, str]] = set()
+    dither_unavail_frames: Dict[Tuple[str, str], List[int]] = {}
+
+    per_layer_stats: Dict[str, Dict[str, Any]] = {}
+    for m in meta_list:
+        lid = str(m["id"])
+        per_layer_stats[lid] = {
+            "qa_keys": set(),
+            "hole_keys": set(),
+            "island_keys": set(),
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "hole_cache_hits": 0,
+            "hole_cache_misses": 0,
+            "island_cache_hits": 0,
+            "island_cache_misses": 0,
+            "delta_rescans": 0,
+            "full_scans": 0,
+        }
+
+    comp_cache_hits = 0
+    comp_cache_misses = 0
+    comp_delta_rescans = 0
+    comp_full_scans = 0
+    hole_occ_hits = 0
+    hole_occ_misses = 0
+    region_mat_hits = 0
+    region_mat_misses = 0
+    attach_hits = 0
+    attach_misses = 0
+    static_layer_metrics_f0: Dict[str, Dict[str, Any]] = {}
+
+    per_frame_raw: List[Tuple[int, Dict[str, Any], Dict[str, Any]]] = []
+
+    def _record_raw(fi_r: int, rec: Dict[str, Any], full_pts: Optional[Sequence[Tuple[int, int]]] = None, *, src_key: Optional[str] = None) -> None:
+        pts_list = list(full_pts) if full_pts is not None else [(int(p[0]), int(p[1])) for p in (rec.get("_full_coords") or rec.get("coords") or [])]
+        bb = rec.get("bbox") or (_coords_bbox(pts_list) if pts_list else None)
+        fev = {
+            "frame": fi_r,
+            "bbox": list(bb) if bb is not None else None,
+            "coords": pts_list,
+            "layer": rec.get("layer"),
+        }
+        if "_vis_coords" in rec:
+            fev["visible_coords"] = list(rec.pop("_vis_coords"))
+        if "_occ_coords" in rec:
+            fev["occluded_coords"] = list(rec.pop("_occ_coords"))
+        if rec.get("code") == "unexpected-alpha-hole":
+            fev["composite_visibility_status"] = (rec.get("evidence") or {}).get("composite_visibility_status")
+        if src_key is not None:
+            rec["_source_cache_key"] = src_key
+        per_frame_raw.append((fi_r, rec, fev))
+
+    # -----------------------------------------------------------------------
+    # Frame-by-Frame Adaptive Exhaustive Evaluation (0..N-1)
+    # -----------------------------------------------------------------------
+    for fi in eval_frames:
+        comp_fi = np.asarray(composite_frames[fi], dtype=np.uint8)
+
+        # Resolve per-frame detail rasters & detail-derived exemption masks
+        world_details_fi: Dict[str, np.ndarray] = {}
+        for did, flist in world_details_all.items():
+            world_details_fi[did] = _get_f(flist, fi)
+
+        detail_orph_fi_by_layer: Dict[str, np.ndarray] = {}
+        disc_ex_fi_by_layer: Dict[str, np.ndarray] = {}
+        appear_pal_fi_by_layer: Dict[str, np.ndarray] = {}
+        appear_alpha_fi_by_layer: Dict[str, np.ndarray] = {}
+        allow_holes_regions_by_layer: Dict[str, List[Dict[str, Any]]] = {}
+        dither_alpha_from_children: Dict[str, bool] = {}
+
+        # Promoted layers whose own connectivity_policy == "allow_animated_fragments" add their own world_details_fi[rid]
+        for m in meta_list:
+            lid_m = str(m["id"])
+            if m.get("kind") == "promoted_detail" and m.get("connectivity_policy") == "allow_animated_fragments":
+                if detail_eff_dynamic.get(lid_m, False) and lid_m in world_details_fi:
+                    dop_p = world_details_fi[lid_m][..., 3] > 0
+                    if dop_p.any():
+                        disc_ex_fi_by_layer.setdefault(lid_m, np.zeros((h, w), dtype=bool))
+                        disc_ex_fi_by_layer[lid_m] |= dop_p
+
+        # Route detail masks to detail_nearest_root[did]
+        for did, dd in sorted(detail_spec_by_id.items()):
+            tgt_lid = detail_nearest_root.get(did, detail_owner_layer.get(did, ""))
+            is_promoted = bool(dd.get("promote_to_layer", False))
+
+            # Track active non-promoted dither_alpha contributions (independently of detail_telemetry)
+            if not is_promoted:
+                d_ops = dd.get("operators") or []
+                d_has_da = bool((dd.get("dither") or {}).get("dither_alpha")) or any(
+                    o.get("kind") == "dither_pulse" and bool(o.get("dither_alpha", False)) for o in d_ops
+                )
+                if d_has_da and _detail_static_chain_active(did):
+                    cops_d = detail_cops_map.get(did)
+                    cop_ok = True if (cops_d is None or fi >= len(cops_d) or int(cops_d[fi]) > 0) else False
+                    if cop_ok:
+                        dither_alpha_from_children[tgt_lid] = True
+
+            d_op = (world_details_fi[did][..., 3] > 0) if did in world_details_fi else None
+            if d_op is not None and d_op.any():
+                # 1. orphan-only mask (NEVER feeds layer_disc_ex!)
+                if dd.get("colors") or dd.get("scale") == "micro":
+                    om = detail_orph_fi_by_layer.setdefault(tgt_lid, np.zeros((h, w), dtype=bool))
+                    om |= d_op
+                # 2. explicit-only connectivity_policy exemptions
+                eff_cpol = detail_eff_cpol.get(did)
+                if eff_cpol == "scatter" or (eff_cpol == "allow_animated_fragments" and detail_eff_dynamic.get(did, False)):
+                    dm = disc_ex_fi_by_layer.setdefault(tgt_lid, np.zeros((h, w), dtype=bool))
+                    dm |= d_op
+                # 3. appearance/alpha modulation on PARENT layer (not when detail is its own promoted root!)
+                if not is_promoted:
+                    if detail_parent_mod_color.get(did, False):
+                        am = appear_pal_fi_by_layer.setdefault(tgt_lid, np.zeros((h, w), dtype=bool))
+                        am |= d_op
+                    if detail_parent_mod_alpha.get(did, False):
+                        aa = appear_alpha_fi_by_layer.setdefault(tgt_lid, np.zeros((h, w), dtype=bool))
+                        aa |= d_op
+
+            # 4. Semantic allow_holes regions on tgt_lid (exact decl_mask vs B_8(tc) ownership!)
+            if dd.get("allow_holes") is not None:
+                is_cf = bool(dd.get("colors"))
+                has_dm = (dd.get("mask") is not None) and (not is_cf)
+                if has_dm:
+                    if did in world_detail_envelopes:
+                        decl_m_fi = _get_f(world_detail_envelopes[did], fi)
+                    else:
+                        own_lid_m = detail_owner_layer.get(did, tgt_lid)
+                        own_meta = meta_by_id.get(own_lid_m) or meta_by_id.get(tgt_lid) or {}
+                        lsize_t = own_meta.get("local_size") or [w, h]
+                        lw_t, lh_t = max(1, int(lsize_t[0])), max(1, int(lsize_t[1]))
+                        lox_t, loy_t = (int(v) for v in (own_meta.get("offset") or [0, 0]))
+                        raw_dm = build_mask_from_spec(dd["mask"], lw_t, lh_t, base_dir=base_dir) > 0
+                        decl_m_fi = np.zeros((h, w), dtype=bool)
+                        sx0_m, sy0_m = max(0, -lox_t), max(0, -loy_t)
+                        dx0_m, dy0_m = max(0, lox_t), max(0, loy_t)
+                        cw_m = min(lw_t - sx0_m, w - dx0_m)
+                        ch_m = min(lh_t - sy0_m, h - dy0_m)
+                        if cw_m > 0 and ch_m > 0:
+                            decl_m_fi[dy0_m : dy0_m + ch_m, dx0_m : dx0_m + cw_m] = raw_dm[sy0_m : sy0_m + ch_m, sx0_m : sx0_m + cw_m]
+                else:
+                    decl_m_fi = None
+                op_foot_fi = d_op
+                allow_holes_regions_by_layer.setdefault(tgt_lid, []).append({
+                    "entity_kind": "detail",
+                    "owner_id": did,
+                    "parent_id": str(dd.get("parent_id") or detail_owner_layer.get(did, "")),
+                    "is_colors_filtered": is_cf,
+                    "has_decl_mask": has_dm,
+                    "decl_mask": decl_m_fi,
+                    "decl_mask_hash": _array_digest(decl_m_fi) if decl_m_fi is not None else None,
+                    "op_footprint": op_foot_fi,
+                    "op_footprint_hash": _array_digest(op_foot_fi) if op_foot_fi is not None else None,
+                    "allow_holes": bool(dd["allow_holes"]),
+                })
+
+        # Add whole-layer / promoted pixel_pulse(mode="brightness") masks
+        for lid_b, b_flist in bright_masks_map.items():
+            bm_fi = _get_f(b_flist, fi)
+            if bm_fi.any():
+                am = appear_pal_fi_by_layer.setdefault(lid_b, np.zeros((h, w), dtype=bool))
+                am |= bm_fi
+
+        # Semantic components: warp moving masks & register frame exemptions + allow_holes regions + Phase 2 masks
+        comp_masks_fi: Dict[str, np.ndarray] = {}
+        for cid, sc in sorted(comp_by_id.items()):
+            lid_sc = sc.get("layer_id")
+            did_sc = sc.get("detail_id")
+            if lid_sc and lid_sc not in known_layer_ids:
+                continue
+            if did_sc and did_sc not in known_detail_ids:
+                continue
+            comp_tgt_lid = detail_nearest_root[did_sc] if (did_sc and did_sc in detail_nearest_root) else (lid_sc or "")
+
+            warped_sc_mask: Optional[np.ndarray] = sc_static_masks.get(cid)
+            if warped_sc_mask is not None and did_sc and did_sc in detail_warp_ctx:
+                warped_sc_mask = _warp_mask_through_detail_chain(
+                    warped_sc_mask,
+                    warp_ctx=detail_warp_ctx[did_sc],
+                    fi=fi,
+                    canvas_w=w,
+                    canvas_h=h,
+                )
+
+            base_op_fi: Optional[np.ndarray] = None
+            if did_sc and did_sc in world_details_fi:
+                base_op_fi = world_details_fi[did_sc][..., 3] > 0
+            elif lid_sc and layer_frames and lid_sc in layer_frames and layer_frames[lid_sc]:
+                base_op_fi = np.asarray(_get_f(layer_frames[lid_sc], fi), dtype=np.uint8)[..., 3] > 0
+
+            if warped_sc_mask is not None:
+                cmask_fi = (warped_sc_mask & base_op_fi) if base_op_fi is not None else warped_sc_mask
+                comp_masks_fi[cid] = cmask_fi
+                if base_op_fi is not None and (not cmask_fi.any()):
+                    _record_raw(fi, _make_scene_diagnostic(
+                        code="component-mask-empty",
+                        tier="tier3_heuristics",
+                        level="warn",
+                        qa_stage="QA-1",
+                        enforcement_class="detect",
+                        disposition="suspected_defect",
+                        severity="medium",
+                        confidence="high",
+                        category="structural_integrity",
+                        layer=lid_sc,
+                        component=cid,
+                        bbox=_mask_bbox(warped_sc_mask),
+                        detection_method="component_mask_opacity_intersection",
+                        evidence={"mask_px": int(warped_sc_mask.sum()), "opaque_overlap_px": 0},
+                        message=f"semantic component {cid!r} mask on layer {lid_sc!r} covers 0 opaque pixels.",
+                        recommended_action="Verify component mask coordinates or check whether artwork shifted outside the declared region.",
+                    ))
+            elif base_op_fi is not None:
+                comp_masks_fi[cid] = base_op_fi
+
+            # Explicit connectivity_policy exemption for semantic_component
+            sc_pol = sc.get("connectivity_policy")
+            if sc_pol is None and sc.get("allow_disconnected") is True:
+                sc_pol = "scatter"
+            sc_exempt_here = False
+            if sc_pol == "scatter":
+                sc_exempt_here = True
+            elif sc_pol == "allow_animated_fragments" and did_sc and detail_eff_dynamic.get(did_sc, False):
+                sc_exempt_here = True
+            if sc_exempt_here and comp_tgt_lid:
+                dt_m = disc_ex_fi_by_layer.setdefault(comp_tgt_lid, np.zeros((h, w), dtype=bool))
+                if cid in comp_masks_fi:
+                    dt_m |= comp_masks_fi[cid]
+                elif warped_sc_mask is not None:
+                    dt_m |= warped_sc_mask
+                elif not sc.get("mask") and not did_sc:
+                    dt_m[:, :] = True
+
+            # Explicit allow_holes scope registration for semantic_component
+            if sc.get("allow_holes") is not None and comp_tgt_lid:
+                if warped_sc_mask is not None:
+                    decl_sc = warped_sc_mask
+                    if did_sc and did_sc in world_detail_envelopes:
+                        decl_sc = decl_sc & _get_f(world_detail_envelopes[did_sc], fi)
+                    allow_holes_regions_by_layer.setdefault(comp_tgt_lid, []).append({
+                        "entity_kind": "semantic_component",
+                        "owner_id": cid,
+                        "parent_id": comp_tgt_lid,
+                        "is_colors_filtered": False,
+                        "has_decl_mask": True,
+                        "decl_mask": decl_sc,
+                        "decl_mask_hash": _array_digest(decl_sc),
+                        "op_footprint": None,
+                        "op_footprint_hash": None,
+                        "allow_holes": bool(sc["allow_holes"]),
+                    })
+                elif did_sc:
+                    allow_holes_regions_by_layer.setdefault(comp_tgt_lid, []).append({
+                        "entity_kind": "semantic_component",
+                        "owner_id": cid,
+                        "parent_id": comp_tgt_lid,
+                        "is_colors_filtered": False,
+                        "has_decl_mask": False,
+                        "decl_mask": None,
+                        "decl_mask_hash": None,
+                        "op_footprint": base_op_fi,
+                        "op_footprint_hash": _array_digest(base_op_fi) if base_op_fi is not None else None,
+                        "allow_holes": bool(sc["allow_holes"]),
+                    })
+
+        # Build compositor stack list for Frame `fi`
+        visible_stack_fi: List[Dict[str, Any]] = []
+        active_stack_fi: List[Dict[str, Any]] = []
+        discrete_layer_frames_fi: Dict[str, np.ndarray] = {}
+        layer_hole_results_fi: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+        dither_forbidden_map: Dict[str, bool] = {}
+        ordered_dither_active_map: Dict[str, bool] = {}
+
+        if layer_frames:
+            for meta in meta_list:
+                lid = str(meta["id"])
+                kind = str(meta.get("kind", "image"))
+                if not bool(meta.get("visible", True)) or lid not in layer_frames or not layer_frames[lid]:
+                    continue
+                arr = np.asarray(_get_f(layer_frames[lid], fi), dtype=np.uint8)
+                base_op = int(meta.get("opacity", 255))
+                cops = meta.get("cel_opacities") or [255] * total_n_frames
+                cel_op_fi = int(_get_f(cops, fi))
+                eff_op_fi = _mul_un8_scalar(base_op, cel_op_fi)
+                bm = str(meta.get("blend_mode", "normal"))
+
+                entry_st = {
+                    "id": lid,
+                    "meta": meta,
+                    "kind": kind,
+                    "stack_idx": len(visible_stack_fi),
+                    "arr": arr,
+                    "blend_mode": bm,
+                    "base_opacity": base_op,
+                    "cel_opacity": cel_op_fi,
+                    "eff_opacity": eff_op_fi,
+                    "dither": meta.get("dither"),
+                    "allow_hard_overlay_edges": bool(meta.get("allow_hard_overlay_edges", False)),
+                }
+                visible_stack_fi.append(entry_st)
+                if eff_op_fi > 0:
+                    entry_act = dict(entry_st)
+                    entry_act["stack_idx"] = len(active_stack_fi)
+                    active_stack_fi.append(entry_act)
+
+                if kind not in _DISCRETE_SCENE_KINDS:
+                    continue
+                discrete_layer_frames_fi[lid] = arr
+                op = arr[..., 3] > 0
+                n_op = int(op.sum())
+                if n_op == 0:
+                    continue
+
+                is_layer_raster_normal_full = (bm == "normal" and base_op == 255)
+                ops_raw = list(meta.get("operators_raw") or [])
+                ops_set = set(meta.get("operators") or [])
+                role_s = str(meta.get("semantic_role") or vp_layer_roles.get(lid, "")).lower()
+
+                layer_mats = layer_assigned_mats.get(lid, set())
+                tex_mats = layer_mats | layer_sub_mats.get(lid, set())
+                mat_dither_allowed: Optional[bool] = None
+                mat_rep_allowed = False
+                for mid in tex_mats:
+                    tc_cfg = (mat_defs.get(mid) or {}).get("texture_conventions")
+                    if isinstance(tc_cfg, dict):
+                        if tc_cfg.get("dither_allowed") is True:
+                            mat_dither_allowed = True
+                        elif tc_cfg.get("dither_allowed") is False and mat_dither_allowed is None:
+                            mat_dither_allowed = False
+                        if tc_cfg.get("allow_repetition") is True:
+                            mat_rep_allowed = True
+                has_dither_cfg_or_op = (
+                    meta.get("dither") is not None
+                    or "dither_pulse" in ops_set
+                    or lid in vp_dither_layers
+                )
+                dither_forbidden = (lid in vp_no_dither_layers) or (mat_dither_allowed is False)
+                dither_exempt = (not dither_forbidden) and (has_dither_cfg_or_op or (mat_dither_allowed is True))
+                ordered_dither_active = (vp_dither_policy == "ordered") and (not dither_forbidden)
+                dither_forbidden_map[lid] = dither_forbidden
+                ordered_dither_active_map[lid] = ordered_dither_active
+
+                # Domain 2a & 2b: Exact Alpha Holes + Disconnected Clusters (evaluated independently of layer_qa_cache!)
+                arr_alpha_digest = _array_digest(arr[..., 3])
+                prov_list_l = dither_prov_map.get(lid)
+                mask_list_l = dither_masks_map.get(lid)
+                prov_fi = _get_f(prov_list_l, fi) if prov_list_l else None
+                dmask_fi = _get_f(mask_list_l, fi) if mask_list_l else None
+                layer_own_dither_alpha = bool((meta.get("dither") or {}).get("dither_alpha")) or any(
+                    o.get("kind") == "dither_pulse" and bool(o.get("dither_alpha", False)) for o in ops_raw
+                )
+                dither_alpha_declared = (
+                    layer_own_dither_alpha
+                    or bool(dither_alpha_from_children.get(lid, False))
+                    or bool(prov_fi and prov_fi.get("dither_alpha_declared", False))
+                )
+                dither_prov_valid = (
+                    prov_fi is not None
+                    and prov_fi.get("valid") is True
+                    and prov_fi.get("final_alpha_digest") == arr_alpha_digest
+                    and dmask_fi is not None
+                    and dmask_fi.shape == (h, w)
+                )
+                if dither_alpha_declared and (not dither_prov_valid):
+                    if prov_fi is not None and prov_fi.get("valid") is False:
+                        prov_reason = str(prov_fi.get("reason") or "invalid_dither_alpha_provenance")
+                    elif prov_fi is not None and prov_fi.get("final_alpha_digest") != arr_alpha_digest:
+                        prov_reason = "raster_alpha_mismatch_post_render"
+                    else:
+                        prov_reason = "missing_dither_alpha_telemetry"
+                    effective_dither_ex_mask = np.zeros((h, w), dtype=bool)
+                    ukey = (lid, prov_reason)
+                    dither_unavail_seen.add(ukey)
+                    dither_unavail_frames.setdefault(ukey, []).append(fi)
+                elif dither_alpha_declared and dither_prov_valid and dmask_fi is not None:
+                    prov_reason = None
+                    effective_dither_ex_mask = dmask_fi
+                else:
+                    prov_reason = None
+                    effective_dither_ex_mask = np.zeros((h, w), dtype=bool)
+
+                explicit_allowed_holes = holes_global | holes_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+                regions_l_fi = allow_holes_regions_by_layer.get(lid, [])
+                hole_key, hole_res, hole_hit = _evaluate_layer_holes_and_classify(
+                    lid=lid,
+                    kind=kind,
+                    h=h,
+                    w=w,
+                    op=op,
+                    arr_alpha_digest=arr_alpha_digest,
+                    bm=bm,
+                    base_op=base_op,
+                    layer_allow_holes=meta.get("allow_holes"),
+                    explicit_allowed_holes=explicit_allowed_holes,
+                    allow_holes_regions_fi=regions_l_fi,
+                    dither_alpha_declared=dither_alpha_declared,
+                    dither_prov_valid=dither_prov_valid,
+                    dither_prov_reason=prov_reason,
+                    dither_prov_fi=prov_fi,
+                    effective_dither_ex_mask=effective_dither_ex_mask,
+                    hole_cache=layer_hole_cache,
+                    force_full_scan=_force_full_scan,
+                )
+                per_layer_stats[lid]["hole_keys"].add(hole_key)
+                if hole_hit:
+                    per_layer_stats[lid]["hole_cache_hits"] += 1
+                else:
+                    per_layer_stats[lid]["hole_cache_misses"] += 1
+                layer_hole_results_fi[lid] = (hole_key, hole_res)
+
+                op_pad = np.pad(op, 1, constant_values=False)
+                nbr_op_cnt = np.zeros((h, w), dtype=np.int8)
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dy == 0 and dx == 0:
+                            continue
+                        nbr_op_cnt += op_pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w].astype(np.int8)
+                all8_op = op & (nbr_op_cnt == 8)
+
+                pg_ex_l = pg_cluster_g | pg_cluster_l.get(lid, np.zeros((h, w), dtype=bool))
+                detail_orph_ex_l = (
+                    detail_orph_g
+                    | detail_orph_l.get(lid, np.zeros((h, w), dtype=bool))
+                    | detail_orph_fi_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+                )
+                layer_orph_ex = pg_ex_l | detail_orph_ex_l
+                # Isolated from detail_orph_ex! Only explicit pg_cluster + explicit scatter / allow_animated_fragments!
+                layer_disc_ex = pg_ex_l | disc_ex_fi_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+
+                island_key, island_res, island_hit = _evaluate_layer_islands_cached(
+                    lid=lid,
+                    kind=kind,
+                    h=h,
+                    w=w,
+                    op=op,
+                    all8_op=all8_op,
+                    disc_ex=layer_disc_ex,
+                    connectivity_policy=meta.get("connectivity_policy"),
+                    allow_disconnected=meta.get("allow_disconnected"),
+                    island_cache=layer_island_cache,
+                    force_full_scan=_force_full_scan,
+                )
+                per_layer_stats[lid]["island_keys"].add(island_key)
+                if island_hit:
+                    per_layer_stats[lid]["island_cache_hits"] += 1
+                else:
+                    per_layer_stats[lid]["island_cache_misses"] += 1
+                if island_res["tiny_islands"]:
+                    tiny_islands = island_res["tiny_islands"]
+                    all_tpts = [pt for c in tiny_islands for pt in c]
+                    _record_raw(
+                        fi,
+                        _make_scene_diagnostic(
+                            code="disconnected-cluster",
+                            tier="tier3_heuristics",
+                            level="warn",
+                            qa_stage="QA-2",
+                            enforcement_class="detect",
+                            disposition="suspected_defect",
+                            severity="medium",
+                            confidence="medium",
+                            category="pixel_connectivity",
+                            layer=lid,
+                            coords=all_tpts,
+                            detection_method="8conn_small_island_scan",
+                            evidence={"island_count": len(tiny_islands), "island_sizes": [len(c) for c in tiny_islands], "main_components": island_res["big_cnt"]},
+                            message=(
+                                f"layer {lid!r}: {len(tiny_islands)} disconnected 1-3px opaque fragment(s) "
+                                f"beside {island_res['big_cnt']} main mass(es) (first at {tiny_islands[0][0]})."
+                            ),
+                            recommended_action="Verify whether fragments are intentional accents/foliage tips (declare in intentional_clusters or explicit connectivity_policy) or stray floating pixels.",
+                        ),
+                        full_pts=all_tpts,
+                        src_key=island_key,
+                    )
+
+                # Domain 1 (`layer_qa_cache`) covering QA-2a/c, QA-3, QA-4, QA-5
+                layer_mat_ex = mat_ex_global | mat_ex_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+                appear_pal_ex = appear_pal_fi_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+                appear_alpha_ex = appear_alpha_fi_by_layer.get(lid, np.zeros((h, w), dtype=bool))
+                if (meta.get("dither") or {}).get("dither_alpha") or any(o.get("kind") == "dither_pulse" and bool(o.get("dither_alpha", False)) for o in ops_raw):
+                    # Partial alpha caused by dither_alpha on layer
+                    appear_alpha_ex = appear_alpha_ex | ((arr[..., 3] > 0) & (arr[..., 3] < 255))
+                if not is_layer_raster_normal_full:
+                    appear_alpha_ex = appear_alpha_ex | ((arr[..., 3] > 0) & (arr[..., 3] < 255))
+                appear_dither_ex = np.zeros((h, w), dtype=bool)
+                for did_d, dm_d in detail_spec_by_id.items():
+                    if detail_nearest_root.get(did_d) == lid and detail_alters_dither_only.get(did_d, False) and did_d in world_details_fi:
+                        appear_dither_ex |= (world_details_fi[did_d][..., 3] > 0)
+
+                mat_ex_eff = layer_mat_ex | appear_pal_ex
+                layer_comp_ids = sorted(cid for cid, sc in comp_by_id.items() if sc.get("layer_id") == lid)
+                scoped_sec = [
+                    s for s in secondary_sources
+                    if lid in (s.get("affects_layers") or []) or bool(set(layer_comp_ids) & set(s.get("affects_components") or []))
+                ]
+                unscoped_sec = [s for s in secondary_sources if not s.get("affects_layers") and not s.get("affects_components")]
+
+                mat_strict_map = {mid: bool((mat_defs.get(mid) or {}).get("strict_palette", False)) for mid in sorted(tex_mats | set(mat_defs.keys()))}
+                mat_tex_conv = {mid: (mat_defs.get(mid) or {}).get("texture_conventions") for mid in sorted(tex_mats)}
+                mat_light_flags = {mid: (mat_defs.get(mid) or {}).get("surface_class") for mid in sorted(layer_mats)}
+                strict_here = bool(
+                    spec.get("color_mode") == "indexed"
+                    or vp_strict_palette
+                    or meta.get("strict_palette") is True
+                )
+                lqa_key = _cache_digest(
+                    "layer_qa",
+                    {
+                        "detector_version": SCENE_QA_DETECTOR_VERSION,
+                        "layer_id": lid,
+                        "kind": kind,
+                        "canvas_shape": [h, w],
+                        "offset": list(meta.get("offset") or [0, 0]),
+                        "blend_mode": bm,
+                        "base_opacity": base_op,
+                        "dither_cfg": meta.get("dither"),
+                        "mask_feathered": bool(meta.get("mask_feathered")),
+                        "operators_raw": ops_raw,
+                        "raster_hash": _array_digest(arr),
+                        "semantic_role": role_s,
+                        "palette_cfg": {
+                            "scene_pal_digest": scene_pal_digest,
+                            "strict_here": strict_here,
+                            "color_mode": spec.get("color_mode"),
+                        },
+                        "materials_cfg": {
+                            "assigned_mats": sorted(layer_mats),
+                            "sub_mats": sorted(layer_sub_mats.get(lid, set())),
+                            "global_mat_rgbs_digest": global_mat_rgbs_digest,
+                            "emissive_rgbs_digest": emissive_rgbs_digest,
+                            "mat_strict_map": mat_strict_map,
+                            "mat_tex_conventions": mat_tex_conv,
+                            "mat_light_flags": mat_light_flags,
+                        },
+                        "exempt_hashes": {
+                            "mat_ex": _array_digest(layer_mat_ex),
+                            "layer_orph_ex": _array_digest(layer_orph_ex),
+                            "appear_palette_ex": _array_digest(appear_pal_ex),
+                            "appear_alpha_ex": _array_digest(appear_alpha_ex),
+                            "appear_dither_ex": _array_digest(appear_dither_ex),
+                        },
+                        "rule_cfg": {
+                            "outline_mode": vp_outline_mode,
+                            "dither_policy": vp_dither_policy,
+                            "in_dither_layers": lid in vp_dither_layers,
+                            "in_no_dither_layers": lid in vp_no_dither_layers,
+                            "form_mode": vp_form_mode,
+                            "minimal_style": vp_minimal,
+                            "primary_light_cfg": [primary_light_dir, primary_light_vec, primary_light_pos],
+                            "layer_comp_ids": layer_comp_ids,
+                            "scoped_secondary_sources_cfg": scoped_sec,
+                            "unscoped_secondary_sources_cfg": unscoped_sec,
+                        },
+                    },
+                )
+                per_layer_stats[lid]["qa_keys"].add(lqa_key)
+
+                if lqa_key in layer_qa_cache:
+                    per_layer_stats[lid]["cache_hits"] += 1
+                    cached_f, cached_m = layer_qa_cache[lqa_key]
+                    if fi == eval_frames[0]:
+                        static_layer_metrics_f0[lid] = dict(cached_m)
+                    for cf in cached_f:
+                        _record_raw(fi, copy.deepcopy(cf), src_key=lqa_key)
+                    continue
+
+                per_layer_stats[lid]["cache_misses"] += 1
+                packed = _pack_rgb_u32(arr)
+                orph_mask = _orphan_mask_8conn(packed)
+                c00, c01, c10, c11 = packed[:-1, :-1], packed[:-1, 1:], packed[1:, :-1], packed[1:, 1:]
+                chk_grid = (c00 >= 0) & (c01 >= 0) & (c00 == c11) & (c01 == c10) & (c00 != c01)
+                chk_cnt = int(chk_grid.sum())
+
+                l_metrics_fi = {
+                    "kind": kind,
+                    "opaque_px": n_op,
+                    "orphans_8": int(orph_mask.sum()),
+                    "interior_orphans_8": int((orph_mask & all8_op).sum()),
+                    "checker_2x2": chk_cnt,
+                }
+                if fi == eval_frames[0]:
+                    static_layer_metrics_f0[lid] = dict(l_metrics_fi)
+
+                lqa_findings: List[Dict[str, Any]] = []
+                # Continuous whole-layer color modulation exemption (discrete remaps & explicit-palette dither are NOT exempt!)
+                has_whole_cont_appear = any(_op_alters_continuous_palette(o) for o in ops_raw if o.get("kind") != "pixel_pulse") or (
+                    meta.get("dither") is not None and not (meta.get("dither") or {}).get("palette")
+                )
+
+                # QA-2a: Palette Integrity
+                if scene_pal_rgb is not None and is_layer_raster_normal_full and (not has_whole_cont_appear):
+                    opaque_255 = (arr[..., 3] == 255) & (~appear_pal_ex)
+                    if opaque_255.any():
+                        pal_arr = np.fromiter(scene_pal_rgb, dtype=np.int32)
+                        off_mask = opaque_255 & (~np.isin(packed, pal_arr))
+                        if off_mask.any():
+                            oys, oxs = np.nonzero(off_mask)
+                            bad_pts = [(int(x), int(y)) for y, x in zip(oys.tolist(), oxs.tolist())]
+                            bad_hexes = sorted({_unpack_rgb_hex(int(v)) for v in np.unique(packed[off_mask]).tolist()})[:8]
+                            rec_p = _make_scene_diagnostic(
+                                code="scene-palette-violation" if strict_here else "scene-palette-drift",
+                                tier="tier2_contracts" if strict_here else "tier3_heuristics",
+                                level="fail" if strict_here else "warn",
+                                qa_stage="QA-2",
+                                enforcement_class="enforce" if strict_here else "detect",
+                                disposition="confirmed_violation" if strict_here else "suspected_defect",
+                                severity="high" if strict_here else "medium",
+                                confidence="high",
+                                category="palette_integrity",
+                                layer=lid,
+                                coords=bad_pts,
+                                detection_method="exact_rgb_palette_membership",
+                                evidence={"off_palette_px": len(bad_pts), "offending_colors": bad_hexes},
+                                message=(
+                                    f"layer {lid!r}: {len(bad_pts)} opaque pixel(s) "
+                                    + ("outside declared strict scene palette " if strict_here else "drift outside scene.palette ")
+                                    + f"({', '.join(bad_hexes[:4])})."
+                                ),
+                                recommended_action=(
+                                    "Remap off-palette pixels onto the declared scene palette or expand the palette explicitly."
+                                    if strict_here
+                                    else "Inspect whether off-palette colors are intentional RGBA grading or accidental quantization drift."
+                                ),
+                            )
+                            rec_p["_full_coords"] = bad_pts
+                            lqa_findings.append(rec_p)
+
+                # Partial Alpha Integrity
+                has_whole_alpha_op = "opacity_pulse" in ops_set or bool((meta.get("dither") or {}).get("dither_alpha")) or any(
+                    o.get("kind") == "dither_pulse" and bool(o.get("dither_alpha", False)) for o in ops_raw
+                )
+                if (
+                    kind in ("pgrid", "image", "sprite", "promoted_detail")
+                    and is_layer_raster_normal_full
+                    and (not bool(meta.get("mask_feathered")))
+                    and (not has_whole_alpha_op)
+                ):
+                    part_a = (arr[..., 3] > 0) & (arr[..., 3] < 255) & (~appear_alpha_ex)
+                    if part_a.any():
+                        pys, pxs = np.nonzero(part_a)
+                        ppts = [(int(x), int(y)) for y, x in zip(pys.tolist(), pxs.tolist())]
+                        rec_pa = _make_scene_diagnostic(
+                            code="unexpected-partial-alpha",
+                            tier="tier3_heuristics",
+                            level="warn",
+                            qa_stage="QA-2",
+                            enforcement_class="detect",
+                            disposition="suspected_defect",
+                            severity="medium",
+                            confidence="high",
+                            category="pixel_connectivity",
+                            layer=lid,
+                            coords=ppts,
+                            detection_method="crisp_layer_alpha_scan",
+                            evidence={"partial_alpha_px": len(ppts), "alpha_min": int(arr[..., 3][part_a].min()), "alpha_max": int(arr[..., 3][part_a].max())},
+                            message=f"layer {lid!r}: {len(ppts)} semi-transparent pixel(s) (alpha 1..254) on crisp pixel-art layer.",
+                            recommended_action="Confirm whether soft alpha is intended; otherwise snap layer edges to crisp 0/255 alpha.",
+                        )
+                        rec_pa["_full_coords"] = ppts
+                        lqa_findings.append(rec_pa)
+
+                # Broken single-color outer contour check
+                if vp_outline_mode == "single_color" and kind in ("pgrid", "image", "sprite") and n_op >= 24:
+                    ext_adj = op & (
+                        (~op_pad[:-2, 1:-1]) | (~op_pad[2:, 1:-1]) | (~op_pad[1:-1, :-2]) | (~op_pad[1:-1, 2:])
+                    )
+                    if ext_adj.any():
+                        border_vals, border_cnts = np.unique(packed[ext_adj], return_counts=True)
+                        dom_idx = int(np.argmax(border_cnts))
+                        dom_col = int(border_vals[dom_idx])
+                        dom_share = float(border_cnts[dom_idx]) / float(ext_adj.sum())
+                        if dom_share >= 0.70 and int(border_cnts[dom_idx]) >= 12:
+                            is_out = packed == dom_col
+                            out_pad = np.pad(is_out, 1, constant_values=False)
+                            flanked_h = out_pad[1:-1, :-2] & out_pad[1:-1, 2:]
+                            flanked_v = out_pad[:-2, 1:-1] & out_pad[2:, 1:-1]
+                            gap_mask = ext_adj & (~is_out) & (flanked_h | flanked_v) & (~layer_orph_ex)
+                            if gap_mask.any():
+                                gys, gxs = np.nonzero(gap_mask)
+                                gpts = [(int(x), int(y)) for y, x in zip(gys.tolist(), gxs.tolist())]
+                                rec_bc = _make_scene_diagnostic(
+                                    code="broken-contour",
+                                    tier="tier3_heuristics",
+                                    level="warn",
+                                    qa_stage="QA-2",
+                                    enforcement_class="detect",
+                                    disposition="suspected_defect",
+                                    severity="medium",
+                                    confidence="medium",
+                                    category="pixel_connectivity",
+                                    layer=lid,
+                                    coords=gpts,
+                                    detection_method="single_color_outline_continuity",
+                                    evidence={"outline_color": _unpack_rgb_hex(dom_col), "outline_coverage": round(dom_share, 3), "gap_px": len(gpts)},
+                                    message=f"layer {lid!r}: {len(gpts)} 1px gap(s) in single-color outline {_unpack_rgb_hex(dom_col)} (first at {gpts[0]}).",
+                                    recommended_action="Close accidental contour breaks or switch outline_mode to 'selective' if open highlights are intentional.",
+                                )
+                                rec_bc["_full_coords"] = gpts
+                                lqa_findings.append(rec_bc)
+
+                # QA-2c: Material-color & contamination on layer
+                layer_allowed_rgb: Optional[Set[int]] = None
+                if layer_mats:
+                    allowed_union: Set[int] = set()
+                    for mid in layer_mats | layer_sub_mats.get(lid, set()):
+                        allowed_union.update(mat_rgbs.get(mid, set()))
+                    if allowed_union:
+                        layer_allowed_rgb = allowed_union
+
+                if layer_mats and is_layer_raster_normal_full and (not has_whole_cont_appear):
+                    for mf in _eval_region_material_and_contamination(
+                        arr=arr,
+                        packed=packed,
+                        region_mask=op,
+                        assigned_mats=layer_mats,
+                        allowed_mats_for_union=layer_mats | layer_sub_mats.get(lid, set()),
+                        mat_rgbs=mat_rgbs,
+                        mat_defs=mat_defs,
+                        mat_exempt_mask=mat_ex_eff,
+                        layer_id=lid,
+                        component_id=None,
+                        entity_label=f"layer {lid!r}",
+                    ):
+                        lqa_findings.append(mf)
+
+                # Orphan Color Pixel detection (exact R=1 delta rescan)
+                if (
+                    kind in ("pgrid", "image", "sprite", "promoted_detail")
+                    and is_layer_raster_normal_full
+                    and (not dither_exempt)
+                    and (not ordered_dither_active)
+                    and role_s not in ("sky", "vfx")
+                ):
+                    cand_orph = orph_mask & (nbr_op_cnt >= 3) & (~layer_orph_ex) & (~appear_pal_ex)
+                    orph_cfg_sig = _cache_digest(
+                        "orph_cfg",
+                        {
+                            "allowed": sorted(layer_allowed_rgb) if layer_allowed_rgb is not None else None,
+                            "global_mats": global_mat_rgbs_digest,
+                        },
+                    )
+                    orph_f, new_orph_st, used_d_orph = _evaluate_orphan_pixels_delta_or_full(
+                        lid=lid,
+                        h=h,
+                        w=w,
+                        arr=arr,
+                        op=op,
+                        packed=packed,
+                        orph_mask=orph_mask,
+                        all8_op=all8_op,
+                        nbr_op_cnt=nbr_op_cnt,
+                        cand_orph=cand_orph,
+                        layer_orph_ex=layer_orph_ex,
+                        appear_pal_ex=appear_pal_ex,
+                        layer_allowed_rgb=layer_allowed_rgb,
+                        rgb_to_mats=rgb_to_mats,
+                        cfg_sig=orph_cfg_sig,
+                        prev_state=prev_orph_state.get(lid),
+                        force_full_scan=_force_full_scan,
+                    )
+                    prev_orph_state[lid] = new_orph_st
+                    if used_d_orph:
+                        per_layer_stats[lid]["delta_rescans"] += 1
+                    else:
+                        per_layer_stats[lid]["full_scans"] += 1
+                    if orph_f is not None:
+                        lqa_findings.append(orph_f)
+                else:
+                    per_layer_stats[lid]["full_scans"] += 1
+
+                # QA-3: Checkerboard & Periodic Repetition
+                chk_dither_exempt = dither_exempt or has_dither_cfg_or_op
+                if kind in ("pgrid", "image", "sprite", "promoted_detail") and is_layer_raster_normal_full and (dither_forbidden or (not chk_dither_exempt)) and chk_cnt > 0:
+                    chk_grid_eff = chk_grid
+                    if appear_dither_ex.any():
+                        ad_tile = appear_dither_ex[:-1, :-1] & appear_dither_ex[:-1, 1:] & appear_dither_ex[1:, :-1] & appear_dither_ex[1:, 1:]
+                        chk_grid_eff = chk_grid & (~ad_tile)
+                    eff_chk_cnt = int(chk_grid_eff.sum())
+                    trigger_chk = False
+                    chk_disp = "suspected_defect"
+                    chk_reason = ""
+                    if dither_forbidden and eff_chk_cnt >= 12:
+                        trigger_chk = True
+                        chk_reason = "no_dither_layers / material forbids dithering"
+                    elif vp_dither_policy == "none" and eff_chk_cnt >= max(16, int(n_op * 0.08)):
+                        trigger_chk = True
+                        chk_reason = "dither_policy='none'"
+                    elif vp_dither_policy == "selective":
+                        chk_comps = connected_components_mask(chk_grid_eff, 8)
+                        biggest_2d = 0
+                        for cc in chk_comps:
+                            cbb = _coords_bbox(cc)
+                            if cbb and (cbb[2] + 1) >= 4 and (cbb[3] + 1) >= 4:
+                                biggest_2d = max(biggest_2d, len(cc))
+                        if biggest_2d >= 32 and (biggest_2d >= 128 or (biggest_2d / float(max(1, n_op))) >= 0.12):
+                            trigger_chk = True
+                            chk_disp = "review_required"
+                            chk_reason = f"large 2D checkerboard patch ({biggest_2d} tiles) under dither_policy='selective'"
+                    if trigger_chk:
+                        cys, cxs = np.nonzero(chk_grid_eff)
+                        cpts = [(int(x), int(y)) for y, x in zip(cys.tolist(), cxs.tolist())]
+                        raw_bb = _coords_bbox(cpts)
+                        chk_bb = [raw_bb[0], raw_bb[1], raw_bb[2] + 1, raw_bb[3] + 1] if raw_bb else None
+                        rec_chk = _make_scene_diagnostic(
+                            code="excessive-checkerboard",
+                            tier="tier3_heuristics",
+                            level="warn",
+                            qa_stage="QA-3",
+                            enforcement_class="detect",
+                            disposition=chk_disp,
+                            severity="medium",
+                            confidence="high" if dither_forbidden else "medium",
+                            category="texture_dithering",
+                            layer=lid,
+                            coords=cpts,
+                            bbox=chk_bb,
+                            detection_method="2x2_checkerboard_density",
+                            evidence={"checker_2x2_tiles": eff_chk_cnt, "opaque_px": n_op, "ratio": round(eff_chk_cnt / float(n_op), 4), "policy": vp_dither_policy, "reason": chk_reason},
+                            message=f"layer {lid!r}: {eff_chk_cnt} 2x2 checkerboard tiles detected ({chk_reason}).",
+                            recommended_action="Replace unintended checkerboard fill with form-following pixel clusters, or declare intentional dithering via layer dither / visual_plan.pixel_grammar.dither_layers.",
+                        )
+                        rec_chk["_full_coords"] = cpts
+                        lqa_findings.append(rec_chk)
+
+                if kind in ("pgrid", "image", "sprite") and is_layer_raster_normal_full and (not dither_exempt) and (not ordered_dither_active) and (not mat_rep_allowed) and n_op >= 128:
+                    lbb = _mask_bbox(op)
+                    n_uniq_cols = int(len(np.unique(packed[op])))
+                    if lbb and lbb[2] >= 16 and lbb[3] >= 16 and n_uniq_cols >= 2:
+                        h_diff = np.zeros((h, w), dtype=bool)
+                        h_diff[:, :-1] |= op[:, :-1] & op[:, 1:] & (packed[:, :-1] != packed[:, 1:])
+                        h_diff[:, 1:] |= h_diff[:, :-1]
+                        v_diff = np.zeros((h, w), dtype=bool)
+                        v_diff[:-1, :] |= op[:-1, :] & op[1:, :] & (packed[:-1, :] != packed[1:, :])
+                        v_diff[1:, :] |= v_diff[:-1, :]
+                        chk_full = np.zeros((h, w), dtype=bool)
+                        chk_full[:-1, :-1] |= chk_grid
+                        chk_full[:-1, 1:] |= chk_grid
+                        chk_full[1:, :-1] |= chk_grid
+                        chk_full[1:, 1:] |= chk_grid
+                        tex_edge = all8_op & (h_diff | v_diff) & (~chk_full)
+                        tbb = _mask_bbox(tex_edge)
+                        if tbb and tbb[2] >= 6 and tbb[3] >= 6 and int(tex_edge.sum()) >= 48:
+                            best_match = 0.0
+                            best_shift: Optional[Tuple[int, int]] = None
+                            best_overlap = 0
+                            for dx, dy in ((2, 0), (3, 0), (4, 0), (0, 2), (0, 3), (0, 4), (2, 2), (3, 3), (4, 4)):
+                                a_p = packed[: h - dy, : w - dx]
+                                b_p = packed[dy:, dx:]
+                                a_e = tex_edge[: h - dy, : w - dx]
+                                b_e = tex_edge[dy:, dx:]
+                                if dx > 0 and dy == 0:
+                                    axis_var = h_diff[: h - dy, : w - dx]
+                                elif dy > 0 and dx == 0:
+                                    axis_var = v_diff[: h - dy, : w - dx]
+                                else:
+                                    axis_var = h_diff[: h - dy, : w - dx] & v_diff[: h - dy, : w - dx]
+                                ov = a_e & b_e & axis_var
+                                ov_n = int(ov.sum())
+                                if ov_n < 48:
+                                    continue
+                                ratio = float((a_p[ov] == b_p[ov]).sum()) / float(ov_n)
+                                if ratio > best_match:
+                                    best_match = ratio
+                                    best_shift = (dx, dy)
+                                    best_overlap = ov_n
+                            if best_shift is not None and best_match >= 0.85:
+                                lqa_findings.append(_make_scene_diagnostic(
+                                    code="repetitive-texture-pattern",
+                                    tier="tier3_heuristics",
+                                    level="warn",
+                                    qa_stage="QA-3",
+                                    enforcement_class="detect",
+                                    disposition="review_required",
+                                    severity="low",
+                                    confidence="medium",
+                                    category="texture_dithering",
+                                    layer=lid,
+                                    bbox=tbb,
+                                    detection_method="periodic_shift_self_similarity",
+                                    evidence={"period_dx_dy": list(best_shift), "match_ratio": round(best_match, 3), "compared_edge_px": best_overlap},
+                                    message=(
+                                        f"layer {lid!r}: high periodic texture self-similarity ({best_match:.0%} at shift {best_shift}) "
+                                        f"across {best_overlap} interior texture pixel(s)."
+                                    ),
+                                    recommended_action="Visually review whether the repeating motif is intentional architectural/material structure (set texture_conventions.allow_repetition=true) or mechanical stamp noise.",
+                                ))
+
+                # QA-4: Spatial Detail Distribution
+                if (
+                    kind in ("pgrid", "image", "sprite")
+                    and is_layer_raster_normal_full
+                    and role_s not in ("sky", "cloud", "atmosphere")
+                    and vp_form_mode != "flat_cel"
+                    and (not vp_minimal)
+                    and (not dither_exempt)
+                    and (not ordered_dither_active)
+                    and n_op >= 256
+                ):
+                    cell = 16 if (w >= 128 and h >= 128) else 8
+                    cell_densities: Dict[Tuple[int, int], float] = {}
+                    for cy in range(0, h - cell + 1, cell):
+                        for cx in range(0, w - cell + 1, cell):
+                            sub_op = op[cy : cy + cell, cx : cx + cell]
+                            if int(sub_op.sum()) < int(0.75 * cell * cell):
+                                continue
+                            sub_p = packed[cy : cy + cell, cx : cx + cell]
+                            eh_v = sub_op[:, :-1] & sub_op[:, 1:]
+                            ev_v = sub_op[:-1, :] & sub_op[1:, :]
+                            denom = int(eh_v.sum()) + int(ev_v.sum())
+                            if denom <= 0:
+                                continue
+                            diffs = int((eh_v & (sub_p[:, :-1] != sub_p[:, 1:])).sum()) + int((ev_v & (sub_p[:-1, :] != sub_p[1:, :])).sum())
+                            cell_densities[(cx // cell, cy // cell)] = diffs / float(denom)
+
+                    if len(cell_densities) >= 6:
+                        zero_cells = [k for k, v in cell_densities.items() if v <= 0.01]
+                        dense_cells = [k for k, v in cell_densities.items() if v >= 0.35]
+                        if len(zero_cells) >= 2 and len(dense_cells) >= 2:
+                            max_adj_jump = 0.0
+                            for (gx, gy), dv in cell_densities.items():
+                                for nx_c, ny_c in ((gx + 1, gy), (gx, gy + 1)):
+                                    if (nx_c, ny_c) in cell_densities:
+                                        max_adj_jump = max(max_adj_jump, abs(dv - cell_densities[(nx_c, ny_c)]))
+                            flat_share = len(zero_cells) / float(len(cell_densities))
+                            if max_adj_jump >= 0.35 or flat_share >= 0.25:
+                                z_pts = [(gx * cell, gy * cell) for gx, gy in zero_cells]
+                                d_pts = [(gx * cell, gy * cell) for gx, gy in dense_cells]
+                                z_bb = [min(p[0] for p in z_pts), min(p[1] for p in z_pts), max(p[0] for p in z_pts) - min(p[0] for p in z_pts) + cell, max(p[1] for p in z_pts) - min(p[1] for p in z_pts) + cell]
+                                d_bb = [min(p[0] for p in d_pts), min(p[1] for p in d_pts), max(p[0] for p in d_pts) - min(p[0] for p in d_pts) + cell, max(p[1] for p in d_pts) - min(p[1] for p in d_pts) + cell]
+                                lqa_findings.append(_make_scene_diagnostic(
+                                    code="uneven-detail-distribution",
+                                    tier="tier3_heuristics",
+                                    level="warn",
+                                    qa_stage="QA-4",
+                                    enforcement_class="detect",
+                                    disposition="review_required",
+                                    severity="low",
+                                    confidence="low",
+                                    category="spatial_coherence",
+                                    layer=lid,
+                                    bbox=z_bb,
+                                    detection_method="regional_edge_density_variance",
+                                    evidence={
+                                        "cell_px": cell,
+                                        "evaluated_cells": len(cell_densities),
+                                        "flat_cells": len(zero_cells),
+                                        "dense_cells": len(dense_cells),
+                                        "max_adjacent_jump": round(max_adj_jump, 3),
+                                        "flat_region_bbox": z_bb,
+                                        "dense_region_bbox": d_bb,
+                                    },
+                                    message=(
+                                        f"layer {lid!r}: stark detail-density contrast within same plane "
+                                        f"({len(zero_cells)} flat vs {len(dense_cells)} dense {cell}x{cell} cells; max adjacent jump={max_adj_jump:.2f})."
+                                    ),
+                                    recommended_action="Visually confirm whether the low-detail region is intentional negative space or an underdeveloped area needing terrain/form detail.",
+                                ))
+
+                # QA-5: Global Lighting Direction Diagnostic (uses scoped & unscoped secondary lights cleanly)
+                eff_light_vec = primary_light_vec
+                if (
+                    (eff_light_vec is not None or primary_light_pos is not None)
+                    and kind in ("pgrid", "image", "sprite")
+                    and role_s not in _NON_LIGHT_CHECK_ROLES
+                    and not any((mat_defs.get(mid) or {}).get("surface_class") in _NON_LIGHT_CHECK_SURFACES for mid in layer_mats)
+                ):
+                    if not scoped_sec:
+                        interior_l = all8_op.copy()
+                        if emissive_rgbs:
+                            em_arr = np.fromiter(emissive_rgbs, dtype=np.int32)
+                            interior_l &= ~np.isin(packed, em_arr)
+                        if int(interior_l.sum()) >= 64:
+                            ys_l, xs_l = np.nonzero(interior_l)
+                            rgb_l = arr[ys_l, xs_l, :3].astype(np.float64)
+                            lumas = 0.2126 * rgb_l[:, 0] + 0.7152 * rgb_l[:, 1] + 0.0722 * rgb_l[:, 2]
+                            if float(np.std(lumas)) >= 12.0:
+                                cx_l, cy_l = float(xs_l.mean()), float(ys_l.mean())
+                                if eff_light_vec is None and primary_light_pos is not None:
+                                    dxp, dyp = primary_light_pos[0] - cx_l, primary_light_pos[1] - cy_l
+                                    magp = float(np.hypot(dxp, dyp))
+                                    if magp > 1e-6:
+                                        eff_light_vec = (dxp / magp, dyp / magp)
+                                if eff_light_vec is not None:
+                                    lx, ly = eff_light_vec
+                                    proj = (xs_l.astype(np.float64) - cx_l) * lx + (ys_l.astype(np.float64) - cy_l) * ly
+                                    q_hi = float(np.percentile(proj, 70))
+                                    q_lo = float(np.percentile(proj, 30))
+                                    lit_m = proj >= q_hi
+                                    shd_m = proj <= q_lo
+                                    lit_luma = float(lumas[lit_m].mean()) if lit_m.any() else float(lumas.mean())
+                                    shd_luma = float(lumas[shd_m].mean()) if shd_m.any() else float(lumas.mean())
+                                    if lit_luma + 28.0 < shd_luma:
+                                        shd_cx = float(xs_l[shd_m].mean()) if shd_m.any() else cx_l
+                                        shd_cy = float(ys_l[shd_m].mean()) if shd_m.any() else cy_l
+                                        ibb = _mask_bbox(interior_l) or [0, 0, w, h]
+                                        max_prox = float(max(ibb[2], ibb[3])) * 1.5
+                                        explained_by_local = False
+                                        for src in unscoped_sec:
+                                            pos_s = src.get("position")
+                                            if isinstance(pos_s, list) and len(pos_s) == 2:
+                                                sx, sy = float(pos_s[0]), float(pos_s[1])
+                                                d_shd = float(np.hypot(sx - shd_cx, sy - shd_cy))
+                                                d_lit = float(np.hypot(sx - cx_l, sy - cy_l))
+                                                if d_shd <= d_lit and d_shd <= max_prox:
+                                                    explained_by_local = True
+                                                    break
+                                            sdir = src.get("direction")
+                                            sec_vec: Optional[Tuple[float, float]] = None
+                                            if isinstance(sdir, str) and sdir in _LIGHT_DIR_VECTORS:
+                                                sec_vec = _LIGHT_DIR_VECTORS[sdir]
+                                            elif isinstance(sdir, list) and len(sdir) == 2:
+                                                smag = float(np.hypot(float(sdir[0]), float(sdir[1])))
+                                                if smag > 0:
+                                                    sec_vec = (float(sdir[0]) / smag, float(sdir[1]) / smag)
+                                            if sec_vec is not None and (sec_vec[0] * lx + sec_vec[1] * ly) < 0.0:
+                                                explained_by_local = True
+                                                break
+                                        if not explained_by_local:
+                                            lqa_findings.append(_make_scene_diagnostic(
+                                                code="lighting-direction-mismatch",
+                                                tier="tier3_heuristics",
+                                                level="warn",
+                                                qa_stage="QA-5",
+                                                enforcement_class="detect",
+                                                disposition="review_required",
+                                                severity="medium",
+                                                confidence="medium",
+                                                category="lighting_integrity",
+                                                layer=lid,
+                                                bbox=ibb,
+                                                detection_method="primary_light_luminance_projection",
+                                                evidence={
+                                                    "primary_light_dir": primary_light_dir,
+                                                    "lit_side_mean_luma": round(lit_luma, 1),
+                                                    "shadow_side_mean_luma": round(shd_luma, 1),
+                                                },
+                                                message=(
+                                                    f"layer {lid!r}: volumetric luminance opposes primary light_dir={primary_light_dir!r} "
+                                                    f"(lit_side={lit_luma:.1f} vs shadow_side={shd_luma:.1f})."
+                                                ),
+                                                recommended_action="Re-align highlight/shadow clusters with the scene lighting contract or declare any intentional secondary/emissive light source in palette_light.lighting.sources.",
+                                            ))
+
+                layer_qa_cache[lqa_key] = (copy.deepcopy(lqa_findings), l_metrics_fi)
+                for lqf in lqa_findings:
+                    _record_raw(fi, copy.deepcopy(lqf), src_key=lqa_key)
+
+        # -------------------------------------------------------------------
+        # Phase 2: Component, Detail & Attachment QA on Frame `fi` (Domains 4 & 5)
+        # -------------------------------------------------------------------
+        if visual_plan and comp_by_id:
+            foreign_boundary_digest = _cache_digest(
+                "foreign_bnds",
+                [
+                    (ocid, sorted(comp_assigned_mats.get(ocid, set())), _array_digest(om))
+                    for ocid, om in sorted(comp_masks_fi.items())
+                    if comp_assigned_mats.get(ocid)
+                ],
+            )
+            for cid, sc in sorted(comp_by_id.items()):
+                cmats = comp_assigned_mats.get(cid, set())
+                lid = sc.get("layer_id")
+                did = sc.get("detail_id")
+                cmask = comp_masks_fi.get(cid)
+                if not cmats or cmask is None or (not cmask.any()):
+                    continue
+                arr_c: Optional[np.ndarray] = None
+                eff_lid = lid
+                if did and did in world_details_fi:
+                    arr_c = world_details_fi[did]
+                    eff_lid = eff_lid or detail_nearest_root.get(did) or detail_owner_layer.get(did)
+                    is_comp_exempt = bool(detail_self_exempt_color.get(did, False))
+                elif lid and lid in discrete_layer_frames_fi:
+                    arr_c = discrete_layer_frames_fi[lid]
+                    is_comp_exempt = bool(
+                        appear_pal_fi_by_layer.get(lid, np.zeros((h, w), dtype=bool)).any()
+                        and False  # whole-layer modulation handled per-pixel via mat_ex; continuous whole-layer ops exempt below
+                    )
+                    lmeta_c = meta_by_id.get(lid) or {}
+                    is_comp_exempt = bool(
+                        any(_op_alters_continuous_palette(o) for o in (lmeta_c.get("operators_raw") or []) if o.get("kind") != "pixel_pulse")
+                        or (lmeta_c.get("dither") is not None and not (lmeta_c.get("dither") or {}).get("palette"))
+                    )
+                else:
+                    is_comp_exempt = False
+
+                if arr_c is None:
+                    continue
+                c_mat_ex = mat_ex_global | (mat_ex_by_layer.get(eff_lid, np.zeros((h, w), dtype=bool)) if eff_lid else np.zeros((h, w), dtype=bool))
+                if eff_lid and eff_lid in appear_pal_fi_by_layer:
+                    c_mat_ex = c_mat_ex | appear_pal_fi_by_layer[eff_lid]
+
+                c_reg_key = _cache_digest(
+                    "region_mat",
+                    {
+                        "detector_version": SCENE_QA_DETECTOR_VERSION,
+                        "entity_kind": "component",
+                        "entity_id": cid,
+                        "layer_id": eff_lid,
+                        "detail_id": did,
+                        "region_mask_hash": _array_digest(cmask),
+                        "source_raster_hash": _array_digest(arr_c),
+                        "assigned_mats_cfg": [sorted(cmats), [bool((mat_defs.get(mid) or {}).get("strict_palette", False)) for mid in sorted(cmats)]],
+                        "global_mat_rgbs_digest": global_mat_rgbs_digest,
+                        "mat_ex_hash": _array_digest(c_mat_ex),
+                        "foreign_boundary_digest": foreign_boundary_digest,
+                        "exempt_palette_flag": is_comp_exempt,
+                    },
+                )
+                if c_reg_key in region_mat_cache:
+                    region_mat_hits += 1
+                    rm_res = region_mat_cache[c_reg_key]
+                else:
+                    region_mat_misses += 1
+                    if is_comp_exempt:
+                        rm_res = []
+                    else:
+                        rm_res = _eval_region_material_and_contamination(
+                            arr=arr_c,
+                            packed=_pack_rgb_u32(arr_c),
+                            region_mask=cmask,
+                            assigned_mats=cmats,
+                            allowed_mats_for_union=cmats,
+                            mat_rgbs=mat_rgbs,
+                            mat_defs=mat_defs,
+                            mat_exempt_mask=c_mat_ex,
+                            layer_id=eff_lid,
+                            component_id=cid,
+                            entity_label=f"component {cid!r}",
+                            comp_masks=comp_masks_fi,
+                            comp_assigned_mats=comp_assigned_mats,
+                        )
+                    region_mat_cache[c_reg_key] = copy.deepcopy(rm_res)
+                for rmf in rm_res:
+                    _record_raw(fi, copy.deepcopy(rmf), src_key=c_reg_key)
+
+        if visual_plan and detail_assigned_mats and world_details_fi:
+            for did, dmats in sorted(detail_assigned_mats.items()):
+                if not dmats or did not in world_details_fi:
+                    continue
+                d_arr = world_details_fi[did]
+                d_op = d_arr[..., 3] > 0
+                if not d_op.any():
+                    continue
+                owner_lid = detail_nearest_root.get(did) or detail_owner_layer.get(did)
+                d_mat_ex = mat_ex_global | mat_ex_by_layer.get(did, np.zeros((h, w), dtype=bool))
+                if owner_lid and owner_lid in mat_ex_by_layer:
+                    d_mat_ex = d_mat_ex | mat_ex_by_layer[owner_lid]
+                is_det_exempt = bool(detail_self_exempt_color.get(did, False))
+                d_reg_key = _cache_digest(
+                    "region_mat",
+                    {
+                        "detector_version": SCENE_QA_DETECTOR_VERSION,
+                        "entity_kind": "detail",
+                        "entity_id": did,
+                        "layer_id": owner_lid,
+                        "detail_id": did,
+                        "region_mask_hash": _array_digest(d_op),
+                        "source_raster_hash": _array_digest(d_arr),
+                        "assigned_mats_cfg": [sorted(dmats), [bool((mat_defs.get(mid) or {}).get("strict_palette", False)) for mid in sorted(dmats)]],
+                        "global_mat_rgbs_digest": global_mat_rgbs_digest,
+                        "mat_ex_hash": _array_digest(d_mat_ex),
+                        "foreign_boundary_digest": None,
+                        "exempt_palette_flag": is_det_exempt,
+                    },
+                )
+                if d_reg_key in region_mat_cache:
+                    region_mat_hits += 1
+                    drm_res = region_mat_cache[d_reg_key]
+                else:
+                    region_mat_misses += 1
+                    if is_det_exempt:
+                        drm_res = []
+                    else:
+                        drm_res = _eval_region_material_and_contamination(
+                            arr=d_arr,
+                            packed=_pack_rgb_u32(d_arr),
+                            region_mask=d_op,
+                            assigned_mats=dmats,
+                            allowed_mats_for_union=dmats,
+                            mat_rgbs=mat_rgbs,
+                            mat_defs=mat_defs,
+                            mat_exempt_mask=d_mat_ex,
+                            layer_id=owner_lid,
+                            component_id=did,
+                            entity_label=f"detail {did!r}",
+                        )
+                    region_mat_cache[d_reg_key] = copy.deepcopy(drm_res)
+                for drf in drm_res:
+                    _record_raw(fi, copy.deepcopy(drf), src_key=d_reg_key)
+
+        if visual_plan:
+            def _resolve_entity_mask_fi(ent_id: str) -> Optional[np.ndarray]:
+                if ent_id in comp_masks_fi:
+                    return comp_masks_fi[ent_id]
+                if ent_id in world_details_fi:
+                    return world_details_fi[ent_id][..., 3] > 0
+                if layer_frames and ent_id in layer_frames and layer_frames[ent_id]:
+                    return np.asarray(_get_f(layer_frames[ent_id], fi), dtype=np.uint8)[..., 3] > 0
+                return None
+
+            for att in visual_plan.get("structural_attachments") or []:
+                aid = str(att["id"])
+                ch_id = str(att["child"])
+                pa_id = str(att["parent"])
+                rel = str(att.get("relation", "attached_to"))
+                min_c = int(att.get("min_contact_px", 1))
+                max_g = int(att.get("max_gap_px", 1))
+                cm = _resolve_entity_mask_fi(ch_id)
+                pm = _resolve_entity_mask_fi(pa_id)
+                a_key = _cache_digest(
+                    "attach",
+                    {
+                        "detector_version": SCENE_QA_DETECTOR_VERSION,
+                        "attach_id": aid,
+                        "child_id": ch_id,
+                        "parent_id": pa_id,
+                        "relation": rel,
+                        "min_contact_px": min_c,
+                        "max_gap_px": max_g,
+                        "child_mask_hash": _array_digest(cm) if cm is not None else None,
+                        "parent_mask_hash": _array_digest(pm) if pm is not None else None,
+                    },
+                )
+                if a_key in attach_cache:
+                    attach_hits += 1
+                    att_f = attach_cache[a_key]
+                else:
+                    attach_misses += 1
+                    att_f = None
+                    if cm is None or pm is None or (not cm.any()) or (not pm.any()):
+                        att_f = _make_scene_diagnostic(
+                            code="structural-attachment-broken",
+                            tier="tier2_contracts",
+                            level="fail",
+                            qa_stage="QA-1",
+                            enforcement_class="enforce",
+                            disposition="confirmed_violation",
+                            severity="high",
+                            confidence="high",
+                            category="structural_integrity",
+                            component=aid,
+                            bbox=_mask_bbox(cm) if (cm is not None and cm.any()) else (_mask_bbox(pm) if (pm is not None and pm.any()) else None),
+                            detection_method="structural_mask_contact",
+                            evidence={
+                                "child": ch_id,
+                                "parent": pa_id,
+                                "relation": rel,
+                                "child_px": int(cm.sum()) if cm is not None else 0,
+                                "parent_px": int(pm.sum()) if pm is not None else 0,
+                            },
+                            message=f"attachment {aid!r} ({ch_id} {rel} {pa_id}): missing or empty component pixels.",
+                            recommended_action="Ensure both attached components exist and contain opaque pixels in the scene.",
+                        )
+                    else:
+                        dil = _dilate_8(pm, max_g + 1)
+                        contact_mask = cm & dil
+                        contact_px = int(contact_mask.sum())
+                        if contact_px < min_c:
+                            att_f = _make_scene_diagnostic(
+                                code="structural-attachment-broken",
+                                tier="tier2_contracts",
+                                level="fail",
+                                qa_stage="QA-1",
+                                enforcement_class="enforce",
+                                disposition="confirmed_violation",
+                                severity="high",
+                                confidence="high",
+                                category="structural_integrity",
+                                component=aid,
+                                bbox=_mask_bbox(cm),
+                                detection_method="structural_mask_contact",
+                                evidence={
+                                    "child": ch_id,
+                                    "parent": pa_id,
+                                    "relation": rel,
+                                    "contact_px": contact_px,
+                                    "min_contact_px": min_c,
+                                    "max_gap_px": max_g,
+                                    "child_bbox": _mask_bbox(cm),
+                                    "parent_bbox": _mask_bbox(pm),
+                                },
+                                message=(
+                                    f"attachment {aid!r} ({ch_id} {rel} {pa_id}): found {contact_px} contact px "
+                                    f"within gap<={max_g}px (required >= {min_c}px)."
+                                ),
+                                recommended_action="Reconnect the floating or misaligned child structure to its supporting parent or adjust grounding contact.",
+                            )
+                    attach_cache[a_key] = copy.deepcopy(att_f) if att_f is not None else None
+                if att_f is not None:
+                    _record_raw(fi, copy.deepcopy(att_f), src_key=a_key)
+
+        # -------------------------------------------------------------------
+        # Phase 3: Hole Composite-Occlusion Annotation (Domain 3) + QA-6 Compositing
+        # -------------------------------------------------------------------
+        # Higher-stack opaque masks (normal blend & eff_opacity_fi == 255 & alpha == 255)
+        higher_opaque_info: List[Tuple[str, int, str, str, int, np.ndarray, np.ndarray]] = [
+            (
+                v["id"],
+                v["stack_idx"],
+                v["kind"],
+                v["blend_mode"],
+                v["eff_opacity"],
+                v["arr"][..., 3] > 0,
+                (v["arr"][..., 3] == 255) if (v["blend_mode"] == "normal" and v["eff_opacity"] == 255) else np.zeros((h, w), dtype=bool),
+            )
+            for v in visible_stack_fi
+            if v["eff_opacity"] > 0
+        ]
+
+        for v in visible_stack_fi:
+            lid = v["id"]
+            if lid not in layer_hole_results_fi:
+                continue
+            hole_key, hole_res = layer_hole_results_fi[lid]
+            confirmed = hole_res["confirmed_pinholes"]
+            ambig_own = hole_res["ambiguous_ownership_pinholes"]
+            unver_dither = hole_res["unverified_dither_alpha_pinholes"]
+            if (not confirmed) and (not ambig_own) and (not unver_dither):
+                continue
+
+            self_sidx = v["stack_idx"]
+            self_eff_op = int(v["eff_opacity"])
+            higher_items = [it for it in higher_opaque_info if it[1] > self_sidx]
+            higher_sig = [
+                (it[0], it[1], it[2], it[3], it[4], _array_digest(it[5]), _array_digest(it[6]))
+                for it in higher_items
+            ]
+            hocc_key = _cache_digest(
+                "hole_occ",
+                {
+                    "detector_version": SCENE_QA_DETECTOR_VERSION,
+                    "layer_id": lid,
+                    "layer_hole_key": hole_key,
+                    "self_eff_opacity_fi": self_eff_op,
+                    "higher_stack_occlusion_digest": higher_sig,
+                },
+            )
+            if hocc_key in hole_occlusion_cache:
+                hole_occ_hits += 1
+                cached_occ = hole_occlusion_cache[hocc_key]
+                for rec_c, fev_extra in cached_occ:
+                    rc = copy.deepcopy(rec_c)
+                    rc["_vis_coords"] = list(fev_extra["vis"])
+                    rc["_occ_coords"] = list(fev_extra["occ"])
+                    _record_raw(fi, rc, full_pts=fev_extra["all"], src_key=hocc_key)
+                continue
+
+            hole_occ_misses += 1
+            higher_opaque = np.zeros((h, w), dtype=bool)
+            for it in higher_items:
+                higher_opaque |= it[6]
+
+            is_translucent_or_non_normal = (hole_res["blend_mode"] != "normal") or (int(hole_res["base_opacity"]) < 255)
+            bucket_defs = [
+                ("confirmed", confirmed),
+                ("ambiguous_ownership", ambig_own),
+                ("unverified_dither_provenance", unver_dither),
+            ]
+            emitted_cache_list: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+            for bkind, bholes in bucket_defs:
+                if not bholes:
+                    continue
+                unoccluded_holes: List[List[Tuple[int, int]]] = []
+                occluded_holes: List[List[Tuple[int, int]]] = []
+                exposed_pts: List[Tuple[int, int]] = []
+                occluded_pts: List[Tuple[int, int]] = []
+                occ_layers_set: Set[str] = set()
+
+                for tc in bholes:
+                    has_exp = False
+                    for x, y in tc:
+                        is_cov = (self_eff_op == 0) or bool(higher_opaque[y, x])
+                        if is_cov:
+                            occluded_pts.append((x, y))
+                            for h_id, _, _, _, _, _, h_op255 in higher_items:
+                                if h_op255[y, x]:
+                                    occ_layers_set.add(h_id)
+                        else:
+                            has_exp = True
+                            exposed_pts.append((x, y))
+                    if has_exp and self_eff_op > 0:
+                        unoccluded_holes.append(tc)
+                    else:
+                        occluded_holes.append(tc)
+
+                if self_eff_op == 0:
+                    vis_status = "layer_transparent_on_frame"
+                    vis_in_comp = False
+                    vis_hole_cnt = 0
+                    occ_hole_cnt = len(bholes)
+                    vis_px = 0
+                    occ_px = len(occluded_pts)
+                    vis_coords_rep: List[Tuple[int, int]] = []
+                    occ_coords_rep = list(occluded_pts[:16])
+                    full_vis_pts: List[Tuple[int, int]] = []
+                    full_occ_pts = list(occluded_pts)
+                elif unoccluded_holes:
+                    vis_status = "visible"
+                    vis_in_comp = True
+                    vis_hole_cnt = len(unoccluded_holes)
+                    occ_hole_cnt = len(occluded_holes)
+                    vis_px = len(exposed_pts)
+                    occ_px = len(occluded_pts)
+                    vis_coords_rep = list(exposed_pts[:16])
+                    occ_coords_rep = list(occluded_pts[:16])
+                    full_vis_pts = list(exposed_pts)
+                    full_occ_pts = list(occluded_pts)
+                else:
+                    vis_status = "occluded_by_higher_layers"
+                    vis_in_comp = False
+                    vis_hole_cnt = 0
+                    occ_hole_cnt = len(bholes)
+                    vis_px = 0
+                    occ_px = len(occluded_pts)
+                    vis_coords_rep = []
+                    occ_coords_rep = list(occluded_pts[:16])
+                    full_vis_pts = []
+                    full_occ_pts = list(occluded_pts)
+
+                all_pts_ordered = full_vis_pts + full_occ_pts
+                area1_cnt = sum(1 for tc in bholes if len(tc) == 1)
+                non1_cnt = len(bholes) - area1_cnt
+                likely_stipple = (
+                    bkind == "confirmed"
+                    and is_translucent_or_non_normal
+                    and len(bholes) >= 32
+                    and (area1_cnt / float(len(bholes))) >= 0.85
+                )
+
+                ev_h: Dict[str, Any] = {
+                    "hole_count": len(bholes),
+                    "hole_areas": [len(tc) for tc in bholes[:8]],
+                    "hole_bucket_kind": bkind,
+                    "composite_visibility_status": vis_status,
+                    "self_eff_opacity": self_eff_op,
+                    "visible_in_composite": vis_in_comp,
+                    "visible_hole_count": vis_hole_cnt,
+                    "occluded_hole_count": occ_hole_cnt,
+                    "visible_px": vis_px,
+                    "occluded_px": occ_px,
+                    "visible_coords": [[x, y] for x, y in vis_coords_rep],
+                    "occluded_coords": [[x, y] for x, y in occ_coords_rep],
+                    "occluding_layers": sorted(occ_layers_set),
+                    "layer_blend_mode": hole_res["blend_mode"],
+                    "layer_base_opacity": int(hole_res["base_opacity"]),
+                    "is_translucent_or_non_normal_layer": is_translucent_or_non_normal,
+                    "non_1px_hole_count": non1_cnt,
+                }
+                if likely_stipple:
+                    ev_h["likely_alpha_stipple"] = True
+                p_ovr = int(hole_res["partial_dither_counts"].get(bkind, 0))
+                if p_ovr > 0:
+                    ev_h["partial_dither_alpha_overlap_holes"] = p_ovr
+
+                if bkind == "ambiguous_ownership":
+                    disp_h, sev_h, conf_h = "review_required", "low", "low"
+                    ev_h["ambiguous_hole_ownership"] = True
+                    ev_h["candidate_allow_holes_owners"] = list(hole_res["cand_owners"])
+                    if hole_res["dither_alpha_declared"] and (not hole_res["dither_prov_valid"]):
+                        ev_h["dither_alpha_provenance_valid"] = False
+                        ev_h["dither_alpha_provenance_reason"] = hole_res["dither_prov_reason"]
+                elif bkind == "unverified_dither_provenance":
+                    disp_h, sev_h, conf_h = "review_required", "low", "low"
+                    ev_h["dither_alpha_provenance_valid"] = False
+                    ev_h["dither_alpha_provenance_reason"] = hole_res["dither_prov_reason"]
+                    ev_h["ambiguous_dither_alpha_provenance"] = True
+                else:
+                    if likely_stipple or (not vis_in_comp):
+                        disp_h = "review_required"
+                        sev_h = "low"
+                        conf_h = "low" if likely_stipple else "medium"
+                    else:
+                        min_vis = min(len(tc) for tc in unoccluded_holes)
+                        disp_h = "suspected_defect"
+                        sev_h = "medium" if min_vis <= 2 else "low"
+                        conf_h = "high" if min_vis <= 2 else "medium"
+
+                rec_h = _make_scene_diagnostic(
+                    code="unexpected-alpha-hole",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-2",
+                    enforcement_class="detect",
+                    disposition=disp_h,
+                    severity=sev_h,
+                    confidence=conf_h,
+                    category="pixel_connectivity",
+                    layer=lid,
+                    coords=all_pts_ordered,
+                    detection_method="8conn_sealed_alpha_cavity",
+                    evidence=ev_h,
+                    message=(
+                        f"layer {lid!r} ({bkind}, {vis_status}): {len(bholes)} small 8-sealed transparent cavity/hole(s) "
+                        f"(areas {[len(tc) for tc in bholes[:6]]}; first at {bholes[0][0]})."
+                    ),
+                    recommended_action="Inspect cavity at native & 8x scale; fill accidental pinholes or declare intentional negative space in visual_plan.pixel_grammar.allowed_holes / explicit allow_holes.",
+                )
+                emitted_cache_list.append((
+                    rec_h,
+                    {"all": all_pts_ordered, "vis": full_vis_pts, "occ": full_occ_pts},
+                ))
+            hole_occlusion_cache[hocc_key] = copy.deepcopy(emitted_cache_list)
+            for rec_c, fev_extra in emitted_cache_list:
+                rc = copy.deepcopy(rec_c)
+                rc["_vis_coords"] = list(fev_extra["vis"])
+                rc["_occ_coords"] = list(fev_extra["occ"])
+                _record_raw(fi, rc, full_pts=fev_extra["all"], src_key=hocc_key)
+
+        # QA-6 Tier-1 empty composite check
+        any_visible_nonzero = len(active_stack_fi) > 0 if meta_list else True
+        if any_visible_nonzero and not (comp_fi[..., 3] > 0).any():
+            _record_raw(
+                fi,
+                _make_scene_diagnostic(
+                    code="empty-composite",
+                    tier="tier1_invariants",
+                    level="fail",
+                    qa_stage="QA-6",
+                    enforcement_class="enforce",
+                    disposition="confirmed_violation",
+                    severity="critical",
+                    confidence="high",
+                    category="compositing_integrity",
+                    detection_method="composite_alpha_nonzero",
+                    evidence={"canvas": [w, h], "opaque_px": 0},
+                    message=f"scene Frame {fi} composite has 0 visible opaque pixels.",
+                    recommended_action="Verify layer sources, visibility, opacity, and masks so the scene renders visible pixels.",
+                ),
+            )
+
+        # QA-6 `composite-boundary-artifact` (Domain 6 + exact R=3 delta rescan)
+        union_orph_ex_fi = pg_cluster_g | detail_orph_g
+        for lkey in set(pg_cluster_l.keys()) | set(detail_orph_l.keys()) | set(detail_orph_fi_by_layer.keys()):
+            if lkey in pg_cluster_l:
+                union_orph_ex_fi = union_orph_ex_fi | pg_cluster_l[lkey]
+            if lkey in detail_orph_l:
+                union_orph_ex_fi = union_orph_ex_fi | detail_orph_l[lkey]
+            if lkey in detail_orph_fi_by_layer:
+                union_orph_ex_fi = union_orph_ex_fi | detail_orph_fi_by_layer[lkey]
+
+        comp_k, comp_f_list, c_hit, prev_comp_state, c_delta = _evaluate_composite_boundary_delta_or_full(
+            h=h,
+            w=w,
+            comp_fi=comp_fi,
+            active_stack=active_stack_fi,
+            union_orph_ex_fi=union_orph_ex_fi,
+            dither_forbidden_map=dither_forbidden_map,
+            ordered_dither_active_map=ordered_dither_active_map,
+            layer_offsets=layer_offsets,
+            comp_cache=composite_qa_cache,
+            prev_comp_state=prev_comp_state,
+            force_full_scan=_force_full_scan,
+        )
+        if c_hit:
+            comp_cache_hits += 1
+        else:
+            comp_cache_misses += 1
+            if c_delta:
+                comp_delta_rescans += 1
+            else:
+                comp_full_scans += 1
+        for cf in comp_f_list:
+            _record_raw(fi, copy.deepcopy(cf), src_key=comp_k)
+
+    # Emit aggregated indeterminate records for unverified alpha-dither provenance
+    for (lid_u, reason_u), flist_u in sorted(dither_unavail_frames.items()):
+        indeterminate.append({
+            "check": "dither-alpha-provenance-unavailable",
+            "tier": "tier3_heuristics",
+            "layer": lid_u,
+            "frames": sorted(set(flist_u)),
+            "reason": f"layer {lid_u!r}: alpha-dither pixel provenance unavailable ({reason_u}) on frames {sorted(set(flist_u))}; no broad exemption granted.",
+        })
+
+    # -----------------------------------------------------------------------
+    # Phase 4: Identity-Based Cross-Frame Finding Aggregation
+    # -----------------------------------------------------------------------
+    agg_findings, agg_per_frame = _aggregate_cross_frame_findings(
+        per_frame_raw,
+        w=w,
+        h=h,
+        meta_by_id=meta_by_id,
+    )
+
+    combined_findings = frame0_static_findings + agg_findings
+    combined_per_frame = frame0_static_per_frame + agg_per_frame
+
+    total_layer_hits = sum(st["cache_hits"] for st in per_layer_stats.values())
+    total_layer_misses = sum(st["cache_misses"] for st in per_layer_stats.values())
+    per_layer_cov: Dict[str, Dict[str, Any]] = {}
+    for lid, st in per_layer_stats.items():
+        d_cnt = len(st["qa_keys"])
+        per_layer_cov[lid] = {
+            "distinct_states": d_cnt,
+            "cache_hits": st["cache_hits"],
+            "cache_misses": st["cache_misses"],
+            "hole_cache_hits": st["hole_cache_hits"],
+            "hole_cache_misses": st["hole_cache_misses"],
+            "island_cache_hits": st["island_cache_hits"],
+            "island_cache_misses": st["island_cache_misses"],
+            "is_static_content": d_cnt <= 1 and len(st["hole_keys"]) <= 1 and len(st["island_keys"]) <= 1,
+            "delta_rescans": st["delta_rescans"],
+            "full_scans": st["full_scans"],
+        }
+
+    frame_coverage = {
+        "strategy": "adaptive_exhaustive",
+        "detector_version": SCENE_QA_DETECTOR_VERSION,
+        "total_frames": total_n_frames,
+        "frames_inspected": list(eval_frames),
+        "distinct_composite_states": len(composite_qa_cache),
+        "composite_cache_hits": comp_cache_hits,
+        "composite_cache_misses": comp_cache_misses,
+        "composite_delta_rescans": comp_delta_rescans,
+        "composite_full_scans": comp_full_scans,
+        "layer_qa_cache_hits": total_layer_hits,
+        "layer_qa_cache_misses": total_layer_misses,
+        "hole_occlusion_cache_hits": hole_occ_hits,
+        "hole_occlusion_cache_misses": hole_occ_misses,
+        "region_mat_cache_hits": region_mat_hits,
+        "region_mat_cache_misses": region_mat_misses,
+        "attach_cache_hits": attach_hits,
+        "attach_cache_misses": attach_misses,
+        "layers": per_layer_cov,
+    }
+    static_summary = {
+        "layers_inspected": len(static_layer_metrics_f0),
+        "layer_metrics": static_layer_metrics_f0,
+        "static_findings": len(combined_findings),
+    }
+    return combined_findings, combined_per_frame, indeterminate, static_summary, frame_coverage
+
+
+def evaluate_scene_static_qa(
+    spec: Dict[str, Any],
+    composite_frame0: np.ndarray,
+    *,
+    layer_frames: Optional[Dict[str, Sequence[np.ndarray]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    detail_telemetry: Optional[Dict[str, Any]] = None,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+    _force_full_scan: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """Run Frame-0 static scene QA (QA-1..QA-6) over the shared scene QA core."""
+    st_f, _pf, st_ind, static_summary, _cov = _evaluate_scene_multiframe_core(
+        spec,
+        [np.asarray(composite_frame0, dtype=np.uint8)],
+        layer_frames=layer_frames,
+        layer_meta=layer_meta,
+        visual_plan=visual_plan,
+        detail_telemetry=detail_telemetry,
+        base_dir=base_dir,
+        plan_dir=plan_dir,
+        frame_indices=[0],
+        _force_full_scan=_force_full_scan,
+    )
+    return st_f, st_ind, static_summary
+
+
 def evaluate_scene_qa(
     spec: Dict[str, Any],
     composite_frames: Sequence[np.ndarray],
@@ -1595,8 +5606,13 @@ def evaluate_scene_qa(
     layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
     visual_plan: Optional[Dict[str, Any]] = None,
     detail_telemetry: Optional[Dict[str, Any]] = None,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+    ignored_codes: Sequence[str] = (),
+    evidence_store: Optional[Dict[int, Dict[str, Any]]] = None,
+    _force_full_scan: bool = False,
 ) -> Dict[str, Any]:
-    """Scene temporal & detail coverage QA emitting a standard `pixelsmith-qa-report/1` (R3 + Rev 4.1 Contract F)."""
+    """Unified Adaptive Exhaustive QA-1..QA-6 & Temporal QA-7 scene validator emitting `pixelsmith-qa-report/1`."""
     findings: List[Dict[str, Any]] = []
     indeterminate: List[Dict[str, Any]] = []
     n_frames = len(composite_frames)
@@ -1604,6 +5620,37 @@ def evaluate_scene_qa(
     canvas_w = int((spec.get("canvas") or {}).get("width", composite_frames[0].shape[1] if n_frames else 0))
     canvas_h = int((spec.get("canvas") or {}).get("height", composite_frames[0].shape[0] if n_frames else 0))
 
+    # 1. Adaptive Exhaustive Multi-Frame QA (QA-1..QA-6 across all distinct layer & composite states)
+    static_metrics: Dict[str, Any] = {"layers_inspected": 0, "layer_metrics": {}, "static_findings": 0}
+    frame_coverage: Dict[str, Any] = {
+        "strategy": "adaptive_exhaustive",
+        "detector_version": SCENE_QA_DETECTOR_VERSION,
+        "total_frames": n_frames,
+        "frames_inspected": [],
+        "layers": {},
+    }
+    raw_ev_by_id: Dict[int, Dict[str, Any]] = {}
+    if n_frames >= 1:
+        st_f, st_pf, st_ind, static_metrics, frame_coverage = _evaluate_scene_multiframe_core(
+            spec,
+            composite_frames,
+            layer_frames=layer_frames,
+            layer_meta=layer_meta,
+            visual_plan=visual_plan,
+            detail_telemetry=detail_telemetry,
+            base_dir=base_dir,
+            plan_dir=plan_dir,
+            _force_full_scan=_force_full_scan,
+        )
+        for f_rec, pf_rec in zip(st_f, st_pf):
+            findings.append(f_rec)
+            if evidence_store is not None:
+                raw_ev_by_id[id(f_rec)] = pf_rec
+        indeterminate.extend(st_ind)
+
+    qa7_start_idx = len(findings)
+
+    # 2. Temporal Scene QA (QA-7) — runs only when animated (n_frames >= 2)
     def _mean_delta(a: np.ndarray, b: np.ndarray) -> float:
         return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
 
@@ -1615,18 +5662,28 @@ def evaluate_scene_qa(
         seam_metrics["composite_avg_step"] = round(avg_step, 4)
         seam_metrics["composite_seam"] = round(seam, 4)
         if seam > max(2.2 * avg_step, avg_step + 4.0) and seam > 1.0:
-            findings.append({
-                "level": "warn",
-                "tier": "tier3_heuristics",
-                "code": "loop-seam-continuity",
-                "layer": "composite",
-                "seam_delta": round(seam, 4),
-                "avg_step_delta": round(avg_step, 4),
-                "message": (
+            rec = _make_scene_diagnostic(
+                code="loop-seam-continuity",
+                tier="tier3_heuristics",
+                level="warn",
+                qa_stage="QA-7",
+                enforcement_class="detect",
+                disposition="suspected_defect",
+                severity="medium",
+                confidence="high",
+                category="temporal_integrity",
+                layer="composite",
+                detection_method="loop_seam_delta_ratio",
+                evidence={"seam_delta": round(seam, 4), "avg_step_delta": round(avg_step, 4)},
+                message=(
                     f"composite loop seam jump {seam:.2f} exceeds average step {avg_step:.2f}; "
                     "use integer wrap_drift multiples of canvas size or harmonic cycles_per_loop."
                 ),
-            })
+                recommended_action="Align wrap_drift distance or harmonic cycles_per_loop so frame N-1 transitions smoothly to frame 0.",
+            )
+            rec["seam_delta"] = round(seam, 4)
+            rec["avg_step_delta"] = round(avg_step, 4)
+            findings.append(rec)
 
         if layer_frames:
             for lid, lframes in layer_frames.items():
@@ -1636,18 +5693,28 @@ def evaluate_scene_qa(
                 l_seam = _mean_delta(lframes[0], lframes[-1])
                 l_avg = sum(l_steps) / float(len(l_steps))
                 if l_seam > max(2.2 * l_avg, l_avg + 4.0) and l_seam > 1.0:
-                    findings.append({
-                        "level": "warn",
-                        "tier": "tier3_heuristics",
-                        "code": "loop-seam-continuity",
-                        "layer": lid,
-                        "seam_delta": round(l_seam, 4),
-                        "avg_step_delta": round(l_avg, 4),
-                        "message": (
+                    rec = _make_scene_diagnostic(
+                        code="loop-seam-continuity",
+                        tier="tier3_heuristics",
+                        level="warn",
+                        qa_stage="QA-7",
+                        enforcement_class="detect",
+                        disposition="suspected_defect",
+                        severity="medium",
+                        confidence="high",
+                        category="temporal_integrity",
+                        layer=lid,
+                        detection_method="loop_seam_delta_ratio",
+                        evidence={"seam_delta": round(l_seam, 4), "avg_step_delta": round(l_avg, 4)},
+                        message=(
                             f"layer {lid!r} loop seam jump {l_seam:.2f} exceeds average step {l_avg:.2f}; "
                             "align drift or cycle frequency to the loop period."
                         ),
-                    })
+                        recommended_action="Align layer drift or cycle frequency with the scene loop period.",
+                    )
+                    rec["seam_delta"] = round(l_seam, 4)
+                    rec["avg_step_delta"] = round(l_avg, 4)
+                    findings.append(rec)
 
     shimmer_metrics: Dict[str, float] = {}
     pre_detail_map = (detail_telemetry or {}).get("parent_pre_detail_frames") or {}
@@ -1693,19 +5760,28 @@ def evaluate_scene_qa(
                             flip = float(changed.sum()) / float(mask.sum())
                             worst_flip = max(worst_flip, flip)
             shimmer_metrics[lid] = round(worst_flip, 4)
-            # Only flag unanchored shimmer when dither_pulse is NOT intentionally pulsing thresholds
             if "dither_pulse" not in (meta.get("operators") or []) and worst_flip > 0.12:
-                findings.append({
-                    "level": "warn",
-                    "tier": "tier3_heuristics",
-                    "code": "dither-shimmer",
-                    "layer": lid,
-                    "flip_rate": round(worst_flip, 4),
-                    "message": (
+                rec = _make_scene_diagnostic(
+                    code="dither-shimmer",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-7",
+                    enforcement_class="detect",
+                    disposition="suspected_defect",
+                    severity="medium",
+                    confidence="high",
+                    category="temporal_integrity",
+                    layer=lid,
+                    detection_method="motion_compensated_dither_flip_rate",
+                    evidence={"flip_rate": round(worst_flip, 4), "threshold": 0.12},
+                    message=(
                         f"layer {lid!r}: motion-compensated dither pixel flip rate {worst_flip:.1%} > 12%; "
                         "enable layer-anchored Bayer UVs (anchor_uv=true)."
                     ),
-                })
+                    recommended_action="Set dither.anchor_uv=true on moving layers so the Bayer pattern moves cleanly with pixels.",
+                )
+                rec["flip_rate"] = round(worst_flip, 4)
+                findings.append(rec)
 
     # Contract F: Sub-layer detail static/dynamic/conditional coverage + Tier-3 uniform-detail-motion & detail-hierarchy-shallow
     findings.extend(_check_detail_hierarchy_shallow(visual_plan, canvas_w=canvas_w, canvas_h=canvas_h))
@@ -1724,7 +5800,6 @@ def evaluate_scene_qa(
                 vp_by_id[str(dh["id"])] = dh
 
         if n_frames >= 2:
-            # Group sibling dynamic details for Tier-3 `uniform-detail-motion`
             sibling_sigs: Dict[Tuple[str, str, str], List[str]] = {}
 
             for did, dm in dmeta_map.items():
@@ -1739,7 +5814,6 @@ def evaluate_scene_qa(
                 cond_desc = dm.get("condition") or (vp_entry.get("condition") if vp_entry else None)
                 is_sync = bool(dm.get("synchronized", False)) or bool(vp_entry.get("synchronized", False) if vp_entry else False)
 
-                # Uniform-detail-motion grouping (Tier-3 advisory)
                 if role == "dynamic" and not is_sync and dm.get("operators"):
                     sig = _normalize_detail_op_signature(dm["operators"])
                     grp_key = (str(dm["layer_id"]), str(dm["parent_id"]), sig)
@@ -1758,7 +5832,6 @@ def evaluate_scene_qa(
                     (len(ra_frames) >= 2 and any(not np.array_equal(ra_frames[fi], ra_frames[0]) for fi in range(1, len(ra_frames))))
                     or cel_changed
                 )
-                # Strictly consume post-rasterization `has_geom_local_motion[did]` (Rev 4.1 Fix B)
                 geom_changed = bool(geom_motion_map.get(did, False))
                 local_changed = (
                     (len(loc_frames) >= 2 and any(not np.array_equal(loc_frames[fi], loc_frames[0]) for fi in range(1, len(loc_frames))))
@@ -1777,47 +5850,95 @@ def evaluate_scene_qa(
 
                 if role == "static":
                     if local_changed or (anc_static and world_changed):
-                        findings.append({
-                            "level": "fail",
-                            "tier": "tier2_contracts",
-                            "code": "static-detail-drift",
-                            "detail_id": did,
-                            "layer": dm.get("layer_id"),
-                            "message": f"detail {did!r} declared motion_role='static' drifted across frames.",
-                        })
+                        rec = _make_scene_diagnostic(
+                            code="static-detail-drift",
+                            tier="tier2_contracts",
+                            level="fail",
+                            qa_stage="QA-7",
+                            enforcement_class="enforce",
+                            disposition="confirmed_violation",
+                            severity="high",
+                            confidence="high",
+                            category="temporal_integrity",
+                            layer=dm.get("layer_id"),
+                            component=did,
+                            bbox=dm.get("bbox"),
+                            detection_method="detail_contract_f_static_check",
+                            evidence={"detail_id": did, "local_changed": local_changed, "world_changed": world_changed},
+                            message=f"detail {did!r} declared motion_role='static' drifted across frames.",
+                            recommended_action="Remove unintended operators on static detail or change motion_role to 'dynamic'.",
+                        )
+                        rec["detail_id"] = did
+                        findings.append(rec)
                 elif role == "dynamic":
                     if not satisfied:
-                        findings.append({
-                            "level": "fail",
-                            "tier": "tier2_contracts",
-                            "code": "dynamic-detail-unanimated",
-                            "detail_id": did,
-                            "layer": dm.get("layer_id"),
-                            "motion_kind": mkind,
-                            "message": f"detail {did!r} declared motion_role='dynamic' (motion_kind={mkind!r}) exhibited zero local animation.",
-                        })
+                        rec = _make_scene_diagnostic(
+                            code="dynamic-detail-unanimated",
+                            tier="tier2_contracts",
+                            level="fail",
+                            qa_stage="QA-7",
+                            enforcement_class="enforce",
+                            disposition="confirmed_violation",
+                            severity="high",
+                            confidence="high",
+                            category="temporal_integrity",
+                            layer=dm.get("layer_id"),
+                            component=did,
+                            bbox=dm.get("bbox"),
+                            detection_method="detail_contract_f_dynamic_check",
+                            evidence={"detail_id": did, "motion_kind": mkind, "geom_changed": geom_changed, "appear_changed": appear_changed},
+                            message=f"detail {did!r} declared motion_role='dynamic' (motion_kind={mkind!r}) exhibited zero local animation.",
+                            recommended_action="Add or increase amplitude of a local motion/appearance operator exceeding discrete pixel deadband.",
+                        )
+                        rec["detail_id"] = did
+                        rec["motion_kind"] = mkind
+                        findings.append(rec)
                 elif role == "conditional":
                     if cond_active is True:
                         if not satisfied:
-                            findings.append({
-                                "level": "fail",
-                                "tier": "tier2_contracts",
-                                "code": "dynamic-detail-unanimated",
-                                "detail_id": did,
-                                "layer": dm.get("layer_id"),
-                                "motion_kind": mkind,
-                                "message": f"conditional detail {did!r} (condition_active=true, motion_kind={mkind!r}) exhibited zero local animation.",
-                            })
+                            rec = _make_scene_diagnostic(
+                                code="dynamic-detail-unanimated",
+                                tier="tier2_contracts",
+                                level="fail",
+                                qa_stage="QA-7",
+                                enforcement_class="enforce",
+                                disposition="confirmed_violation",
+                                severity="high",
+                                confidence="high",
+                                category="temporal_integrity",
+                                layer=dm.get("layer_id"),
+                                component=did,
+                                bbox=dm.get("bbox"),
+                                detection_method="detail_contract_f_conditional_check",
+                                evidence={"detail_id": did, "condition": cond_desc, "condition_active": True, "motion_kind": mkind},
+                                message=f"conditional detail {did!r} (condition_active=true, motion_kind={mkind!r}) exhibited zero local animation.",
+                                recommended_action="Animate active conditional detail or set condition_active=false.",
+                            )
+                            rec["detail_id"] = did
+                            rec["motion_kind"] = mkind
+                            findings.append(rec)
                     elif cond_active is False:
                         if local_changed or (anc_static and world_changed):
-                            findings.append({
-                                "level": "fail",
-                                "tier": "tier2_contracts",
-                                "code": "static-detail-drift",
-                                "detail_id": did,
-                                "layer": dm.get("layer_id"),
-                                "message": f"conditional detail {did!r} (condition_active=false) drifted while inactive.",
-                            })
+                            rec = _make_scene_diagnostic(
+                                code="static-detail-drift",
+                                tier="tier2_contracts",
+                                level="fail",
+                                qa_stage="QA-7",
+                                enforcement_class="enforce",
+                                disposition="confirmed_violation",
+                                severity="high",
+                                confidence="high",
+                                category="temporal_integrity",
+                                layer=dm.get("layer_id"),
+                                component=did,
+                                bbox=dm.get("bbox"),
+                                detection_method="detail_contract_f_conditional_check",
+                                evidence={"detail_id": did, "condition": cond_desc, "condition_active": False},
+                                message=f"conditional detail {did!r} (condition_active=false) drifted while inactive.",
+                                recommended_action="Disable animation on inactive conditional detail.",
+                            )
+                            rec["detail_id"] = did
+                            findings.append(rec)
                     else:
                         if not satisfied:
                             indeterminate.append({
@@ -1832,34 +5953,86 @@ def evaluate_scene_qa(
 
             for (lid_k, pid_k, _sig), dids in sorted(sibling_sigs.items()):
                 if len(dids) >= 3:
-                    findings.append({
-                        "level": "warn",
-                        "tier": "tier3_heuristics",
-                        "code": "uniform-detail-motion",
-                        "layer": lid_k,
-                        "parent_id": pid_k,
-                        "detail_ids": list(dids),
-                        "message": (
+                    rec = _make_scene_diagnostic(
+                        code="uniform-detail-motion",
+                        tier="tier3_heuristics",
+                        level="warn",
+                        qa_stage="QA-7",
+                        enforcement_class="detect",
+                        disposition="review_required",
+                        severity="low",
+                        confidence="medium",
+                        category="temporal_integrity",
+                        layer=lid_k,
+                        component=pid_k,
+                        detection_method="sibling_operator_signature_match",
+                        evidence={"parent_id": pid_k, "detail_ids": list(dids)},
+                        message=(
                             f"parent {pid_k!r} has {len(dids)} dynamic sibling details ({', '.join(dids)}) sharing identical "
                             "operator parameters without synchronized=true; vary phase, amplitude, or timing for natural motion."
                         ),
-                    })
+                        recommended_action="Stagger phase_rad, amplitude, or curves across siblings, or set synchronized=true if unison motion is intentional.",
+                    )
+                    rec["parent_id"] = pid_k
+                    rec["detail_ids"] = list(dids)
+                    findings.append(rec)
+
+    # Additive frame metadata on whole-loop QA-7 findings + paired evidence records
+    all_scene_frames = list(range(n_frames))
+    for qa7_rec in findings[qa7_start_idx:]:
+        qa7_rec.setdefault("frame", 0)
+        qa7_rec.setdefault("frames", list(all_scene_frames))
+        if evidence_store is not None:
+            coords_pt = [(int(p[0]), int(p[1])) for p in (qa7_rec.get("coords") or [])]
+            bb = qa7_rec.get("bbox") or (_coords_bbox(coords_pt) if coords_pt else None)
+            raw_ev_by_id[id(qa7_rec)] = {
+                "per_frame": {
+                    0: {
+                        "frame": 0,
+                        "bbox": list(bb) if bb is not None else None,
+                        "coords": coords_pt,
+                        "layer": qa7_rec.get("layer"),
+                    }
+                }
+            }
+
+    overridden = [
+        {"source": "cli.--ignore", "key": c, "value": "ignored", "message": f"CLI ignored {c!r}"}
+        for c in sorted(set(ignored_codes))
+    ]
+    findings = _filter_ignored_tier3(findings, ignored_codes)
+    _populate_post_filter_evidence(findings, evidence_store, raw_ev_by_id, default_frame=0)
 
     tier4 = {
         "state": "PENDING_HUMAN_REVIEW",
         "code": "pending-human-review",
-        "message": "Automated scene QA checks temporal loop continuity, detail coverage, and dither stability; human visual review is required for Tier-4 acceptance.",
+        "message": (
+            "Automated scene QA enforces deterministic contracts and detects visual anomalies across QA-1..QA-7; "
+            "AI semantic review and human artistic acceptance are required for Tier-4 sign-off."
+        ),
     }
     return _build_four_tier_report(
         subject=str(spec.get("name", "scene")),
         findings=findings,
         indeterminate=indeterminate,
-        overridden=[],
+        overridden=overridden,
         tier4_record=tier4,
         metrics={
             "frames": n_frames,
+            "asset_kind": "animated" if n_frames >= 2 else "static",
+            "static_qa": static_metrics,
+            "frame_coverage": frame_coverage,
             "seam": seam_metrics,
             "dither_shimmer": shimmer_metrics,
+            "qa_stages": {
+                "QA-1_structural": "evaluated",
+                "QA-2_pixel_color": "evaluated",
+                "QA-3_material_texture": "evaluated",
+                "QA-4_spatial": "evaluated",
+                "QA-5_lighting": "evaluated" if visual_plan else "limited_no_visual_plan",
+                "QA-6_compositing": "evaluated",
+                "QA-7_temporal": "evaluated" if n_frames >= 2 else "not_applicable_static",
+            },
         },
     )
 
@@ -1885,7 +6058,11 @@ def format_qa_report(rep: Dict[str, Any]) -> str:
     for f in rep["findings"]:
         tag = f.get("level", "warn").upper()
         tier_s = f.get("tier", "tier3_heuristics").replace("tier", "T").split("_")[0]
-        lines.append(f"{tag} [{tier_s}:{f['code']}] {f['message']}")
+        if f.get("qa_stage") and f.get("severity"):
+            disp_s = f"|{f['disposition']}" if f.get("disposition") else ""
+            lines.append(f"{tag} [{tier_s}:{f['code']}|{f['qa_stage']}|{f['severity']}{disp_s}] {f['message']}")
+        else:
+            lines.append(f"{tag} [{tier_s}:{f['code']}] {f['message']}")
     if t4["state"] == "PENDING_HUMAN_REVIEW":
         lines.append(f"T4 [{t4['code']}] {t4['message']}")
     return "\n".join(lines)

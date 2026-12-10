@@ -1,0 +1,61 @@
+pixelsmith-grid v1
+size 38x12
+palette
+. transparent
+0 #1e1738
+1 #352354
+2 #583166
+3 #87416b
+4 #bc5b68
+5 #e37f60
+6 #f6ad6a
+7 #fdd68c
+8 #fff0b8
+9 #fffbe6
+a #ffd966
+b #f2a83b
+c #d97732
+d #a64d2e
+e #9e6d80
+f #7c5472
+g #593d62
+h #3e2c52
+i #2a2140
+j #c98882
+k #142340
+l #1e395c
+m #2d5476
+n #49768f
+o #7c9aa6
+p #261828
+q #462936
+r #733f3f
+s #ab533b
+t #df7b46
+u #5a4a54
+v #8a736b
+w #c7a282
+x #f2d4a6
+y #141928
+z #202d38
+A #2e473f
+B #476642
+C #6e8744
+D #9fae49
+E #dbd468
+F #66493d
+G #9e7254
+H #e85668
+---
+wG....................................
+GFw...................................
+wqFGGwBwB.........vB..v.v...........BB
+BFFFqqGGGGvGGGGxxxxwwGvvuABGwGwFFFFFFF
+.GFGGGGFFFqFqqFGGGFFFFFFFFFFFFFqqqqqq.
+.wFGGGGGGGGGGGGGFGFFFGFFFFFFFFFuuuuuu.
+.wFFFGGGGGGGFFFFGGGGFFGFFFFFFFFqFuuuu.
+..FuFFFFGGGGGGGGGvGFFFFFFFFFFuuuuuqu..
+..GFqFFFFFFFFFFFFFFFFFqqquuqqquuuuuu..
+...FFuuFFqFFFFFFFFFFFFFFuuuuuuuqpuu...
+....FFqquuFFuuuuqqqqqqqqqqqqquuqqqq...
+......FuuqqqqqqqqqqqqpppqpqqqqquFu....

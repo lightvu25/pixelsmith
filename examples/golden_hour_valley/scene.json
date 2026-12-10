@@ -7,48 +7,50 @@
   },
   "color_mode": "rgba",
   "palette": [
-    "#251e42",
-    "#3c2b5c",
-    "#613b6c",
-    "#8f4c70",
-    "#c4666c",
-    "#e88966",
-    "#f8b674",
-    "#fde09c",
-    "#fff8d8",
-    "#ffea94",
-    "#f7bd4e",
-    "#e08636",
-    "#a86e7c",
-    "#7d526e",
-    "#593e61",
-    "#3f3154",
-    "#2b2742",
-    "#1a2b4c",
-    "#244266",
-    "#35607e",
-    "#558094",
-    "#8fa5a8",
-    "#28192a",
-    "#472a36",
-    "#734242",
-    "#a8553f",
-    "#d97848",
-    "#8c6858",
-    "#c79d7c",
-    "#f2cfa0",
-    "#161829",
-    "#242a38",
-    "#32443f",
-    "#4a6344",
-    "#738547",
-    "#a7ab4e",
-    "#dfd26e",
-    "#5c4138",
-    "#966b4e",
-    "#c9986b",
-    "#e85d6b",
-    "#fff0a8"
+    "#1e1738",
+    "#352354",
+    "#583166",
+    "#87416b",
+    "#bc5b68",
+    "#e37f60",
+    "#f6ad6a",
+    "#fdd68c",
+    "#fff0b8",
+    "#fffbe6",
+    "#ffd966",
+    "#f2a83b",
+    "#d97732",
+    "#a64d2e",
+    "#9e6d80",
+    "#7c5472",
+    "#593d62",
+    "#3e2c52",
+    "#2a2140",
+    "#c98882",
+    "#142340",
+    "#1e395c",
+    "#2d5476",
+    "#49768f",
+    "#7c9aa6",
+    "#261828",
+    "#462936",
+    "#733f3f",
+    "#ab533b",
+    "#df7b46",
+    "#5a4a54",
+    "#8a736b",
+    "#c7a282",
+    "#f2d4a6",
+    "#141928",
+    "#202d38",
+    "#2e473f",
+    "#476642",
+    "#6e8744",
+    "#9fae49",
+    "#dbd468",
+    "#66493d",
+    "#9e7254",
+    "#e85668"
   ],
   "frames": 24,
   "duration_ms": 125,
@@ -84,33 +86,33 @@
       "static": true
     },
     {
-      "id": "valley_horizon_mist",
-      "name": "Valley Horizon Mist",
+      "id": "horizon_mist",
+      "name": "Horizon Mist",
       "kind": "fog",
       "z": 3,
       "color": [
-        248,
-        182,
-        116,
+        246,
+        173,
+        106,
         110
       ],
-      "band_y": 134,
-      "band_height": 40,
-      "density": 0.68,
-      "wisp_scale": 8,
+      "band_y": 140,
+      "band_height": 36,
+      "density": 0.65,
+      "wisp_scale": 6,
       "seed": 31,
-      "opacity": 68,
+      "opacity": 64,
       "blend_mode": "screen",
       "dither": {
         "matrix": 4,
         "levels": 4,
         "strength": 0.85,
         "palette": [
-          "#a86e7c",
-          "#c4666c",
-          "#e88966",
-          "#f8b674",
-          "#fde09c"
+          "#9e6d80",
+          "#bc5b68",
+          "#e37f60",
+          "#f6ad6a",
+          "#fdd68c"
         ],
         "dither_alpha": true,
         "anchor_uv": true
@@ -118,25 +120,155 @@
       "mask": {
         "kind": "rect",
         "x": 0,
-        "y": 132,
+        "y": 138,
         "w": 640,
-        "h": 40,
-        "feather": 4
+        "h": 38,
+        "feather": 5
       },
       "operators": [
         {
           "kind": "wrap_drift",
-          "dx_per_loop": 80,
+          "dx_per_loop": 72,
           "dy_per_loop": 0
         }
       ]
     },
     {
       "id": "far_coastline",
-      "name": "Far Coastline",
-      "kind": "sprite",
+      "name": "Far Coastline and Lighthouse",
+      "kind": "pgrid",
       "z": 4,
-      "source": "anims/far_coastline/spec.json"
+      "source": "layers/far_coastline.pgrid",
+      "details": [
+        {
+          "id": "lighthouse_tower_masonry",
+          "name": "Lighthouse Stone Tower",
+          "scale": "secondary",
+          "motion_role": "static",
+          "z_sub": 2,
+          "mask": [
+            98,
+            92,
+            22,
+            36
+          ],
+          "backfill": "transparent"
+        },
+        {
+          "id": "lighthouse_lantern_glow",
+          "name": "Lighthouse Lantern Room",
+          "scale": "micro",
+          "motion_role": "dynamic",
+          "motion_kind": "appearance",
+          "z_sub": 10,
+          "mask": [
+            103,
+            60,
+            16,
+            31
+          ],
+          "colors": [
+            "#f6ad6a",
+            "#fdd68c",
+            "#fff0b8",
+            "#fffbe6",
+            "#ffd966",
+            "#f2a83b"
+          ],
+          "backfill": "transparent",
+          "operators": [
+            {
+              "kind": "brightness_pulse",
+              "min_gain": 0.72,
+              "max_gain": 1.42,
+              "cycles_per_loop": 1,
+              "phase_rad": 0.0
+            }
+          ]
+        },
+        {
+          "id": "lighthouse_beam_flare",
+          "name": "Lighthouse Beacon Flare",
+          "scale": "tertiary",
+          "motion_role": "dynamic",
+          "motion_kind": "appearance",
+          "z_sub": 20,
+          "color": "#fff0b8",
+          "opacity": 140,
+          "blend_mode": "screen",
+          "pixels": [
+            [
+              110,
+              75
+            ],
+            [
+              109,
+              75
+            ],
+            [
+              111,
+              75
+            ],
+            [
+              110,
+              74
+            ],
+            [
+              110,
+              76
+            ],
+            [
+              108,
+              75
+            ],
+            [
+              112,
+              75
+            ],
+            [
+              107,
+              75
+            ],
+            [
+              113,
+              75
+            ],
+            [
+              110,
+              73
+            ],
+            [
+              110,
+              77
+            ],
+            [
+              109,
+              74
+            ],
+            [
+              111,
+              74
+            ],
+            [
+              109,
+              76
+            ],
+            [
+              111,
+              76
+            ]
+          ],
+          "operators": [
+            {
+              "kind": "opacity_pulse",
+              "min_opacity": 45,
+              "max_opacity": 215,
+              "cycles_per_loop": 1,
+              "phase_rad": 0.0
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "water_base",
@@ -157,25 +289,1083 @@
     },
     {
       "id": "village_background",
-      "name": "Village Background",
+      "name": "Village Hills and Pier",
       "kind": "pgrid",
       "z": 7,
       "source": "layers/village_background.pgrid",
-      "static": true
+      "details": [
+        {
+          "id": "wooden_pier_deck",
+          "name": "Weathered Wooden Pier",
+          "scale": "secondary",
+          "motion_role": "static",
+          "z_sub": 2,
+          "mask": [
+            178,
+            222,
+            37,
+            5
+          ],
+          "backfill": "transparent"
+        },
+        {
+          "id": "boathouse_lantern",
+          "name": "Boathouse Dock Lantern",
+          "scale": "micro",
+          "motion_role": "dynamic",
+          "motion_kind": "appearance",
+          "z_sub": 12,
+          "mask": [
+            151,
+            201,
+            9,
+            10
+          ],
+          "colors": [
+            "#f6ad6a",
+            "#fdd68c",
+            "#fff0b8",
+            "#fffbe6",
+            "#ffd966",
+            "#f2a83b"
+          ],
+          "backfill": "transparent",
+          "operators": [
+            {
+              "kind": "brightness_pulse",
+              "min_gain": 0.8,
+              "max_gain": 1.28,
+              "cycles_per_loop": 2,
+              "phase_rad": 1.1
+            }
+          ]
+        },
+        {
+          "id": "moored_rowboat",
+          "name": "Moored Fishing Rowboat",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 20,
+          "source": "sprites/rowboat.pgrid",
+          "offset": [
+            196,
+            232
+          ],
+          "operators": [
+            {
+              "kind": "oscillate",
+              "amp_x": 1,
+              "amp_y": 1,
+              "cycles_per_loop": 1,
+              "phase_rad": 0.6,
+              "curve": "sine"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "village_foreground",
-      "name": "Village Foreground",
+      "name": "Village Architecture",
       "kind": "sprite",
       "z": 8,
-      "source": "anims/village_foreground/spec.json"
+      "source": "anims/village_foreground/spec.json",
+      "details": [
+        {
+          "id": "inn_roof_terracotta",
+          "name": "Harbor Inn Terracotta Roof",
+          "scale": "secondary",
+          "motion_role": "static",
+          "z_sub": 2,
+          "mask": [
+            314,
+            178,
+            72,
+            28
+          ],
+          "backfill": "transparent"
+        },
+        {
+          "id": "inn_tavern_lantern",
+          "name": "Harbor Inn Hanging Lantern",
+          "scale": "micro",
+          "motion_role": "dynamic",
+          "motion_kind": "appearance",
+          "z_sub": 15,
+          "mask": [
+            355,
+            214,
+            20,
+            22
+          ],
+          "colors": [
+            "#f6ad6a",
+            "#fdd68c",
+            "#fff0b8",
+            "#fffbe6",
+            "#ffd966",
+            "#f2a83b"
+          ],
+          "backfill": "transparent",
+          "operators": [
+            {
+              "kind": "brightness_pulse",
+              "min_gain": 0.82,
+              "max_gain": 1.26,
+              "cycles_per_loop": 2,
+              "phase_rad": 0.4
+            }
+          ]
+        },
+        {
+          "id": "village_hearth_windows",
+          "name": "Warm Village Windows",
+          "scale": "tertiary",
+          "motion_role": "dynamic",
+          "motion_kind": "appearance",
+          "z_sub": 12,
+          "pixels": [
+            [
+              335,
+              253
+            ],
+            [
+              335,
+              254
+            ],
+            [
+              323,
+              256
+            ],
+            [
+              325,
+              256
+            ],
+            [
+              326,
+              256
+            ],
+            [
+              331,
+              256
+            ],
+            [
+              332,
+              256
+            ],
+            [
+              334,
+              256
+            ],
+            [
+              335,
+              256
+            ],
+            [
+              340,
+              256
+            ],
+            [
+              341,
+              256
+            ],
+            [
+              343,
+              256
+            ],
+            [
+              344,
+              256
+            ],
+            [
+              323,
+              257
+            ],
+            [
+              325,
+              257
+            ],
+            [
+              326,
+              257
+            ],
+            [
+              331,
+              257
+            ],
+            [
+              332,
+              257
+            ],
+            [
+              334,
+              257
+            ],
+            [
+              335,
+              257
+            ],
+            [
+              340,
+              257
+            ],
+            [
+              341,
+              257
+            ],
+            [
+              343,
+              257
+            ],
+            [
+              344,
+              257
+            ],
+            [
+              323,
+              259
+            ],
+            [
+              326,
+              259
+            ],
+            [
+              331,
+              259
+            ],
+            [
+              334,
+              259
+            ],
+            [
+              335,
+              259
+            ],
+            [
+              340,
+              259
+            ],
+            [
+              341,
+              259
+            ],
+            [
+              343,
+              259
+            ],
+            [
+              344,
+              259
+            ],
+            [
+              361,
+              256
+            ],
+            [
+              362,
+              256
+            ],
+            [
+              364,
+              256
+            ],
+            [
+              365,
+              256
+            ],
+            [
+              361,
+              257
+            ],
+            [
+              362,
+              257
+            ],
+            [
+              364,
+              257
+            ],
+            [
+              365,
+              257
+            ],
+            [
+              361,
+              259
+            ],
+            [
+              362,
+              259
+            ],
+            [
+              364,
+              259
+            ],
+            [
+              365,
+              259
+            ],
+            [
+              402,
+              253
+            ],
+            [
+              405,
+              253
+            ],
+            [
+              408,
+              253
+            ],
+            [
+              410,
+              253
+            ],
+            [
+              399,
+              254
+            ],
+            [
+              402,
+              254
+            ],
+            [
+              405,
+              254
+            ],
+            [
+              408,
+              254
+            ],
+            [
+              397,
+              256
+            ],
+            [
+              399,
+              256
+            ],
+            [
+              402,
+              256
+            ],
+            [
+              403,
+              256
+            ],
+            [
+              405,
+              256
+            ],
+            [
+              408,
+              256
+            ],
+            [
+              410,
+              256
+            ],
+            [
+              397,
+              257
+            ],
+            [
+              399,
+              257
+            ],
+            [
+              402,
+              257
+            ],
+            [
+              403,
+              257
+            ],
+            [
+              405,
+              257
+            ],
+            [
+              408,
+              257
+            ],
+            [
+              410,
+              257
+            ],
+            [
+              411,
+              257
+            ],
+            [
+              397,
+              259
+            ],
+            [
+              399,
+              259
+            ],
+            [
+              402,
+              259
+            ],
+            [
+              403,
+              259
+            ],
+            [
+              405,
+              259
+            ],
+            [
+              408,
+              259
+            ],
+            [
+              410,
+              259
+            ],
+            [
+              411,
+              259
+            ],
+            [
+              439,
+              231
+            ],
+            [
+              456,
+              231
+            ],
+            [
+              457,
+              231
+            ],
+            [
+              458,
+              231
+            ],
+            [
+              436,
+              232
+            ],
+            [
+              458,
+              232
+            ],
+            [
+              459,
+              232
+            ],
+            [
+              445,
+              239
+            ],
+            [
+              449,
+              239
+            ],
+            [
+              450,
+              239
+            ],
+            [
+              446,
+              241
+            ],
+            [
+              449,
+              241
+            ],
+            [
+              445,
+              242
+            ],
+            [
+              446,
+              242
+            ],
+            [
+              449,
+              242
+            ],
+            [
+              450,
+              242
+            ],
+            [
+              445,
+              243
+            ],
+            [
+              449,
+              243
+            ],
+            [
+              450,
+              243
+            ],
+            [
+              477,
+              241
+            ],
+            [
+              474,
+              243
+            ],
+            [
+              475,
+              243
+            ],
+            [
+              476,
+              243
+            ],
+            [
+              477,
+              243
+            ],
+            [
+              474,
+              244
+            ],
+            [
+              475,
+              244
+            ],
+            [
+              476,
+              244
+            ],
+            [
+              477,
+              244
+            ],
+            [
+              522,
+              195
+            ],
+            [
+              524,
+              195
+            ],
+            [
+              525,
+              195
+            ],
+            [
+              541,
+              195
+            ],
+            [
+              542,
+              195
+            ],
+            [
+              544,
+              195
+            ],
+            [
+              545,
+              195
+            ],
+            [
+              522,
+              197
+            ],
+            [
+              524,
+              197
+            ],
+            [
+              525,
+              197
+            ],
+            [
+              541,
+              197
+            ],
+            [
+              544,
+              197
+            ],
+            [
+              545,
+              197
+            ],
+            [
+              521,
+              198
+            ],
+            [
+              522,
+              198
+            ],
+            [
+              524,
+              198
+            ],
+            [
+              525,
+              198
+            ],
+            [
+              541,
+              198
+            ],
+            [
+              542,
+              198
+            ],
+            [
+              544,
+              198
+            ],
+            [
+              545,
+              198
+            ],
+            [
+              522,
+              199
+            ],
+            [
+              524,
+              199
+            ],
+            [
+              525,
+              199
+            ],
+            [
+              541,
+              199
+            ],
+            [
+              542,
+              199
+            ],
+            [
+              544,
+              199
+            ],
+            [
+              545,
+              199
+            ],
+            [
+              521,
+              201
+            ],
+            [
+              522,
+              201
+            ],
+            [
+              524,
+              201
+            ],
+            [
+              525,
+              201
+            ],
+            [
+              541,
+              201
+            ],
+            [
+              542,
+              201
+            ],
+            [
+              544,
+              201
+            ],
+            [
+              545,
+              201
+            ],
+            [
+              521,
+              202
+            ],
+            [
+              522,
+              202
+            ],
+            [
+              524,
+              202
+            ],
+            [
+              525,
+              202
+            ],
+            [
+              541,
+              202
+            ],
+            [
+              542,
+              202
+            ],
+            [
+              544,
+              202
+            ],
+            [
+              545,
+              202
+            ],
+            [
+              522,
+              203
+            ],
+            [
+              541,
+              203
+            ],
+            [
+              544,
+              203
+            ],
+            [
+              564,
+              198
+            ],
+            [
+              566,
+              198
+            ],
+            [
+              578,
+              198
+            ],
+            [
+              580,
+              198
+            ],
+            [
+              564,
+              199
+            ],
+            [
+              566,
+              199
+            ],
+            [
+              567,
+              199
+            ],
+            [
+              578,
+              199
+            ],
+            [
+              580,
+              199
+            ],
+            [
+              564,
+              201
+            ],
+            [
+              566,
+              201
+            ],
+            [
+              567,
+              201
+            ],
+            [
+              578,
+              201
+            ],
+            [
+              580,
+              201
+            ],
+            [
+              564,
+              202
+            ],
+            [
+              566,
+              202
+            ],
+            [
+              567,
+              202
+            ],
+            [
+              578,
+              202
+            ],
+            [
+              580,
+              202
+            ],
+            [
+              566,
+              203
+            ],
+            [
+              578,
+              203
+            ],
+            [
+              580,
+              203
+            ],
+            [
+              563,
+              227
+            ],
+            [
+              565,
+              227
+            ],
+            [
+              576,
+              227
+            ],
+            [
+              578,
+              227
+            ],
+            [
+              563,
+              228
+            ],
+            [
+              565,
+              228
+            ],
+            [
+              576,
+              228
+            ],
+            [
+              578,
+              228
+            ],
+            [
+              563,
+              229
+            ],
+            [
+              565,
+              229
+            ],
+            [
+              576,
+              229
+            ],
+            [
+              578,
+              229
+            ],
+            [
+              563,
+              230
+            ],
+            [
+              565,
+              230
+            ],
+            [
+              576,
+              230
+            ],
+            [
+              578,
+              230
+            ],
+            [
+              563,
+              231
+            ],
+            [
+              565,
+              231
+            ],
+            [
+              576,
+              231
+            ],
+            [
+              578,
+              231
+            ]
+          ],
+          "backfill": "transparent",
+          "operators": [
+            {
+              "kind": "pixel_pulse",
+              "mode": "brightness",
+              "target": "clusters",
+              "min_gain": 0.86,
+              "max_gain": 1.18,
+              "phase_spread_rad": 1.25,
+              "cycles_per_loop": 1
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "trees_and_vegetation",
       "name": "Trees and Vegetation",
-      "kind": "sprite",
+      "kind": "pgrid",
       "z": 9,
-      "source": "anims/trees_and_vegetation/spec.json"
+      "source": "layers/trees_and_vegetation.pgrid",
+      "details": [
+        {
+          "id": "oak_grand_trunk",
+          "name": "Grand Oak Trunk & Roots",
+          "scale": "secondary",
+          "motion_role": "static",
+          "z_sub": 1,
+          "mask": [
+            12,
+            224,
+            42,
+            54
+          ],
+          "backfill": "transparent"
+        },
+        {
+          "id": "oak_grand_canopy",
+          "name": "Oak Grand Canopy",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 10,
+          "source": "layers/canopy_oak_grand.pgrid",
+          "offset": [
+            -50,
+            137
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 6,
+              "amplitude_px": 1.4,
+              "wavelength_px": 34.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 0.0,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "oak_mid_canopy",
+          "name": "Oak Mid Canopy",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 15,
+          "source": "layers/canopy_oak_mid.pgrid",
+          "offset": [
+            226,
+            171
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.3,
+              "wavelength_px": 26.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 1.7,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "cypress_mid_sway",
+          "name": "Cypress Mid Sway",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 20,
+          "source": "layers/canopy_cypress_1.pgrid",
+          "offset": [
+            413,
+            178
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 8,
+              "amplitude_px": 1.2,
+              "wavelength_px": 22.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 3.1,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "cypress_right_sway",
+          "name": "Cypress Right Sway",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 25,
+          "source": "layers/canopy_cypress_2.pgrid",
+          "offset": [
+            584,
+            170
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 8,
+              "amplitude_px": 1.1,
+              "wavelength_px": 20.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 4.4,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "oak_right_canopy",
+          "name": "Oak Right Canopy",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 30,
+          "source": "layers/canopy_oak_right.pgrid",
+          "offset": [
+            544,
+            147
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 6,
+              "amplitude_px": 1.4,
+              "wavelength_px": 30.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 5.2,
+              "bbox_normalize": true
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "sunlight_rays",
@@ -183,24 +1373,260 @@
       "kind": "sprite",
       "z": 10,
       "source": "anims/sunlight_rays/spec.json",
-      "opacity": 76,
+      "opacity": 86,
       "blend_mode": "screen"
     },
     {
       "id": "foreground_terrain",
-      "name": "Foreground Terrain",
+      "name": "Foreground Terrain and Path",
       "kind": "pgrid",
       "z": 11,
       "source": "layers/foreground_terrain.pgrid",
       "static": true
     },
     {
-      "id": "grass_and_particles",
-      "name": "Grass and Particles",
-      "kind": "sprite",
+      "id": "foreground_grass",
+      "name": "Foreground Grass and Wildflowers",
+      "kind": "pgrid",
       "z": 12,
-      "source": "anims/grass_and_particles/spec.json"
+      "source": "layers/foreground_grass.pgrid",
+      "details": [
+        {
+          "id": "fg_grass_left_outer",
+          "name": "Far Left Tall Meadow Grass",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 10,
+          "source": "sprites/grass_tall.pgrid",
+          "offset": [
+            -8,
+            304
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 2.0,
+              "wavelength_px": 26.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 0.0,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_left_flowers",
+          "name": "Left Wildflower Clump",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 15,
+          "source": "sprites/grass_flowers.pgrid",
+          "offset": [
+            66,
+            304
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.8,
+              "wavelength_px": 22.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 1.15,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_left_verge",
+          "name": "Left Pathside Seed Grass",
+          "scale": "tertiary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 20,
+          "source": "sprites/grass_seeds.pgrid",
+          "offset": [
+            148,
+            314
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.6,
+              "wavelength_px": 20.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 2.25,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_right_verge",
+          "name": "Right Pathside Seed Grass",
+          "scale": "tertiary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 25,
+          "source": "layers/grass_seeds_flip.pgrid",
+          "offset": [
+            340,
+            313
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.7,
+              "wavelength_px": 21.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 3.35,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_right_flowers",
+          "name": "Right Wildflower Clump",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 30,
+          "source": "layers/grass_flowers_flip.pgrid",
+          "offset": [
+            418,
+            302
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.9,
+              "wavelength_px": 24.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 4.45,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_right_mid",
+          "name": "Right Mid Tall Grass",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 35,
+          "source": "sprites/grass_tall.pgrid",
+          "offset": [
+            494,
+            308
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 1.6,
+              "wavelength_px": 23.0,
+              "cycles_per_loop": 2,
+              "phase_rad": 0.85,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_grass_right_outer",
+          "name": "Far Right Tall Meadow Grass",
+          "scale": "secondary",
+          "motion_role": "dynamic",
+          "motion_kind": "geometric",
+          "z_sub": 40,
+          "source": "layers/grass_tall_flip.pgrid",
+          "offset": [
+            564,
+            302
+          ],
+          "operators": [
+            {
+              "kind": "wave_sway",
+              "axis": "x",
+              "anchor_edge": "bottom",
+              "anchor_lock_lines": 5,
+              "amplitude_px": 2.2,
+              "wavelength_px": 28.0,
+              "cycles_per_loop": 1,
+              "phase_rad": 5.4,
+              "bbox_normalize": true
+            }
+          ]
+        },
+        {
+          "id": "fg_clover_base",
+          "name": "Anchored Clover Patches",
+          "scale": "tertiary",
+          "motion_role": "static",
+          "z_sub": 2,
+          "mask": [
+            12,
+            333,
+            74,
+            27
+          ],
+          "backfill": "transparent"
+        }
+      ]
+    },
+    {
+      "id": "sunlit_particles",
+      "name": "Sunlit Atmospheric Particles",
+      "kind": "particles",
+      "z": 13,
+      "count": 34,
+      "seed": 47,
+      "color": [
+        255,
+        240,
+        184,
+        225
+      ],
+      "size_px": 2,
+      "drift_x": 0,
+      "drift_y": 0,
+      "twinkle_cycles": 1,
+      "opacity": 215,
+      "blend_mode": "screen",
+      "mask": {
+        "kind": "rect",
+        "x": 55,
+        "y": 146,
+        "w": 530,
+        "h": 198,
+        "feather": 12
+      },
+      "operators": [
+        {
+          "kind": "oscillate",
+          "amp_x": 6,
+          "amp_y": 4,
+          "cycles_per_loop": 1,
+          "phase_rad": 0.5,
+          "curve": "sine"
+        }
+      ]
     }
   ],
-  "notes": "Native 640x360 (16:9, 64 PPU target recorded in style.json/brief.json/anims/*/spec.json), 24-frame 8 FPS (3.000 s) golden-hour coastal valley showcase built with pixelsmith-scene/1 (42-color palette, 13 editable layers, OD-F three-form export)."
+  "notes": "Native 640x360 (16:9, 64 PPU target recorded in style.json/brief.json/visual_plan.json/anims/*/spec.json), 24-frame 8 FPS (3.000 s) Golden Hour coastal valley showcase built with pixelsmith-scene/1 (44-color palette, 14 independently editable layers + 24 multi-scale sub-layer detail contracts, OD-F three-form export)."
 }

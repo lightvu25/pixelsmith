@@ -1,0 +1,78 @@
+pixelsmith-grid v1
+size 74x29
+palette
+. transparent
+0 #1e1738
+1 #352354
+2 #583166
+3 #87416b
+4 #bc5b68
+5 #e37f60
+6 #f6ad6a
+7 #fdd68c
+8 #fff0b8
+9 #fffbe6
+a #ffd966
+b #f2a83b
+c #d97732
+d #a64d2e
+e #9e6d80
+f #7c5472
+g #593d62
+h #3e2c52
+i #2a2140
+j #c98882
+k #142340
+l #1e395c
+m #2d5476
+n #49768f
+o #7c9aa6
+p #261828
+q #462936
+r #733f3f
+s #ab533b
+t #df7b46
+u #5a4a54
+v #8a736b
+w #c7a282
+x #f2d4a6
+y #141928
+z #202d38
+A #2e473f
+B #476642
+C #6e8744
+D #9fae49
+E #dbd468
+F #66493d
+G #9e7254
+H #e85668
+---
+...........................CDf............................................
+..........................DCCC..u.........................................
+..........................DDCCBDDD............CD..........................
+...........................ACBCCDD.........v.BDDD.........................
+..........................eCBBBCDB........DDCBCDC.........................
+.................x.......FDCCBu.....x.5...DCCBBB..........................
+................57H5......CDB.......655...fBBBBCC.........................
+...............j6d5........g...g.............ACCDu..........w.............
+................j6sH...........g.Ce.Gv..CG....BCD.......Ce.Cw.............
+.............w.....v....G4..eC.uvGCCCGvCCC.....B.........e................
+.............C.........2j..BBCCA8G7GBBCCBB........g..vv..g................
+.............v...j..F3DDDABCBBCx56tGFBBBDDCAeDuA..z.AvD...CC..............
+..........D......ww.CBDCDABBBBCAG67GABBADCDBCCFABuu22.....................
+..........e..eD...j3CACCCACDCAAACwAACDDBCCBABAACDuh.......................
+.....C.......BD....BBAABCCCDDAABCAAABDCCCBBDCBACDDADDB2gCC................
+....BDv.......feDFFBADCCCBDDBAAAAACAADDCACCDDBAACCBCCA2.uu.u.2............
+....vCBuC..GCGfCDAAAADDCBABAAAAAAACBAAAABACDBAAAABCBAAA.A..BA....w.eC.....
+....fBACC..vDDBCCCBAACDDABAzzzDDDCCAAzCCBzzzAzDCCBBBBzAAA.l.A.u....C......
+...CCCAg...FwBDCCCDAABAAAAAAAzDCDBzABBzCzzCACACCDzBCCABACBA2z1hg..........
+...CC2...GCBADDDABAA7AwwAACDCABCBzAABCABzAACBAzAzzzCCzABBCAABBA..2v.......
+........A.CAAADAAAAAx86CCADDCBBBAABCCABAzBCACAzzzzzAzAzBCAAABBz1AuC.......
+........BBBFFAAABBBBG6wwCACDCABCCDzBAABzzBCCBCAvAxvAAAzzAzzABBABB2..u..g..
+......BCCCCw8AABCCB66G6GAAAzzzCCDDzzAAABBzBBCAAA6676AAAAzBBAABBCB2z...u2..
+......fDCBBF57BCCBBAAwCCACCzABACDzzCAADBAzzAzABBAc6AABBAAACCAACAzzAl3A.g..
+.G.r.FBCCBB7GAACBBAABBACBDCzBBzzzzzBACAAAzzzzABBAAFAzzzzzAAAAAABBzAAzAA3..
+...B3FBBCBBABABCCACCCAACAzAzABBzzzzzCCzABzCCBzzACBzABAAAzzABCBABBAzAAzz2..
+.rFFFBBCCCDBBBABCAACDCABABDBzzzzDACACABCAAACCBABAAAAAzAAAAzBBABAzzABzzAFF.
+333FFBBCCBBBBBzAAAAAAAAAACCAAzzAAAzCvBBzzAAAAAABABBAABAAAAAzzzBBzAzAA22ffr
+..........2AAA2...2ABF.BAAAgu1AzAfzBGBAggA4AA.CAA3BAz22AAAA3zzz12.........

@@ -1,25 +1,68 @@
-# Visual Readability & Pixel Cluster Discipline
+# Visual Discipline: Form, Spatial Detail, Texture, Grounding & Environment Validation
 
-1. **Anatomical separation first:** Adjacent body parts must remain visually distinguishable at native resolution. Use deliberate silhouette boundaries, overlap, negative space, and sufficient hue/value contrast. Do not allow the arm, chest, torso, or other neighboring parts to merge visually.
+Core visual reasoning principles for sprites, props, tilesets, UI, and complete multi-layer pixel-art environments. Every principle is general-purpose and adaptable—do not hardcode subject-specific motifs or treat examples as mandatory elements for unrelated scenes.
 
-2. **Form before texture:** Establish a readable silhouette, anatomical structure, and value grouping before adding surface details. Texture must never compensate for unclear forms.
+## 1. Silhouette, Separation & Visual Inspection Order
 
-3. **Intentional pixel clusters:** Organize pixels into coherent clusters that follow the object's shape, material, lighting, and surface direction. Vary cluster dimensions naturally; avoid repetitive uniform 2x2 blocks, mechanical checkerboard patterns, and randomly distributed pixel noise.
+1. **Form and separation before texture:** Establish readable silhouettes, structural boundaries (anatomical limbs on characters; foreground/midground/background planes and architectural volumes in scenes), and value grouping before adding fine surface detail. Texture must never compensate for unclear forms.
+2. **Coherent pixel clusters:** Organize pixels into clusters that follow form, surface orientation, material identity, and lighting. Vary cluster sizes naturally—larger clusters for broad masses and shadows, smaller clusters for contours and material transitions, selective 1px accents for glints, pupils, or micro features. Never add pixels solely to raise pixel density.
+3. **Adaptive multi-scale detail:** Build connected visual depth across `Primary → Secondary → Tertiary → Micro` scales proportional to canvas size, viewing scale, and art style (`references/detail-and-micro-animation.md`).
+4. **Mandatory inspection order:** Inspect at native resolution (`--scale 1`) and integer nearest-neighbor enlargement (`--scale 8`, or `--scale 2`/`--scale 4` for wide scenes) in strict order:
+   1. Silhouette, composition, depth planes & structural separation,
+   2. Global lighting, shadows & material identity,
+   3. Pixel clusters, dithering, contours & 1px details.
 
-4. **Purposeful 1px details:** Use individual pixels selectively for highlights, edge accents, small features, and intentional texture details. Do not force every detail into isolated single pixels.
+## 2. Terrain & Spatial Detail Distribution
 
-5. **Cluster-size variation:** Larger clusters are valid for broad color masses and shadows; smaller clusters refine contours, material transitions, and details. Use 1px, 2x2, and elongated clusters where visually appropriate. No fixed cluster size is universally correct.
+Apply to any environment or large asset containing multiple regions across depth:
 
-6. **Material distinction:** Cloth, leather, skin, metal, and other materials must remain distinguishable through their value structure, hue relationships, edge treatment, and shading patterns.
+1. **Compare comparable regions:** Compare areas at similar depth, scale, material, and focal importance to spot unexplained richness gaps (e.g., one half of a midground ridge richly sculpted while an adjacent same-depth ridge stays an unfinished flat polygon).
+2. **Preserve near-to-far hierarchy:** Detail frequency, edge sharpness, and value contrast should generally diminish with atmospheric distance from foreground to midground to background.
+3. **Follow structural and geological form:** Distribute cracks, ridges, strata, grass tufts, erosion, and surface accents along terrain contours, slopes, and ridges rather than scattering dots arbitrarily.
+4. **Prevent detail cliffs and dead patches:** Flag large unintended featureless blocks sitting abruptly next to hyper-detailed patches (`uneven-detail-distribution` provides a diagnostic cue, never an automatic rule).
+5. **Protect intentional negative space:** Open sky corridors, calm water lanes, clear gameplay paths, and deliberate quiet framing areas are valid compositional negative space—equal depth does **not** require mechanically uniform detail density.
 
-7. **Visual inspection order:** Review silhouette and anatomical separation first, then lighting and material definition, then pixel-cluster quality and 1px details. Inspect at native resolution and with nearest-neighbor enlargement.
+## 3. Texture & Dithering Discipline
 
-8. **Adaptive multi-scale detail hierarchy:** For rich scenes and medium-to-large sprites, construct connected visual depth across adaptive `Primary → Secondary → Tertiary → Micro` scales without collapsing forms into flat color blocks or forcing all four scales onto tiny/minimalist sprites (`references/detail-and-micro-animation.md`).
+Dithering must serve an explicit purpose—tonal transition, atmospheric gradient, translucent mist, or material surface texture. Never use checkerboard dithering as a default filler for empty space or artificial detail.
 
-Do not add detail merely to increase pixel density. Every cluster and isolated pixel must contribute to form, readability, material, lighting, or visual emphasis.
+- **Defects to catch:** Excessive mechanical 2x2 checkerboards (`excessive-checkerboard`), repetitive stamp/tile noise (`repetitive-texture-pattern`), uniformly scattered salt-and-pepper noise (`orphan-color-pixel`, `cluster-anomaly`), unintended horizontal/vertical banding, abrupt texture-density jumps, inconsistent cluster scale on comparable surfaces, dithering that breaks silhouettes or competes with focal subjects, and textures that ignore surface plane angle.
+- **Material-specific texture grammar (adaptable, never uniform across materials):**
+  - *Rock / stone:* Faceted angular planes, directional strata, crevice shadows, and irregular chunky clusters.
+  - *Soil / paths:* Soft layered horizontal/contour strokes with subtle edge break-up where terrain meets grass.
+  - *Grass / meadows:* Directional tufts and layered blade clusters following slope flow—avoid raw flat checkerboard fields.
+  - *Foliage / canopies:* Grouped leafy volume clumps catching directional light on upper/lit planes with deeper shadow pockets underneath.
+  - *Water:* Perspective-foreshortened horizontal ripple bands (tighter near horizon, broader near foreground) and broken directional reflections.
+  - *Wood / timber:* Directional grain, joined plank/beam edges, and visible structural seams rather than noisy speckle.
+  - *Roofs / masonry:* Course lines, tiles, or bricks oriented consistently along the roof or wall plane perspective.
+- **False-positive discipline:** Intentional Bayer dithering on sky gradients, fog, or declared `dither_layers` and intentional architectural tiling (`texture_conventions.allow_repetition: true`) are valid.
 
-## Applying in pixelsmith
+## 4. Material & Form Definition
 
-- **Native + nearest-neighbor inspection:** Render both native resolution (`pixelsmith from-grid sprites/name.pgrid -o /tmp/view_1x.png --scale 1`) and nearest-neighbor enlargement (`pixelsmith from-grid sprites/name.pgrid -o /tmp/view_8x.png --scale 8`, or `pixelsmith clean IMG -o sprites/name.pgrid --brief brief.json --preview /tmp/view_8x.png --preview-scale 8`) and review them in the strict three-step order above before approving Frame 0 or key poses.
-- **Targeted cluster & noise cleanup:** Run `pixelsmith lint sprites/name.pgrid` to flag orphan pixels, inspect coordinates via bounded `pixelsmith show sprites/name.pgrid --region X,Y,W,H`, and repair with small `set` / `at` patches (`references/patch-format.md`). Keep purposeful 1px details (pupils, specular glints, edge accents) and avoid `--despeckle`.
-- **Palette & project bounds:** Separate adjacent parts and materials using hue/value contrast, edge treatment, overlap, and negative space *within* the locked palette in `brief.json` / `style.json` (never invent off-palette colors). When studying external artistic examples, consult `references/visual-index.md` under its task-scoped rules.
+Validate that every distinct material remains recognizable through the combined signal of **shape structure**, **silhouette**, **value/color hierarchy**, **highlight & shadow placement**, **texture grammar**, **surface orientation**, and **contact with neighboring materials**. Two adjacent materials (e.g., stone wall vs. timber beam, grass bank vs. foliage canopy, rock vs. shadow) must not become visually indistinguishable merely because they share nearby palette values.
+
+## 5. Geometry, Attachment, Occlusion & Grounding
+
+Review component relationships **both before and after compositing**:
+
+- **Structural logic:** Beams, posts, rails, stilts, roofs, stairs, hinges, handles, and limbs must show coherent attachment and load-bearing alignment. Flag floating supports, misaligned rail joints, disconnected piers/fences, or ambiguous intersections (`structural-attachment-broken` enforces declared contracts in `visual_plan.structural_attachments`).
+- **Grounding & contact:** Grounded objects (buildings, boulders, trees, posts, characters) must meet terrain cleanly along the scene's perspective plane with appropriate occlusion and contact shadows—never floating above ground or slicing implausibly through terrain.
+- **Foreground/background occlusion:** Verify crisp layer stacking (`z`-order) so foreground elements cleanly occlude background forms without stray background pixels peeking across silhouettes (`composite-boundary-artifact`).
+- **Stylized abstraction vs. accidental breaks:** Deliberate stylized simplification is valid; accidental geometric ambiguity or unintentional disconnection must be flagged.
+
+## 6. Environment-Specific Visual Validation (Reusable & Adaptable)
+
+Apply only the categories present in the active scene—do not expect every scene to contain all categories:
+
+- **A. Sky & Clouds:** Smooth or intentionally dithered atmospheric depth; readable volumetric cloud puffs with coherent sunlit/shadowed planes; continuous silhouettes free of stray floating single pixels; clean atmospheric separation from distant mountains/horizons.
+- **B. Mountains & Hills:** Believable geological ridges and continuous ridgelines; readable lit vs. shadow terrain planes; balanced detail distribution along forms; zero foreign color contamination; reduced contrast relative to midground/foreground.
+- **C. Water:** Organized perspective-scaled ripples/waves; reflections aligned with light sources (and broken cleanly by ripples, not randomly fragmented); continuous shorelines and natural water-to-land/pier contact; no floating ungrounded waterfront structures.
+- **D. Architecture:** Coherent perspective and structural geometry; roof tiles/shingles following roof-plane slope; aligned walls, eaves, windows, and doors; consistent contour thickness; clean component intersections and grounded contact shadows.
+- **E. Vegetation:** Coherent trunk → branch → canopy support; grouped readable leaf clusters (not raw dot-noise); organic silhouette read; clear separation from background foliage or ground grass; grounded roots/stems and anchored flowers/grass tufts without stray floating dots.
+- **F. Paths, Fences & Small Structures:** Continuous width and perspective taper on paths; aligned posts and properly connected rails/segments on fences and bridges; clean terrain contact; consistent cast/contact shadows; believable intersections with surrounding grass and props.
+
+## 7. Applying in Pixelsmith
+
+- Render and inspect native (`pixelsmith from-grid GRID -o /tmp/view_1x.png --scale 1`) and enlarged (`--scale 8` for sprites, `--preview-scale 2` for wide scenes) PNGs alongside composite and individual layer PNGs before approval.
+- Never run blind `--despeckle` or auto-erase flagged pixels—inspect coordinates via bounded `pixelsmith show GRID --region X,Y,W,H` or layer PNGs, verify semantic intent, and apply targeted patches (`references/patch-format.md`) or update explicit allowlists in `visual_plan.json`.
+- For curated style inspiration without copying artwork, consult `references/visual-index.md` (1–3 task-scoped references max).

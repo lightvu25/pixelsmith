@@ -27,6 +27,7 @@ from .anatomy import (
     check_closed_keys,
     check_no_approval_keys,
     is_int_strict,
+    is_num_strict,
     load_anatomy,
     validate_rel_posix_syntax,
 )
@@ -34,7 +35,7 @@ from .brief import effective as effective_brief
 from .brief import load_brief
 from .grid import Grid, load_grid
 from .masks import validate_mask_spec_structure
-from .palette import CHARSET, RGB, load_palette
+from .palette import CHARSET, RGB, load_palette, parse_hex
 
 VISUAL_PLAN_SCHEMA = "pixelsmith-visual-plan/1"
 MASTER_ACCEPTANCE_SCHEMA = "pixelsmith-master-acceptance/1"
@@ -51,7 +52,14 @@ _PLAN_TOP_REQ = {
     "pixel_grammar",
     "motion",
 }
-_PLAN_TOP_OPT = {"source_ref_analysis", "detail_hierarchy", "notes"}
+_PLAN_TOP_OPT = {
+    "source_ref_analysis",
+    "detail_hierarchy",
+    "scene_coherence",
+    "semantic_components",
+    "structural_attachments",
+    "notes",
+}
 
 _PLANE_MODES = {"flat", "layered", "parallax", "not_applicable"}
 _ANATOMY_MODES = {"none", "semantic_parts", "rigged", "not_applicable"}
@@ -59,34 +67,88 @@ _FORM_MODES = {"flat_cel", "volumetric_2d", "not_applicable"}
 _SURFACE_CLASSES = {
     "matte", "metal", "foliage", "bark", "cloth", "skin",
     "leather", "glass", "stone", "emissive", "vfx", "liquid", "wood", "bone",
+    "soil", "grass", "cloud", "atmosphere", "ceramic", "ice", "fabric",
 }
 _LIGHT_DIRS = {
     "top-left", "top-right", "top", "front", "side-left", "side-right", "bottom", "ambient", "none",
 }
+_DIRECTIONAL_LIGHT_DIRS = {"top-left", "top-right", "top", "side-left", "side-right", "bottom"}
 _OUTLINE_MODES = {"selective", "single_color", "lineless"}
 _DITHER_POLICIES = {"none", "selective", "ordered"}
 _MOTION_MODES = {"none", "static_anim_ready", "animated", "not_applicable"}
 
 _INTENT_REQ = {"subject", "role", "viewing_scale"}
-_INTENT_OPT = {"brief_ref", "style_ref", "canvas", "hard_constraints", "acceptance_criteria"}
+_INTENT_OPT = {
+    "brief_ref", "style_ref", "canvas", "hard_constraints", "acceptance_criteria",
+    "perspective", "focal_hierarchy",
+}
 _PLANES_REQ = {"mode"}
-_PLANES_OPT = {"layers_ref", "depth_order", "notes", "reason"}
+_PLANES_OPT = {"layers_ref", "depth_order", "depth_density", "layer_roles", "notes", "reason"}
 _ANAT_REQ = {"mode"}
 _ANAT_OPT = {"anatomy_ref", "parts_summary", "attachment_notes", "reason"}
 _SHAPE_REQ = {"silhouette_goal"}
 _SHAPE_OPT = {"proportion_notes", "negative_space_cues", "key_readability_features"}
 _FORM_REQ = {"mode"}
 _FORM_OPT = {"primary_masses", "plane_breaks", "notes", "reason"}
-_MAT_REQ = {"palette_chars", "surface_class"}
-_MAT_OPT = {"assigned_parts", "notes"}
+_MAT_REQ = {"surface_class"}
+_MAT_OPT = {
+    "palette_chars", "palette_hex", "assigned_parts", "assigned_layers",
+    "assigned_details", "assigned_components", "palette_roles", "strict_palette",
+    "texture_conventions", "lighting_response", "notes",
+}
+_MAT_TEX_OPT = {"dither_allowed", "cluster_scale", "allow_repetition", "pattern_notes"}
+_MAT_LIGHT_OPT = {"response_type", "emissive", "specular", "shadow_tint", "notes"}
 _PAL_LIGHT_REQ = {"palette_source", "light_dir", "outline_mode"}
-_PAL_LIGHT_OPT = {"value_hierarchy", "hue_shift_notes"}
+_PAL_LIGHT_OPT = {"value_hierarchy", "hue_shift_notes", "strict_palette", "lighting"}
+_LIGHTING_REQ = {"sources"}
+_LIGHTING_OPT = {"ambient", "cast_shadows", "contact_shadows", "atmospheric_perspective", "notes"}
+_LIGHT_SOURCE_REQ = {"id", "kind"}
+_LIGHT_SOURCE_OPT = {
+    "role", "direction", "position", "elevation_deg", "intensity", "color",
+    "casts_shadow", "shadow_dir", "shadow_length", "affects_layers", "affects_components", "notes",
+}
+_LIGHT_SOURCE_KINDS = {"directional", "point", "area", "emissive", "ambient", "reflected"}
+_LIGHT_SOURCE_ROLES = {"primary", "secondary", "local", "accent"}
+_SHADOW_LENGTHS = {"none", "short", "medium", "long"}
+_AMBIENT_OPT = {"color", "intensity", "notes"}
+_CAST_SHADOWS_OPT = {"enabled", "direction", "length", "color_notes", "notes"}
+_CONTACT_SHADOWS_OPT = {"enabled", "expected_on", "notes"}
+_ATMOS_OPT = {"enabled", "far_tint", "contrast_falloff", "notes"}
 _GRAMMAR_REQ = {"cluster_strategy", "dither_policy"}
-_GRAMMAR_OPT = {"intentional_1px", "contour_rules", "max_lone_px_ratio", "minimal_style"}
+_GRAMMAR_OPT = {
+    "intentional_1px", "intentional_clusters", "allowed_holes", "dither_layers",
+    "no_dither_layers", "contour_rules", "max_lone_px_ratio", "minimal_style", "pixel_scale_notes",
+}
 _MOTION_REQ = {"mode"}
 _MOTION_OPT = {"action_intent", "choreography_ref", "anticipated_clearance_parts", "notes", "reason"}
 _INTENTIONAL_1PX_REQ = {"coords"}
-_INTENTIONAL_1PX_OPT = {"label", "part", "reason"}
+_INTENTIONAL_1PX_OPT = {"label", "part", "layer_id", "reason"}
+_INTENTIONAL_CLUSTER_OPT = {"label", "layer_id", "part", "mask", "coords", "kind", "reason"}
+_INTENTIONAL_CLUSTER_KINDS = {
+    "particles", "foliage_tips", "stars", "sparks", "accent", "negative_space", "decorative",
+    "smoke", "dust", "wisp", "foliage",
+}
+_ALLOWED_HOLE_OPT = {"label", "layer_id", "mask", "bbox", "reason"}
+_SCENE_COHERENCE_OPT = {
+    "pixel_scale", "perspective", "focal_hierarchy", "depth_structure",
+    "detail_density_rules", "silhouette_conventions", "texture_conventions", "notes",
+}
+_CONNECTIVITY_POLICIES = ("connected", "allow_animated_fragments", "scatter")
+_SEMANTIC_COMP_REQ = {"id", "category"}
+_SEMANTIC_COMP_OPT = {
+    "layer_id", "detail_id", "part", "mask", "material", "depth_plane", "detail_density",
+    "connectivity_policy", "allow_disconnected", "allow_holes", "grounded_on", "attached_to", "notes",
+}
+_SEMANTIC_CATEGORIES = {
+    "terrain", "sky", "cloud", "water", "architecture", "vegetation",
+    "path", "fence", "prop", "character", "vfx", "ui", "atmosphere", "other",
+    "smoke", "dust", "particles",
+}
+_DEPTH_PLANES = {"background", "midground", "foreground", "overlay"}
+_DETAIL_DENSITIES = {"low", "medium", "high", "focal"}
+_ATTACH_REQ = {"id", "child", "parent"}
+_ATTACH_OPT = {"relation", "min_contact_px", "max_gap_px", "notes"}
+_ATTACH_RELATIONS = {"grounded_on", "attached_to", "supported_by", "contained_in", "spans"}
 
 DETAIL_SCALES = ("primary", "secondary", "tertiary", "micro")
 DETAIL_MOTION_ROLES = ("static", "dynamic", "conditional")
@@ -103,6 +165,7 @@ _DETAIL_HIERARCHY_OPT = {
     "motion_intent",
     "condition",
     "condition_active",
+    "connectivity_policy",
     "synchronized",
     "notes",
 }
@@ -274,6 +337,220 @@ def _resolve_palette_size(
         return None
 
 
+def _validate_hex_str(val: Any, label: str) -> str:
+    if not isinstance(val, str) or not val.strip():
+        raise VisualPlanError(f"invalid-field-type: {label} must be #rrggbb hex string", code="invalid-field-type")
+    try:
+        parse_hex(val.strip())
+    except ValueError as exc:
+        raise VisualPlanError(f"invalid-spec-field: {label} invalid hex color {val!r}", code="invalid-spec-field") from exc
+    return val.strip().lower()
+
+
+def _validate_str_list(val: Any, label: str, *, allow_empty: bool = True) -> List[str]:
+    if not isinstance(val, list) or not all(isinstance(x, str) and x.strip() for x in val):
+        raise VisualPlanError(f"invalid-field-type: {label} must be a list of non-empty strings", code="invalid-field-type")
+    if not allow_empty and not val:
+        raise VisualPlanError(f"invalid-spec-field: {label} must be a non-empty list", code="invalid-spec-field")
+    return list(val)
+
+
+def _validate_direction_or_vec(val: Any, label: str) -> Any:
+    if isinstance(val, str):
+        if val not in _LIGHT_DIRS:
+            raise VisualPlanError(
+                f"invalid-spec-field: {label} must be one of {sorted(_LIGHT_DIRS)} or [dx, dy]",
+                code="invalid-spec-field",
+            )
+        return val
+    if isinstance(val, list) and len(val) == 2 and all(is_num_strict(v) for v in val):
+        dx, dy = float(val[0]), float(val[1])
+        if dx == 0.0 and dy == 0.0:
+            raise VisualPlanError(f"invalid-spec-field: {label} direction vector cannot be [0, 0]", code="invalid-spec-field")
+        return [dx, dy]
+    raise VisualPlanError(
+        f"invalid-field-type: {label} must be a direction string or non-zero [dx, dy] vector",
+        code="invalid-field-type",
+    )
+
+
+_LIGHT_DIR_UNIT: Dict[str, Tuple[float, float]] = {
+    "top-left": (-0.70710678, -0.70710678),
+    "top-right": (0.70710678, -0.70710678),
+    "top": (0.0, -1.0),
+    "bottom": (0.0, 1.0),
+    "side-left": (-1.0, 0.0),
+    "side-right": (1.0, 0.0),
+}
+
+
+def _direction_to_unit_vec(val: Any) -> Optional[Tuple[float, float]]:
+    if isinstance(val, str):
+        return _LIGHT_DIR_UNIT.get(val)
+    if isinstance(val, list) and len(val) == 2 and all(is_num_strict(v) for v in val):
+        dx, dy = float(val[0]), float(val[1])
+        mag = (dx * dx + dy * dy) ** 0.5
+        if mag > 0.0:
+            return (dx / mag, dy / mag)
+    return None
+
+
+def _validate_lighting_contract(raw_lighting: Any, *, legacy_light_dir: str) -> Dict[str, Any]:
+    check_no_approval_keys(raw_lighting, err_cls=VisualPlanError)
+    lobj = check_closed_keys(
+        raw_lighting, _LIGHTING_REQ, _LIGHTING_OPT, "visual_plan.palette_light.lighting", err_cls=VisualPlanError
+    )
+    raw_sources = lobj["sources"]
+    if not isinstance(raw_sources, list) or not raw_sources:
+        raise VisualPlanError(
+            "invalid-spec-field: palette_light.lighting.sources must be a non-empty list",
+            code="invalid-spec-field",
+        )
+    seen_sids: Set[str] = set()
+    primary_dir_vecs: List[Tuple[str, Tuple[float, float], Any]] = []
+    legacy_vec = _direction_to_unit_vec(legacy_light_dir)
+    for idx, raw_src in enumerate(raw_sources):
+        slabel = f"visual_plan.palette_light.lighting.sources[{idx}]"
+        check_no_approval_keys(raw_src, err_cls=VisualPlanError)
+        sobj = check_closed_keys(raw_src, _LIGHT_SOURCE_REQ, _LIGHT_SOURCE_OPT, slabel, err_cls=VisualPlanError)
+        sid = sobj["id"]
+        if not isinstance(sid, str) or not sid.strip():
+            raise VisualPlanError(f"invalid-field-type: {slabel}.id must be non-empty string", code="invalid-field-type")
+        if sid in seen_sids:
+            raise VisualPlanError(f"invalid-spec-field: duplicate light source id {sid!r}", code="invalid-spec-field")
+        seen_sids.add(sid)
+
+        kind = sobj["kind"]
+        if kind not in _LIGHT_SOURCE_KINDS:
+            raise VisualPlanError(
+                f"invalid-spec-field: {slabel}.kind must be one of {sorted(_LIGHT_SOURCE_KINDS)}",
+                code="invalid-spec-field",
+            )
+        role = sobj.get("role")
+        if role is not None and role not in _LIGHT_SOURCE_ROLES:
+            raise VisualPlanError(
+                f"invalid-spec-field: {slabel}.role must be one of {sorted(_LIGHT_SOURCE_ROLES)}",
+                code="invalid-spec-field",
+            )
+        if sobj.get("direction") is not None:
+            _validate_direction_or_vec(sobj["direction"], f"{slabel}.direction")
+        if sobj.get("position") is not None:
+            pos = sobj["position"]
+            if not isinstance(pos, list) or len(pos) != 2 or not all(is_num_strict(v) for v in pos):
+                raise VisualPlanError(f"invalid-field-type: {slabel}.position must be [x, y] numbers", code="invalid-field-type")
+        if sobj.get("elevation_deg") is not None:
+            elev = sobj["elevation_deg"]
+            if not is_num_strict(elev) or not (-90.0 <= float(elev) <= 90.0):
+                raise VisualPlanError(
+                    f"invalid-spec-field: {slabel}.elevation_deg must be number in [-90, 90]",
+                    code="invalid-spec-field",
+                )
+        if sobj.get("intensity") is not None:
+            inten = sobj["intensity"]
+            if not is_num_strict(inten) or not (0.0 <= float(inten) <= 2.0):
+                raise VisualPlanError(
+                    f"invalid-spec-field: {slabel}.intensity must be number in [0.0, 2.0]",
+                    code="invalid-spec-field",
+                )
+        if sobj.get("color") is not None:
+            _validate_hex_str(sobj["color"], f"{slabel}.color")
+        if sobj.get("casts_shadow") is not None and not isinstance(sobj["casts_shadow"], bool):
+            raise VisualPlanError(f"invalid-field-type: {slabel}.casts_shadow must be bool", code="invalid-field-type")
+        if sobj.get("shadow_dir") is not None:
+            _validate_direction_or_vec(sobj["shadow_dir"], f"{slabel}.shadow_dir")
+        if sobj.get("shadow_length") is not None and sobj["shadow_length"] not in _SHADOW_LENGTHS:
+            raise VisualPlanError(
+                f"invalid-spec-field: {slabel}.shadow_length must be one of {sorted(_SHADOW_LENGTHS)}",
+                code="invalid-spec-field",
+            )
+        if sobj.get("affects_layers") is not None:
+            _validate_str_list(sobj["affects_layers"], f"{slabel}.affects_layers")
+        if sobj.get("affects_components") is not None:
+            _validate_str_list(sobj["affects_components"], f"{slabel}.affects_components")
+        if sobj.get("notes") is not None and not isinstance(sobj["notes"], str):
+            raise VisualPlanError(f"invalid-field-type: {slabel}.notes must be string", code="invalid-field-type")
+
+        if kind == "directional" and sobj.get("direction") is None and sobj.get("position") is None:
+            raise VisualPlanError(
+                f"invalid-spec-field: directional light source {sid!r} requires 'direction' or 'position'",
+                code="invalid-spec-field",
+            )
+        if kind == "point" and sobj.get("position") is None and not sobj.get("affects_layers") and not sobj.get("affects_components"):
+            raise VisualPlanError(
+                f"invalid-spec-field: point light source {sid!r} requires 'position', 'affects_layers', or 'affects_components'",
+                code="invalid-spec-field",
+            )
+        if kind == "directional" and role == "primary" and sobj.get("direction") is not None:
+            sdir = sobj["direction"]
+            svec = _direction_to_unit_vec(sdir)
+            if svec is not None:
+                primary_dir_vecs.append((sid, svec, sdir))
+                if legacy_vec is not None:
+                    dot = svec[0] * legacy_vec[0] + svec[1] * legacy_vec[1]
+                    if (isinstance(sdir, str) and sdir != legacy_light_dir) or dot < 0.25:
+                        raise VisualPlanError(
+                            f"lighting-contract-contradiction: primary directional source {sid!r} direction {sdir!r} "
+                            f"contradicts palette_light.light_dir={legacy_light_dir!r}",
+                            code="lighting-contract-contradiction",
+                        )
+
+    if len(primary_dir_vecs) > 1:
+        base_sid, base_v, base_raw = primary_dir_vecs[0]
+        for other_sid, other_v, other_raw in primary_dir_vecs[1:]:
+            dot = base_v[0] * other_v[0] + base_v[1] * other_v[1]
+            if (isinstance(base_raw, str) and isinstance(other_raw, str) and base_raw != other_raw) or dot < 0.25:
+                raise VisualPlanError(
+                    f"lighting-contract-contradiction: primary directional sources {base_sid!r} ({base_raw!r}) and "
+                    f"{other_sid!r} ({other_raw!r}) declare conflicting directions",
+                    code="lighting-contract-contradiction",
+                )
+
+    if lobj.get("ambient") is not None:
+        amb = check_closed_keys(lobj["ambient"], set(), _AMBIENT_OPT, "visual_plan.palette_light.lighting.ambient", err_cls=VisualPlanError)
+        if amb.get("color") is not None:
+            _validate_hex_str(amb["color"], "lighting.ambient.color")
+        if amb.get("intensity") is not None:
+            if not is_num_strict(amb["intensity"]) or not (0.0 <= float(amb["intensity"]) <= 1.0):
+                raise VisualPlanError("invalid-spec-field: lighting.ambient.intensity must be in [0.0, 1.0]", code="invalid-spec-field")
+        if amb.get("notes") is not None and not isinstance(amb["notes"], str):
+            raise VisualPlanError("invalid-field-type: lighting.ambient.notes must be string", code="invalid-field-type")
+
+    if lobj.get("cast_shadows") is not None:
+        cs = check_closed_keys(lobj["cast_shadows"], set(), _CAST_SHADOWS_OPT, "visual_plan.palette_light.lighting.cast_shadows", err_cls=VisualPlanError)
+        if cs.get("enabled") is not None and not isinstance(cs["enabled"], bool):
+            raise VisualPlanError("invalid-field-type: lighting.cast_shadows.enabled must be bool", code="invalid-field-type")
+        if cs.get("direction") is not None:
+            _validate_direction_or_vec(cs["direction"], "lighting.cast_shadows.direction")
+        if cs.get("length") is not None and cs["length"] not in _SHADOW_LENGTHS:
+            raise VisualPlanError(f"invalid-spec-field: lighting.cast_shadows.length must be one of {sorted(_SHADOW_LENGTHS)}", code="invalid-spec-field")
+        for tk in ("color_notes", "notes"):
+            if cs.get(tk) is not None and not isinstance(cs[tk], str):
+                raise VisualPlanError(f"invalid-field-type: lighting.cast_shadows.{tk} must be string", code="invalid-field-type")
+
+    if lobj.get("contact_shadows") is not None:
+        cts = check_closed_keys(lobj["contact_shadows"], set(), _CONTACT_SHADOWS_OPT, "visual_plan.palette_light.lighting.contact_shadows", err_cls=VisualPlanError)
+        if cts.get("enabled") is not None and not isinstance(cts["enabled"], bool):
+            raise VisualPlanError("invalid-field-type: lighting.contact_shadows.enabled must be bool", code="invalid-field-type")
+        if cts.get("expected_on") is not None:
+            _validate_str_list(cts["expected_on"], "lighting.contact_shadows.expected_on")
+        if cts.get("notes") is not None and not isinstance(cts["notes"], str):
+            raise VisualPlanError("invalid-field-type: lighting.contact_shadows.notes must be string", code="invalid-field-type")
+
+    if lobj.get("atmospheric_perspective") is not None:
+        at = check_closed_keys(lobj["atmospheric_perspective"], set(), _ATMOS_OPT, "visual_plan.palette_light.lighting.atmospheric_perspective", err_cls=VisualPlanError)
+        if at.get("enabled") is not None and not isinstance(at["enabled"], bool):
+            raise VisualPlanError("invalid-field-type: lighting.atmospheric_perspective.enabled must be bool", code="invalid-field-type")
+        if at.get("far_tint") is not None:
+            _validate_hex_str(at["far_tint"], "lighting.atmospheric_perspective.far_tint")
+        for tk in ("contrast_falloff", "notes"):
+            if at.get(tk) is not None and not isinstance(at[tk], str):
+                raise VisualPlanError(f"invalid-field-type: lighting.atmospheric_perspective.{tk} must be string", code="invalid-field-type")
+
+    if lobj.get("notes") is not None and not isinstance(lobj["notes"], str):
+        raise VisualPlanError("invalid-field-type: lighting.notes must be string", code="invalid-field-type")
+    return lobj
+
+
 def validate_visual_plan(
     raw: Any,
     *,
@@ -301,11 +578,27 @@ def validate_visual_plan(
         cv = intent["canvas"]
         if not isinstance(cv, list) or len(cv) != 2 or not all(is_int_strict(v) and v >= 1 for v in cv):
             raise VisualPlanError("invalid-field-type: intent.canvas must be [w, h] positive ints", code="invalid-field-type")
+    if intent.get("perspective") is not None and (not isinstance(intent["perspective"], str) or not intent["perspective"].strip()):
+        raise VisualPlanError("invalid-field-type: intent.perspective must be non-empty string", code="invalid-field-type")
+    if intent.get("focal_hierarchy") is not None:
+        _validate_str_list(intent["focal_hierarchy"], "intent.focal_hierarchy")
 
     # 2. Planes
     planes = check_closed_keys(obj["planes"], _PLANES_REQ, _PLANES_OPT, "visual_plan.planes", err_cls=VisualPlanError)
     if planes["mode"] not in _PLANE_MODES:
         raise VisualPlanError(f"invalid-spec-field: planes.mode must be one of {sorted(_PLANE_MODES)}", code="invalid-spec-field")
+    if planes.get("depth_density") is not None:
+        dd_map = planes["depth_density"]
+        if not isinstance(dd_map, dict) or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in dd_map.items()
+        ):
+            raise VisualPlanError("invalid-field-type: planes.depth_density must map non-empty strings to non-empty strings", code="invalid-field-type")
+    if planes.get("layer_roles") is not None:
+        lr_map = planes["layer_roles"]
+        if not isinstance(lr_map, dict) or not all(
+            isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip() for k, v in lr_map.items()
+        ):
+            raise VisualPlanError("invalid-field-type: planes.layer_roles must map layer IDs to non-empty role strings", code="invalid-field-type")
 
     # 3. Anatomy
     anat = check_closed_keys(obj["anatomy"], _ANAT_REQ, _ANAT_OPT, "visual_plan.anatomy", err_cls=VisualPlanError)
@@ -328,6 +621,10 @@ def validate_visual_plan(
         raise VisualPlanError(f"invalid-spec-field: palette_light.light_dir must be one of {sorted(_LIGHT_DIRS)}", code="invalid-spec-field")
     if pl["outline_mode"] not in _OUTLINE_MODES:
         raise VisualPlanError(f"invalid-spec-field: palette_light.outline_mode must be one of {sorted(_OUTLINE_MODES)}", code="invalid-spec-field")
+    if pl.get("strict_palette") is not None and not isinstance(pl["strict_palette"], bool):
+        raise VisualPlanError("invalid-field-type: palette_light.strict_palette must be bool", code="invalid-field-type")
+    if pl.get("lighting") is not None:
+        _validate_lighting_contract(pl["lighting"], legacy_light_dir=str(pl["light_dir"]))
 
     pal_size = _resolve_palette_size(str(pl["palette_source"]), palette_override=palette, plan_dir=plan_dir)
 
@@ -344,6 +641,7 @@ def validate_visual_plan(
     mats = obj["materials"]
     if not isinstance(mats, dict):
         raise VisualPlanError("invalid-field-type: visual_plan.materials must be an object", code="invalid-field-type")
+    mat_assigned_components: List[Tuple[str, str]] = []
     for mat_id, mat_raw in mats.items():
         if not isinstance(mat_id, str) or not mat_id.strip():
             raise VisualPlanError("invalid-field-type: material id must be non-empty string", code="invalid-field-type")
@@ -353,24 +651,41 @@ def validate_visual_plan(
                 f"invalid-spec-field: materials.{mat_id}.surface_class {mobj['surface_class']!r} not in {sorted(_SURFACE_CLASSES)}",
                 code="invalid-spec-field",
             )
-        pchars = mobj["palette_chars"]
-        if not isinstance(pchars, list) or not pchars or not all(isinstance(c, str) and len(c) == 1 for c in pchars):
+        has_pchars = mobj.get("palette_chars") is not None
+        has_phex = mobj.get("palette_hex") is not None
+        if not has_pchars and not has_phex:
             raise VisualPlanError(
-                f"invalid-field-type: materials.{mat_id}.palette_chars must be a non-empty list of 1-char palette indices",
-                code="invalid-field-type",
+                f"invalid-spec-field: materials.{mat_id} requires 'palette_chars' and/or 'palette_hex'",
+                code="invalid-spec-field",
             )
-        for ch in pchars:
-            pos = CHARSET.find(ch)
-            if pos < 0:
+        if has_pchars:
+            pchars = mobj["palette_chars"]
+            if not isinstance(pchars, list) or not pchars or not all(isinstance(c, str) and len(c) == 1 for c in pchars):
                 raise VisualPlanError(
-                    f"invalid-spec-field: materials.{mat_id} contains invalid palette char {ch!r}",
-                    code="invalid-spec-field",
+                    f"invalid-field-type: materials.{mat_id}.palette_chars must be a non-empty list of 1-char palette indices",
+                    code="invalid-field-type",
                 )
-            if pal_size is not None and pos >= pal_size:
+            for ch in pchars:
+                pos = CHARSET.find(ch)
+                if pos < 0:
+                    raise VisualPlanError(
+                        f"invalid-spec-field: materials.{mat_id} contains invalid palette char {ch!r}",
+                        code="invalid-spec-field",
+                    )
+                if pal_size is not None and pos >= pal_size:
+                    raise VisualPlanError(
+                        f"off-palette-material-char: materials.{mat_id} char {ch!r} exceeds locked palette size {pal_size}",
+                        code="off-palette-material-char",
+                    )
+        if has_phex:
+            phex = mobj["palette_hex"]
+            if not isinstance(phex, list) or not phex:
                 raise VisualPlanError(
-                    f"off-palette-material-char: materials.{mat_id} char {ch!r} exceeds locked palette size {pal_size}",
-                    code="off-palette-material-char",
+                    f"invalid-field-type: materials.{mat_id}.palette_hex must be a non-empty list of #rrggbb strings",
+                    code="invalid-field-type",
                 )
+            for hi, hx in enumerate(phex):
+                _validate_hex_str(hx, f"materials.{mat_id}.palette_hex[{hi}]")
         aparts = mobj.get("assigned_parts") or []
         if not isinstance(aparts, list) or not all(isinstance(x, str) for x in aparts):
             raise VisualPlanError(
@@ -384,6 +699,53 @@ def validate_visual_plan(
                         f"unknown-part-in-visual-plan: materials.{mat_id} references unknown part {pname!r}",
                         code="unknown-part-in-visual-plan",
                     )
+        if mobj.get("assigned_layers") is not None:
+            _validate_str_list(mobj["assigned_layers"], f"materials.{mat_id}.assigned_layers")
+        if mobj.get("assigned_details") is not None:
+            _validate_str_list(mobj["assigned_details"], f"materials.{mat_id}.assigned_details")
+        if mobj.get("assigned_components") is not None:
+            for cid in _validate_str_list(mobj["assigned_components"], f"materials.{mat_id}.assigned_components"):
+                mat_assigned_components.append((mat_id, cid))
+        if mobj.get("palette_roles") is not None:
+            proles = mobj["palette_roles"]
+            if not isinstance(proles, dict):
+                raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.palette_roles must be an object", code="invalid-field-type")
+            for rk, rv in proles.items():
+                if not isinstance(rk, str) or not rk.strip():
+                    raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.palette_roles keys must be non-empty strings", code="invalid-field-type")
+                _validate_str_list(rv, f"materials.{mat_id}.palette_roles.{rk}")
+        if mobj.get("strict_palette") is not None and not isinstance(mobj["strict_palette"], bool):
+            raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.strict_palette must be bool", code="invalid-field-type")
+        if mobj.get("texture_conventions") is not None:
+            tc = mobj["texture_conventions"]
+            if isinstance(tc, str):
+                if not tc.strip():
+                    raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.texture_conventions must be non-empty", code="invalid-field-type")
+            elif isinstance(tc, dict):
+                tc_obj = check_closed_keys(tc, set(), _MAT_TEX_OPT, f"visual_plan.materials.{mat_id}.texture_conventions", err_cls=VisualPlanError)
+                for bkey in ("dither_allowed", "allow_repetition"):
+                    if tc_obj.get(bkey) is not None and not isinstance(tc_obj[bkey], bool):
+                        raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.texture_conventions.{bkey} must be bool", code="invalid-field-type")
+                for skey in ("cluster_scale", "pattern_notes"):
+                    if tc_obj.get(skey) is not None and not isinstance(tc_obj[skey], str):
+                        raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.texture_conventions.{skey} must be string", code="invalid-field-type")
+            else:
+                raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.texture_conventions must be string or object", code="invalid-field-type")
+        if mobj.get("lighting_response") is not None:
+            lr = mobj["lighting_response"]
+            if isinstance(lr, str):
+                if not lr.strip():
+                    raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.lighting_response must be non-empty", code="invalid-field-type")
+            elif isinstance(lr, dict):
+                lr_obj = check_closed_keys(lr, set(), _MAT_LIGHT_OPT, f"visual_plan.materials.{mat_id}.lighting_response", err_cls=VisualPlanError)
+                for bkey in ("emissive", "specular"):
+                    if lr_obj.get(bkey) is not None and not isinstance(lr_obj[bkey], bool):
+                        raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.lighting_response.{bkey} must be bool", code="invalid-field-type")
+                for skey in ("response_type", "shadow_tint", "notes"):
+                    if lr_obj.get(skey) is not None and not isinstance(lr_obj[skey], str):
+                        raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.lighting_response.{skey} must be string", code="invalid-field-type")
+            else:
+                raise VisualPlanError(f"invalid-field-type: materials.{mat_id}.lighting_response must be string or object", code="invalid-field-type")
 
     # 8. Pixel Grammar
     pg = check_closed_keys(obj["pixel_grammar"], _GRAMMAR_REQ, _GRAMMAR_OPT, "visual_plan.pixel_grammar", err_cls=VisualPlanError)
@@ -392,6 +754,19 @@ def validate_visual_plan(
     if "minimal_style" in pg and pg["minimal_style"] is not None:
         if not isinstance(pg["minimal_style"], bool):
             raise VisualPlanError("invalid-field-type: pixel_grammar.minimal_style must be bool", code="invalid-field-type")
+    if pg.get("pixel_scale_notes") is not None and not isinstance(pg["pixel_scale_notes"], str):
+        raise VisualPlanError("invalid-field-type: pixel_grammar.pixel_scale_notes must be string", code="invalid-field-type")
+    dither_layers: Set[str] = set()
+    no_dither_layers: Set[str] = set()
+    if pg.get("dither_layers") is not None:
+        dither_layers = set(_validate_str_list(pg["dither_layers"], "pixel_grammar.dither_layers"))
+    if pg.get("no_dither_layers") is not None:
+        no_dither_layers = set(_validate_str_list(pg["no_dither_layers"], "pixel_grammar.no_dither_layers"))
+    if dither_layers & no_dither_layers:
+        raise VisualPlanError(
+            f"invalid-spec-field: pixel_grammar.dither_layers and no_dither_layers overlap on {sorted(dither_layers & no_dither_layers)}",
+            code="invalid-spec-field",
+        )
     if "intentional_1px" in pg and pg["intentional_1px"] is not None:
         if not isinstance(pg["intentional_1px"], list):
             raise VisualPlanError("invalid-field-type: pixel_grammar.intentional_1px must be a list", code="invalid-field-type")
@@ -414,6 +789,55 @@ def validate_visual_plan(
                         f"invalid-field-type: intentional_1px[{idx}].coords must be [x, y] ints",
                         code="invalid-field-type",
                     )
+            if iobj.get("layer_id") is not None and (not isinstance(iobj["layer_id"], str) or not iobj["layer_id"].strip()):
+                raise VisualPlanError(f"invalid-field-type: intentional_1px[{idx}].layer_id must be non-empty string", code="invalid-field-type")
+    if pg.get("intentional_clusters") is not None:
+        if not isinstance(pg["intentional_clusters"], list):
+            raise VisualPlanError("invalid-field-type: pixel_grammar.intentional_clusters must be a list", code="invalid-field-type")
+        for idx, item in enumerate(pg["intentional_clusters"]):
+            clabel = f"visual_plan.pixel_grammar.intentional_clusters[{idx}]"
+            cobj = check_closed_keys(item, set(), _INTENTIONAL_CLUSTER_OPT, clabel, err_cls=VisualPlanError)
+            if not any(cobj.get(k) is not None for k in ("coords", "mask", "layer_id", "part")):
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel} requires at least one selector ('coords', 'mask', 'layer_id', or 'part')",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("kind") is not None and cobj["kind"] not in _INTENTIONAL_CLUSTER_KINDS:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}.kind must be one of {sorted(_INTENTIONAL_CLUSTER_KINDS)}",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("mask") is not None:
+                validate_mask_spec_structure(cobj["mask"], label=f"{clabel}.mask", base_dir=plan_dir, err_cls=VisualPlanError)
+            if cobj.get("coords") is not None:
+                if not isinstance(cobj["coords"], list):
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.coords must be list of [x, y]", code="invalid-field-type")
+                for pt in cobj["coords"]:
+                    if not isinstance(pt, list) or len(pt) != 2 or not all(is_int_strict(v) for v in pt):
+                        raise VisualPlanError(f"invalid-field-type: {clabel}.coords must be [x, y] ints", code="invalid-field-type")
+            for skey in ("label", "layer_id", "part", "reason"):
+                if cobj.get(skey) is not None and (not isinstance(cobj[skey], str) or not cobj[skey].strip()):
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.{skey} must be non-empty string", code="invalid-field-type")
+    if pg.get("allowed_holes") is not None:
+        if not isinstance(pg["allowed_holes"], list):
+            raise VisualPlanError("invalid-field-type: pixel_grammar.allowed_holes must be a list", code="invalid-field-type")
+        for idx, item in enumerate(pg["allowed_holes"]):
+            hlabel = f"visual_plan.pixel_grammar.allowed_holes[{idx}]"
+            hobj = check_closed_keys(item, set(), _ALLOWED_HOLE_OPT, hlabel, err_cls=VisualPlanError)
+            if not any(hobj.get(k) is not None for k in ("layer_id", "mask", "bbox")):
+                raise VisualPlanError(
+                    f"invalid-spec-field: {hlabel} requires at least one of 'layer_id', 'mask', or 'bbox'",
+                    code="invalid-spec-field",
+                )
+            if hobj.get("mask") is not None:
+                validate_mask_spec_structure(hobj["mask"], label=f"{hlabel}.mask", base_dir=plan_dir, err_cls=VisualPlanError)
+            if hobj.get("bbox") is not None:
+                bb = hobj["bbox"]
+                if not isinstance(bb, list) or len(bb) != 4 or not all(is_int_strict(v) for v in bb) or bb[2] < 1 or bb[3] < 1:
+                    raise VisualPlanError(f"invalid-spec-field: {hlabel}.bbox must be [x, y, w, h] ints with w,h >= 1", code="invalid-spec-field")
+            for skey in ("label", "layer_id", "reason"):
+                if hobj.get(skey) is not None and (not isinstance(hobj[skey], str) or not hobj[skey].strip()):
+                    raise VisualPlanError(f"invalid-field-type: {hlabel}.{skey} must be non-empty string", code="invalid-field-type")
 
     # 9. Motion
     mot = check_closed_keys(obj["motion"], _MOTION_REQ, _MOTION_OPT, "visual_plan.motion", err_cls=VisualPlanError)
@@ -421,6 +845,7 @@ def validate_visual_plan(
         raise VisualPlanError(f"invalid-spec-field: motion.mode must be one of {sorted(_MOTION_MODES)}", code="invalid-spec-field")
 
     # 10. Optional adaptive multi-scale detail_hierarchy
+    detail_hierarchy_by_id: Dict[str, Dict[str, Any]] = {}
     if "detail_hierarchy" in obj and obj["detail_hierarchy"] is not None:
         dh = obj["detail_hierarchy"]
         if not isinstance(dh, list):
@@ -437,6 +862,7 @@ def validate_visual_plan(
             if did in seen_dids:
                 raise VisualPlanError(f"invalid-spec-field: duplicate detail_hierarchy id {did!r}", code="invalid-spec-field")
             seen_dids.add(did)
+            detail_hierarchy_by_id[did] = dobj
 
             if dobj["scale"] not in DETAIL_SCALES:
                 raise VisualPlanError(
@@ -501,6 +927,23 @@ def validate_visual_plan(
                     raise VisualPlanError(f"invalid-field-type: {label}.condition must be non-empty string", code="invalid-field-type")
             if dobj.get("condition_active") is not None and not isinstance(dobj["condition_active"], bool):
                 raise VisualPlanError(f"invalid-field-type: {label}.condition_active must be bool", code="invalid-field-type")
+            if dobj.get("connectivity_policy") is not None:
+                dpol = dobj["connectivity_policy"]
+                if not isinstance(dpol, str) or dpol not in _CONNECTIVITY_POLICIES:
+                    raise VisualPlanError(
+                        f"invalid-spec-field: {label}.connectivity_policy must be one of {_CONNECTIVITY_POLICIES} (got {dpol!r})",
+                        code="invalid-spec-field",
+                    )
+                if dpol == "allow_animated_fragments":
+                    is_active_dyn = (dobj["motion_role"] == "dynamic") or (
+                        dobj["motion_role"] == "conditional" and dobj.get("condition_active") is True
+                    )
+                    if not is_active_dyn:
+                        raise VisualPlanError(
+                            f"invalid-spec-field: {label}.connectivity_policy='allow_animated_fragments' requires motion_role='dynamic' "
+                            "or (motion_role='conditional' and condition_active=true)",
+                            code="invalid-spec-field",
+                        )
             if dobj.get("synchronized") is not None and not isinstance(dobj["synchronized"], bool):
                 raise VisualPlanError(f"invalid-field-type: {label}.synchronized must be bool", code="invalid-field-type")
             if dobj.get("notes") is not None and not isinstance(dobj["notes"], str):
@@ -524,6 +967,175 @@ def validate_visual_plan(
                     )
                 visited.add(cur)
                 cur = parent_map.get(cur)
+
+    # 11. Optional scene-wide coherence contract (`scene_coherence`)
+    if obj.get("scene_coherence") is not None:
+        check_no_approval_keys(obj["scene_coherence"], err_cls=VisualPlanError)
+        sc_obj = check_closed_keys(
+            obj["scene_coherence"], set(), _SCENE_COHERENCE_OPT, "visual_plan.scene_coherence", err_cls=VisualPlanError
+        )
+        for skey in ("pixel_scale", "perspective", "depth_structure", "silhouette_conventions", "texture_conventions", "notes"):
+            if sc_obj.get(skey) is not None and not isinstance(sc_obj[skey], str):
+                raise VisualPlanError(f"invalid-field-type: scene_coherence.{skey} must be string", code="invalid-field-type")
+        if sc_obj.get("focal_hierarchy") is not None:
+            _validate_str_list(sc_obj["focal_hierarchy"], "scene_coherence.focal_hierarchy")
+        if sc_obj.get("detail_density_rules") is not None:
+            ddr = sc_obj["detail_density_rules"]
+            if isinstance(ddr, str):
+                pass
+            elif isinstance(ddr, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in ddr.items()):
+                pass
+            else:
+                raise VisualPlanError(
+                    "invalid-field-type: scene_coherence.detail_density_rules must be string or string map",
+                    code="invalid-field-type",
+                )
+
+    # 12. Optional general-purpose semantic components (`semantic_components`)
+    comp_ids: Set[str] = set()
+    if obj.get("semantic_components") is not None:
+        scomps = obj["semantic_components"]
+        if not isinstance(scomps, list):
+            raise VisualPlanError("invalid-field-type: visual_plan.semantic_components must be a list", code="invalid-field-type")
+        for idx, raw_c in enumerate(scomps):
+            clabel = f"visual_plan.semantic_components[{idx}]"
+            check_no_approval_keys(raw_c, err_cls=VisualPlanError)
+            cobj = check_closed_keys(raw_c, _SEMANTIC_COMP_REQ, _SEMANTIC_COMP_OPT, clabel, err_cls=VisualPlanError)
+            cid = cobj["id"]
+            if not isinstance(cid, str) or not cid.strip():
+                raise VisualPlanError(f"invalid-field-type: {clabel}.id must be non-empty string", code="invalid-field-type")
+            if cid in comp_ids:
+                raise VisualPlanError(f"invalid-spec-field: duplicate semantic_components id {cid!r}", code="invalid-spec-field")
+            comp_ids.add(cid)
+            if cobj["category"] not in _SEMANTIC_CATEGORIES:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}.category must be one of {sorted(_SEMANTIC_CATEGORIES)}",
+                    code="invalid-spec-field",
+                )
+            for skey in ("layer_id", "detail_id", "grounded_on", "attached_to"):
+                if cobj.get(skey) is not None and (not isinstance(cobj[skey], str) or not cobj[skey].strip()):
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.{skey} must be non-empty string", code="invalid-field-type")
+            if cobj.get("part") is not None:
+                if not isinstance(cobj["part"], str) or not cobj["part"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.part must be non-empty string", code="invalid-field-type")
+                if known_parts is not None and cobj["part"] not in known_parts:
+                    raise VisualPlanError(
+                        f"unknown-part-in-visual-plan: {clabel}.part references unknown part {cobj['part']!r}",
+                        code="unknown-part-in-visual-plan",
+                    )
+            if cobj.get("material") is not None:
+                if not isinstance(cobj["material"], str) or not cobj["material"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.material must be non-empty string", code="invalid-field-type")
+                if cobj["material"] not in mats:
+                    raise VisualPlanError(
+                        f"unknown-reference-id: {clabel}.material references unknown material {cobj['material']!r}",
+                        code="unknown-reference-id",
+                    )
+            if cobj.get("mask") is not None:
+                validate_mask_spec_structure(cobj["mask"], label=f"{clabel}.mask", base_dir=plan_dir, err_cls=VisualPlanError)
+            if cobj.get("depth_plane") is not None and cobj["depth_plane"] not in _DEPTH_PLANES:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}.depth_plane must be one of {sorted(_DEPTH_PLANES)}",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("detail_density") is not None and cobj["detail_density"] not in _DETAIL_DENSITIES:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}.detail_density must be one of {sorted(_DETAIL_DENSITIES)}",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("connectivity_policy") is not None:
+                cpol = cobj["connectivity_policy"]
+                if not isinstance(cpol, str) or cpol not in _CONNECTIVITY_POLICIES:
+                    raise VisualPlanError(
+                        f"invalid-spec-field: {clabel}.connectivity_policy must be one of {_CONNECTIVITY_POLICIES} (got {cpol!r})",
+                        code="invalid-spec-field",
+                    )
+                if cpol == "allow_animated_fragments":
+                    did_ref = cobj.get("detail_id")
+                    if not isinstance(did_ref, str) or not did_ref.strip():
+                        raise VisualPlanError(
+                            f"invalid-spec-field: {clabel}.connectivity_policy='allow_animated_fragments' requires a non-empty detail_id",
+                            code="invalid-spec-field",
+                        )
+                    dh_entry = detail_hierarchy_by_id.get(did_ref)
+                    if dh_entry is not None:
+                        dh_role = dh_entry.get("motion_role")
+                        dh_ok = (dh_role == "dynamic") or (
+                            dh_role == "conditional" and dh_entry.get("condition_active") is True
+                        )
+                        if not dh_ok:
+                            raise VisualPlanError(
+                                f"invalid-spec-field: {clabel}.connectivity_policy='allow_animated_fragments' references "
+                                f"detail_hierarchy {did_ref!r} which is not actively dynamic",
+                                code="invalid-spec-field",
+                            )
+            for bkey in ("allow_disconnected", "allow_holes"):
+                if cobj.get(bkey) is not None and not isinstance(cobj[bkey], bool):
+                    raise VisualPlanError(f"invalid-field-type: {clabel}.{bkey} must be bool", code="invalid-field-type")
+            if cobj.get("connectivity_policy") == "connected" and cobj.get("allow_disconnected") is True:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}: contradictory connectivity_policy='connected' and allow_disconnected=true",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("connectivity_policy") == "scatter" and cobj.get("allow_disconnected") is False:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {clabel}: contradictory connectivity_policy='scatter' and allow_disconnected=false",
+                    code="invalid-spec-field",
+                )
+            if cobj.get("notes") is not None and not isinstance(cobj["notes"], str):
+                raise VisualPlanError(f"invalid-field-type: {clabel}.notes must be string", code="invalid-field-type")
+
+    if mat_assigned_components:
+        for mat_id, cid in mat_assigned_components:
+            if cid not in comp_ids:
+                raise VisualPlanError(
+                    f"unknown-reference-id: materials.{mat_id}.assigned_components references unknown component {cid!r}",
+                    code="unknown-reference-id",
+                )
+
+    if isinstance(pl.get("lighting"), dict):
+        for src in pl["lighting"].get("sources") or []:
+            for cid in src.get("affects_components") or []:
+                if cid not in comp_ids:
+                    raise VisualPlanError(
+                        f"unknown-reference-id: lighting source {src['id']!r} affects_components references unknown component {cid!r}",
+                        code="unknown-reference-id",
+                    )
+
+    # 13. Optional structural attachment contracts (`structural_attachments`)
+    if obj.get("structural_attachments") is not None:
+        satt = obj["structural_attachments"]
+        if not isinstance(satt, list):
+            raise VisualPlanError("invalid-field-type: visual_plan.structural_attachments must be a list", code="invalid-field-type")
+        seen_aids: Set[str] = set()
+        for idx, raw_a in enumerate(satt):
+            alabel = f"visual_plan.structural_attachments[{idx}]"
+            check_no_approval_keys(raw_a, err_cls=VisualPlanError)
+            aobj = check_closed_keys(raw_a, _ATTACH_REQ, _ATTACH_OPT, alabel, err_cls=VisualPlanError)
+            aid = aobj["id"]
+            if not isinstance(aid, str) or not aid.strip():
+                raise VisualPlanError(f"invalid-field-type: {alabel}.id must be non-empty string", code="invalid-field-type")
+            if aid in seen_aids:
+                raise VisualPlanError(f"invalid-spec-field: duplicate structural_attachments id {aid!r}", code="invalid-spec-field")
+            seen_aids.add(aid)
+            for skey in ("child", "parent"):
+                if not isinstance(aobj[skey], str) or not aobj[skey].strip():
+                    raise VisualPlanError(f"invalid-field-type: {alabel}.{skey} must be non-empty string", code="invalid-field-type")
+            if aobj["child"] == aobj["parent"]:
+                raise VisualPlanError(f"invalid-spec-field: {alabel} child and parent cannot be identical ({aobj['child']!r})", code="invalid-spec-field")
+            if aobj.get("relation") is not None and aobj["relation"] not in _ATTACH_RELATIONS:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {alabel}.relation must be one of {sorted(_ATTACH_RELATIONS)}",
+                    code="invalid-spec-field",
+                )
+            if aobj.get("min_contact_px") is not None:
+                if not is_int_strict(aobj["min_contact_px"]) or int(aobj["min_contact_px"]) < 1:
+                    raise VisualPlanError(f"invalid-spec-field: {alabel}.min_contact_px must be int >= 1", code="invalid-spec-field")
+            if aobj.get("max_gap_px") is not None:
+                if not is_int_strict(aobj["max_gap_px"]) or not (0 <= int(aobj["max_gap_px"]) <= 64):
+                    raise VisualPlanError(f"invalid-spec-field: {alabel}.max_gap_px must be int in 0..64", code="invalid-spec-field")
+            if aobj.get("notes") is not None and not isinstance(aobj["notes"], str):
+                raise VisualPlanError(f"invalid-field-type: {alabel}.notes must be string", code="invalid-field-type")
 
     return copy.deepcopy(obj)
 
@@ -645,20 +1257,29 @@ def format_visual_plan(plan: Dict[str, Any]) -> str:
     pl = plan["palette_light"]
     pg = plan["pixel_grammar"]
     cv = f"{intent['canvas'][0]}x{intent['canvas'][1]}" if intent.get("canvas") else "unset"
+    light_s = str(pl["light_dir"])
+    if isinstance(pl.get("lighting"), dict) and pl["lighting"].get("sources"):
+        light_s = f"{light_s}({len(pl['lighting']['sources'])}src)"
+    mat_parts = []
+    for k, v in plan["materials"].items():
+        tok = "".join(v.get("palette_chars") or []) or f"{len(v.get('palette_hex') or [])}hex"
+        mat_parts.append(f"{k}({v['surface_class']}:{tok})")
     lines = [
         f"visual_plan ({plan['schema']}): {intent['subject']} [{intent['role']}, {cv}, 1x={intent['viewing_scale']}]",
         f"domains active ({len(active)}/9): {', '.join(active)}" + (f" | skipped: {', '.join(skipped)}" if skipped else ""),
         f"planes={plan['planes']['mode']} anatomy={plan['anatomy']['mode']} form={plan['form']['mode']} motion={plan['motion']['mode']}",
-        f"palette={pl['palette_source']} light={pl['light_dir']} outline={pl['outline_mode']} dither={pg['dither_policy']}",
-        f"materials ({len(plan['materials'])}): " + (
-            ", ".join(f"{k}({v['surface_class']}:{''.join(v['palette_chars'])})" for k, v in plan["materials"].items())
-            if plan["materials"] else "none"
-        ),
+        f"palette={pl['palette_source']} light={light_s} outline={pl['outline_mode']} dither={pg['dither_policy']}",
+        f"materials ({len(plan['materials'])}): " + (", ".join(mat_parts) if mat_parts else "none"),
         f"silhouette: {plan['shape']['silhouette_goal']}",
     ]
     if plan.get("detail_hierarchy"):
         dh_summary = ", ".join(f"{d['id']}({d['scale']}:{d['motion_role']})" for d in plan["detail_hierarchy"])
         lines.append(f"details ({len(plan['detail_hierarchy'])}): {dh_summary}")
+    if plan.get("semantic_components"):
+        sc_summary = ", ".join(f"{c['id']}({c['category']})" for c in plan["semantic_components"][:6])
+        if len(plan["semantic_components"]) > 6:
+            sc_summary += f" +{len(plan['semantic_components']) - 6}"
+        lines.append(f"components ({len(plan['semantic_components'])}): {sc_summary}")
     return "\n".join(lines)
 
 

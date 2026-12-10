@@ -4,7 +4,7 @@ For multi-part characters where limbs cross the torso or occlude body detail, pi
 
 1. **Level 1 — Semantic Anatomy (`anatomy.json` + `.parts`)**: Tracks explicit part ownership, parent-child joints, mirror pairs, topology, holes, area conservation, and attachment remnants across frames.
 2. **Level 2 — Render Layers & Underpainting (`layers.json` + `.segments`)**: Separates z-ordered render layers and verified hidden underpainting so moving occluders reveal painted detail cleanly without `restore`/`expose` transparency gaps.
-3. **Level 3 — Layered PNG Delivery (`M3-A`)**: Multi-layer `pixelsmith anim build` emits per-layer PNGs (`layers/<layer_id>/frame_NNN.png`), flattened frames (`frames/NAME_kk.png`), sheet/JSON/GIF/contact/diff, and a closed `manifest.json` (`pixelsmith-layer-manifest/1`) with `0px` RGBA composite verification. *(Native `.aseprite` writing is not implemented in this version.)*
+3. **Level 3 — Layered PNG & Native `.aseprite` Delivery (`M3-A` / Form C)**: Multi-layer `pixelsmith anim build` emits per-layer PNGs (`layers/<layer_id>/frame_NNN.png`), flattened frames (`frames/NAME_kk.png`), sheet/JSON/GIF/contact/diff, and a closed `manifest.json` (`pixelsmith-layer-manifest/1`) with `0px` RGBA composite verification. Pass `--aseprite` on `pixelsmith anim build` to also emit a native editable multi-layer/multi-frame `NAME.aseprite` file (via `aseprite_io.py`); for full engine-agnostic Form A/B/C packages verified by `pixelsmith package verify`, see `references/production-handoff.md`.
 
 Pure legacy `spec.json` files (without `anatomy` or `layers`) keep running on the unchanged flat workflow.
 

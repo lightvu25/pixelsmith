@@ -1,0 +1,398 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "Golden Hour Sunset Over the Forgotten Valley coastal game background (64 PPU)",
+    "role": "game_background_scene",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "native-640x360-no-2x-upscale",
+      "target-64-ppu",
+      "palette-locked-44-colors",
+      "pixel-crisp-no-aa",
+      "seamless-24f-8fps-loop",
+      "independent-editable-layers"
+    ],
+    "acceptance_criteria": [
+      "strong golden-hour directional sunlight from left-center mountain pass",
+      "clear BG-to-MG-to-FG atmospheric depth separation",
+      "coherent long shadows and sun-aligned dual-rhythm water reflections",
+      "natural staggered wind animation on trees and meadow grass with stable trunks",
+      "verified Form A/B/C output package with real Aseprite parity"
+    ],
+    "canvas": [
+      640,
+      360
+    ],
+    "brief_ref": "brief.json",
+    "style_ref": "style.json"
+  },
+  "planes": {
+    "mode": "parallax",
+    "depth_order": [
+      "sky_gradient",
+      "sun_and_clouds",
+      "distant_mountains",
+      "horizon_mist",
+      "far_coastline",
+      "water_base",
+      "water_reflections",
+      "village_background",
+      "village_foreground",
+      "trees_and_vegetation",
+      "sunlight_rays",
+      "foreground_terrain",
+      "foreground_grass",
+      "sunlit_particles"
+    ],
+    "notes": "14 independently editable depth layers spanning twilight sky, mountains, sea mist, headland lighthouse, bay, terraced village, trees, crisp pixel-art sun rays, foreground meadow path, swaying grass, and sunlit particles."
+  },
+  "anatomy": {
+    "mode": "none",
+    "parts_summary": [],
+    "attachment_notes": "Environmental background scene; structural anchors (tree trunks, buildings, pier) remain static while secondary/tertiary foliage, water, clouds, lights, and grass animate."
+  },
+  "shape": {
+    "silhouette_goal": "Readable cinematic coastal valley composition with iconic sunlit mountain pass, hilltop lighthouse, stepped half-timber terracotta village, overhanging framing oaks, and welcoming curving foreground dirt path.",
+    "proportion_notes": "64 PPU native scale (10 x 5.625 world units); midground village buildings 80-134px wide, grand framing oak 168px wide, deliberate 2-4px pixel clusters.",
+    "negative_space_cues": [
+      "open mountain valley pass framing setting sun",
+      "unobstructed bay reflection corridor",
+      "open foreground winding dirt path flanked by swaying grass"
+    ],
+    "key_readability_features": [
+      "setting sun framed in mountain gap at golden ratio x=234",
+      "distinctive red-and-white hilltop lighthouse silhouette on left headland",
+      "stepped terracotta rooftops and belfry tower against cool shadow backdrops"
+    ]
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [
+      "layered coastal mountain ranges",
+      "left rocky lighthouse headland",
+      "half-timber stone Harbor Inn, Cottage, and Bell-Tower Guildhouse",
+      "grand framing coastal oaks and terraced valley hills",
+      "sweeping foreground meadow ridge and winding dirt path"
+    ],
+    "plane_breaks": [
+      "sun-facing golden-lit left architectural facades vs cool plum-brown right facades",
+      "warm olive-gold sunlit upper tree crowns vs deep teal-indigo underside foliage",
+      "sunlit terracotta roof slopes vs shadowed eaves"
+    ]
+  },
+  "materials": {
+    "sky_and_sun": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      "surface_class": "emissive",
+      "assigned_parts": []
+    },
+    "atmospheric_rock": {
+      "palette_chars": [
+        "e",
+        "f",
+        "g",
+        "h",
+        "i",
+        "j"
+      ],
+      "surface_class": "stone",
+      "assigned_parts": []
+    },
+    "coastal_water": {
+      "palette_chars": [
+        "k",
+        "l",
+        "m",
+        "n",
+        "o"
+      ],
+      "surface_class": "liquid",
+      "assigned_parts": []
+    },
+    "village_architecture": {
+      "palette_chars": [
+        "p",
+        "q",
+        "r",
+        "s",
+        "t",
+        "u",
+        "v",
+        "w",
+        "x"
+      ],
+      "surface_class": "stone",
+      "assigned_parts": []
+    },
+    "coastal_foliage": {
+      "palette_chars": [
+        "y",
+        "z",
+        "A",
+        "B",
+        "C",
+        "D",
+        "E"
+      ],
+      "surface_class": "foliage",
+      "assigned_parts": []
+    },
+    "earth_and_wildflowers": {
+      "palette_chars": [
+        "F",
+        "G",
+        "H"
+      ],
+      "surface_class": "matte",
+      "assigned_parts": []
+    }
+  },
+  "palette_light": {
+    "palette_source": "layers/sky_gradient.pgrid",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "incandescent cream-gold sun -> sunlit peach/olive highlights -> muted midtones -> hue-shifted cool plum/indigo/teal shadows",
+    "hue_shift_notes": "All shadows hue-shift cool toward plum, indigo, and deep blue-teal; all sun-facing highlights shift warm toward amber, apricot, and pale golden-cream."
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "Deliberate 2-4px painterly pixel clusters defining roofs, masonry, foliage clouds, rocks, and wave swells; selective 1px specular accents only.",
+    "dither_policy": "ordered",
+    "intentional_1px": [],
+    "contour_rules": "Selective dark warm-purple outlines on midground/foreground architectural silhouettes; atmospheric lineless edges on distant mountains and mist."
+  },
+  "motion": {
+    "mode": "animated",
+    "action_intent": "Peaceful 24-frame 8 FPS (3.0 s) golden-hour coastal valley loop with drifting clouds, soaring birds, breathing sun rays, dual-rhythm bay reflections, bobbing rowboat, curling chimney smoke, glowing lighthouse/village lanterns, and staggered wind-swaying tree crowns and meadow grass.",
+    "anticipated_clearance_parts": []
+  },
+  "detail_hierarchy": [
+    {
+      "id": "valley_architecture",
+      "scale": "primary",
+      "motion_role": "static",
+      "layer_id": "village_foreground",
+      "material": "village_architecture",
+      "notes": "Grand Harbor Inn, Stone Cottage, and Bell-Tower Guildhouse silhouettes."
+    },
+    {
+      "id": "inn_roof_terracotta",
+      "scale": "secondary",
+      "motion_role": "static",
+      "parent_id": "valley_architecture",
+      "layer_id": "village_foreground",
+      "material": "village_architecture"
+    },
+    {
+      "id": "village_hearth_windows",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "valley_architecture",
+      "layer_id": "village_foreground",
+      "material": "sky_and_sun",
+      "motion_intent": "Subtle warm interior hearth light variation across cottage and inn windows."
+    },
+    {
+      "id": "inn_tavern_lantern",
+      "scale": "micro",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "valley_architecture",
+      "layer_id": "village_foreground",
+      "material": "sky_and_sun",
+      "motion_intent": "Gentle candlelight shimmer on hanging Harbor Inn tavern lantern."
+    },
+    {
+      "id": "lighthouse_tower_masonry",
+      "scale": "secondary",
+      "motion_role": "static",
+      "layer_id": "far_coastline",
+      "material": "village_architecture"
+    },
+    {
+      "id": "lighthouse_lantern_glow",
+      "scale": "micro",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "lighthouse_tower_masonry",
+      "layer_id": "far_coastline",
+      "material": "sky_and_sun",
+      "motion_intent": "Slow rotating golden beacon intensity pulse inside lighthouse cupola."
+    },
+    {
+      "id": "lighthouse_beam_flare",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "lighthouse_tower_masonry",
+      "layer_id": "far_coastline",
+      "material": "sky_and_sun",
+      "motion_intent": "Soft periodic warm beacon flare glint."
+    },
+    {
+      "id": "wooden_pier_deck",
+      "scale": "secondary",
+      "motion_role": "static",
+      "layer_id": "village_background",
+      "material": "village_architecture"
+    },
+    {
+      "id": "boathouse_lantern",
+      "scale": "micro",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "wooden_pier_deck",
+      "layer_id": "village_background",
+      "material": "sky_and_sun",
+      "motion_intent": "Warm gentle lantern shimmer on boathouse dock."
+    },
+    {
+      "id": "moored_rowboat",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "wooden_pier_deck",
+      "layer_id": "village_background",
+      "material": "village_architecture",
+      "motion_intent": "Gentle harmonic bay swell bobbing beside wooden pier."
+    },
+    {
+      "id": "oak_grand_trunk",
+      "scale": "secondary",
+      "motion_role": "static",
+      "layer_id": "trees_and_vegetation",
+      "material": "village_architecture"
+    },
+    {
+      "id": "oak_grand_canopy",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "oak_grand_trunk",
+      "layer_id": "trees_and_vegetation",
+      "material": "coastal_foliage",
+      "motion_intent": "Gentle coastal breeze sway across sunlit grand oak crown."
+    },
+    {
+      "id": "oak_mid_canopy",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "trees_and_vegetation",
+      "material": "coastal_foliage",
+      "motion_intent": "Phase-staggered breeze sway on village oak crown."
+    },
+    {
+      "id": "cypress_mid_sway",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "trees_and_vegetation",
+      "material": "coastal_foliage",
+      "motion_intent": "Subtle slender cypress crown sway."
+    },
+    {
+      "id": "cypress_right_sway",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "trees_and_vegetation",
+      "material": "coastal_foliage",
+      "motion_intent": "Offset-phase slender cypress crown sway."
+    },
+    {
+      "id": "oak_right_canopy",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "trees_and_vegetation",
+      "material": "coastal_foliage",
+      "motion_intent": "Phase-staggered breeze sway on far-right framing oak crown."
+    },
+    {
+      "id": "fg_clover_base",
+      "scale": "tertiary",
+      "motion_role": "static",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage"
+    },
+    {
+      "id": "fg_grass_left_outer",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage",
+      "motion_intent": "Rolling wind wave through far-left tall meadow grass."
+    },
+    {
+      "id": "fg_grass_left_flowers",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "earth_and_wildflowers",
+      "motion_intent": "Gentle staggered nodding motion on left wildflower meadow clump."
+    },
+    {
+      "id": "fg_grass_left_verge",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage",
+      "motion_intent": "Swaying seed-head grass along left dirt path verge."
+    },
+    {
+      "id": "fg_grass_right_verge",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage",
+      "motion_intent": "Swaying seed-head grass along right dirt path verge."
+    },
+    {
+      "id": "fg_grass_right_flowers",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "earth_and_wildflowers",
+      "motion_intent": "Gentle staggered nodding motion on right wildflower clump."
+    },
+    {
+      "id": "fg_grass_right_mid",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage",
+      "motion_intent": "Double-frequency gust ripple across right mid tall grass."
+    },
+    {
+      "id": "fg_grass_right_outer",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "layer_id": "foreground_grass",
+      "material": "coastal_foliage",
+      "motion_intent": "Rolling wind wave through far-right tall grass."
+    }
+  ]
+}

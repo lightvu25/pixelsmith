@@ -11,6 +11,7 @@ import copy
 import json
 import math
 from dataclasses import dataclass, field
+from hashlib import blake2b
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -102,8 +103,18 @@ _LAYER_OPT = {
     "dither",
     "operators",
     "details",
+    "material",
+    "semantic_role",
+    "connectivity_policy",
+    "allow_disconnected",
+    "allow_holes",
+    "allow_hard_overlay_edges",
+    "strict_palette",
     "notes",
 }
+
+_LAYER_CONNECTIVITY_POLICIES = ("connected", "scatter")
+_DETAIL_CONNECTIVITY_POLICIES = ("connected", "allow_animated_fragments", "scatter")
 
 _DETAIL_REQ = {"id"}
 _DETAIL_OPT = {
@@ -132,6 +143,11 @@ _DETAIL_OPT = {
     "underpaint_source",
     "operators",
     "dither",
+    "material",
+    "semantic_role",
+    "connectivity_policy",
+    "allow_disconnected",
+    "allow_holes",
     "notes",
 }
 
@@ -927,6 +943,32 @@ def validate_scene_spec(
                         raise SpecError(f"{label}.sources[{si}] must be a non-empty path", code="invalid-field-type")
                     resolve_contained_file(bdir, sp, bdir, bdir, max_leading_up=0)
 
+        if ld.get("material") is not None and (not isinstance(ld["material"], str) or not ld["material"].strip()):
+            raise SpecError(f"{label}.material must be a non-empty string", code="invalid-field-type")
+        if ld.get("semantic_role") is not None and (not isinstance(ld["semantic_role"], str) or not ld["semantic_role"].strip()):
+            raise SpecError(f"{label}.semantic_role must be a non-empty string", code="invalid-field-type")
+        if ld.get("connectivity_policy") is not None:
+            lpol = ld["connectivity_policy"]
+            if not isinstance(lpol, str) or lpol not in _LAYER_CONNECTIVITY_POLICIES:
+                raise SpecError(
+                    f"{label}.connectivity_policy must be one of {_LAYER_CONNECTIVITY_POLICIES} "
+                    "(use detail-level connectivity_policy='allow_animated_fragments' for dynamic sub-details)",
+                    code="invalid-spec-field",
+                )
+        for bkey in ("allow_disconnected", "allow_holes", "allow_hard_overlay_edges", "strict_palette"):
+            if ld.get(bkey) is not None and not isinstance(ld[bkey], bool):
+                raise SpecError(f"{label}.{bkey} must be bool", code="invalid-field-type")
+        if ld.get("connectivity_policy") == "connected" and ld.get("allow_disconnected") is True:
+            raise SpecError(
+                f"{label}: contradictory connectivity_policy='connected' and allow_disconnected=true",
+                code="invalid-spec-field",
+            )
+        if ld.get("connectivity_policy") == "scatter" and ld.get("allow_disconnected") is False:
+            raise SpecError(
+                f"{label}: contradictory connectivity_policy='scatter' and allow_disconnected=false",
+                code="invalid-spec-field",
+            )
+
         ld["operators"] = _validate_operator_list(ld.get("operators"), label=label, color_mode=color_mode)
 
         # Normalize optional sub-layer `details[]`
@@ -968,6 +1010,39 @@ def validate_scene_spec(
                     raise SpecError(f"{dlabel}.condition must be a non-empty string", code="invalid-field-type")
                 if dd.get("condition_active") is not None and not isinstance(dd["condition_active"], bool):
                     raise SpecError(f"{dlabel}.condition_active must be bool", code="invalid-field-type")
+                if dd.get("material") is not None and (not isinstance(dd["material"], str) or not dd["material"].strip()):
+                    raise SpecError(f"{dlabel}.material must be a non-empty string", code="invalid-field-type")
+                if dd.get("semantic_role") is not None and (not isinstance(dd["semantic_role"], str) or not dd["semantic_role"].strip()):
+                    raise SpecError(f"{dlabel}.semantic_role must be a non-empty string", code="invalid-field-type")
+                if dd.get("connectivity_policy") is not None:
+                    dpol = dd["connectivity_policy"]
+                    if not isinstance(dpol, str) or dpol not in _DETAIL_CONNECTIVITY_POLICIES:
+                        raise SpecError(
+                            f"{dlabel}.connectivity_policy must be one of {_DETAIL_CONNECTIVITY_POLICIES}",
+                            code="invalid-spec-field",
+                        )
+                    if dpol == "allow_animated_fragments":
+                        mrole = dd.get("motion_role")
+                        is_active_dyn = (mrole == "dynamic") or (mrole == "conditional" and dd.get("condition_active") is True)
+                        if not is_active_dyn:
+                            raise SpecError(
+                                f"{dlabel}.connectivity_policy='allow_animated_fragments' requires motion_role='dynamic' "
+                                "or (motion_role='conditional' and condition_active=true)",
+                                code="invalid-spec-field",
+                            )
+                for dbkey in ("allow_disconnected", "allow_holes"):
+                    if dd.get(dbkey) is not None and not isinstance(dd[dbkey], bool):
+                        raise SpecError(f"{dlabel}.{dbkey} must be bool", code="invalid-field-type")
+                if dd.get("connectivity_policy") == "connected" and dd.get("allow_disconnected") is True:
+                    raise SpecError(
+                        f"{dlabel}: contradictory connectivity_policy='connected' and allow_disconnected=true",
+                        code="invalid-spec-field",
+                    )
+                if dd.get("connectivity_policy") == "scatter" and dd.get("allow_disconnected") is False:
+                    raise SpecError(
+                        f"{dlabel}: contradictory connectivity_policy='scatter' and allow_disconnected=false",
+                        code="invalid-spec-field",
+                    )
 
                 dd["promote_to_layer"] = bool(dd.get("promote_to_layer", False))
                 dd["synchronized"] = bool(dd.get("synchronized", False))
@@ -1445,6 +1520,172 @@ def _render_particles_frames(ld: Dict[str, Any], width: int, height: int, n_fram
     return frames
 
 
+def _canon_float(v: float, ndigits: int = 12) -> float:
+    """Round float canonically BEFORE collapsing `-0.0` to `+0.0` for deterministic cache hashing."""
+    r = round(float(v), ndigits)
+    return 0.0 if r == 0.0 else r
+
+
+def _alpha_bounds(arr: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    """Return `(x0, x1, y0, y1)` opaque bounds of RGBA array, or `None` if fully empty."""
+    ys, xs = np.nonzero(arr[..., 3] > 0)
+    if not len(ys):
+        return None
+    return (int(xs.min()), int(xs.max()), int(ys.min()), int(ys.max()))
+
+
+def _array_digest_u8(arr: np.ndarray) -> str:
+    """Canonical 16-byte blake2b digest matching `qa._array_digest`."""
+    c = np.ascontiguousarray(arr)
+    return blake2b(f"{c.shape}:{c.dtype}:".encode("ascii") + c.tobytes(), digest_size=16).hexdigest()
+
+
+def _expand_bool_mask_to_canvas(
+    local_mask: np.ndarray,
+    width: int,
+    height: int,
+    offset: Tuple[int, int],
+) -> np.ndarray:
+    """Place a layer-local `(lh, lw)` bool mask onto `(height, width)` matching `_expand_to_canvas_rgba`."""
+    m = np.asarray(local_mask, dtype=bool)
+    ox, oy = int(offset[0]), int(offset[1])
+    if ox == 0 and oy == 0 and m.shape == (height, width):
+        return m.copy()
+    out = np.zeros((height, width), dtype=bool)
+    sh, sw = m.shape[:2]
+    sx0, sy0 = max(0, -ox), max(0, -oy)
+    dx0, dy0 = max(0, ox), max(0, oy)
+    cw = min(sw - sx0, width - dx0)
+    ch = min(sh - sy0, height - dy0)
+    if cw > 0 and ch > 0:
+        out[dy0 : dy0 + ch, dx0 : dx0 + cw] = m[sy0 : sy0 + ch, sx0 : sx0 + cw]
+    return out
+
+
+def _canon_op_cfg(d: Any) -> Any:
+    if isinstance(d, bool) or d is None or isinstance(d, (int, str)):
+        return d
+    if isinstance(d, float):
+        return _canon_float(d, 12)
+    if isinstance(d, (list, tuple)):
+        return [_canon_op_cfg(x) for x in d]
+    if isinstance(d, dict):
+        return {str(k): _canon_op_cfg(v) for k, v in sorted(d.items(), key=lambda kv: str(kv[0]))}
+    return str(d)
+
+
+def _warp_bool_mask_wave_sway(
+    mask_local: np.ndarray,
+    *,
+    nop: Dict[str, Any],
+    frame_idx: int,
+    n_frames: int,
+    bbox_norm_default: bool,
+    ref_bounds: Optional[Tuple[int, int, int, int]],
+) -> np.ndarray:
+    """Warp a `(lh, lw)` boolean mask through `wave_sway` with explicit empty-artwork guard."""
+    bbox_norm = bool(nop.get("bbox_normalize", bbox_norm_default))
+    if bbox_norm and ref_bounds is None:
+        return np.zeros_like(mask_local, dtype=bool)
+    if not mask_local.any():
+        return np.zeros_like(mask_local, dtype=bool)
+    lh, lw = mask_local.shape[:2]
+    ind = np.zeros((lh, lw, 4), dtype=np.uint8)
+    ind[mask_local, 3] = 255
+    warped = _apply_wave_sway_rgba(
+        ind,
+        frame_idx=frame_idx,
+        n_frames=n_frames,
+        axis=str(nop.get("axis", "x")),
+        anchor_edge=str(nop.get("anchor_edge", "bottom")),
+        anchor_lock_lines=int(nop.get("anchor_lock_lines", 2)),
+        amplitude_px=float(nop.get("amplitude_px", 2.0)),
+        wavelength_px=float(nop.get("wavelength_px", 24.0)),
+        cycles_per_loop=max(1, int(nop.get("cycles_per_loop", 1))),
+        phase_rad=float(nop.get("phase_rad", 0.0)),
+        bbox_normalize=bbox_norm,
+        ref_bounds=ref_bounds,
+    )
+    return warped[..., 3] > 0
+
+
+def _warp_bool_mask_rigid(
+    mask_local: np.ndarray,
+    M: _Rigid2D,
+    lw: int,
+    lh: int,
+) -> np.ndarray:
+    """Warp a `(lh, lw)` boolean mask through exact single-pass `_rasterize_rigid_2d`."""
+    if not mask_local.any():
+        return np.zeros((lh, lw), dtype=bool)
+    ind = np.zeros((lh, lw, 4), dtype=np.uint8)
+    ind[mask_local, 3] = 255
+    return _rasterize_rigid_2d(ind, M, lw, lh)[..., 3] > 0
+
+
+def _warp_local_mask_through_detail_chain(
+    mask_local_0: np.ndarray,
+    *,
+    warp_ctx: Dict[str, Any],
+    fi: int,
+    canvas_w: int,
+    canvas_h: int,
+) -> np.ndarray:
+    """Warp a layer-local `(lh, lw)` boolean mask through exact Frame-`fi` non-rigid + rigid chain, then expand to canvas."""
+    lw, lh = warp_ctx["local_size"]
+    ox, oy = warp_ctx["owner_offset"]
+    cur = np.asarray(mask_local_0, dtype=bool).copy()
+    n_frames = int(warp_ctx["n_frames"])
+    non_rigid_ops = warp_ctx["non_rigid_ops"]
+    ref_bounds_list = warp_ctx["wave_sway_ref_bounds"]
+    sway_idx = 0
+    for nop in non_rigid_ops:
+        if nop["kind"] == "wave_sway":
+            rb_per_f = ref_bounds_list[sway_idx] if sway_idx < len(ref_bounds_list) else []
+            rb_fi = rb_per_f[fi] if fi < len(rb_per_f) else None
+            cur = _warp_bool_mask_wave_sway(
+                cur,
+                nop=nop,
+                frame_idx=fi,
+                n_frames=n_frames,
+                bbox_norm_default=bool(warp_ctx.get("is_detail", True)),
+                ref_bounds=rb_fi,
+            )
+            sway_idx += 1
+
+    m_tot = warp_ctx["node_m_total"][fi]
+    warped_local = _warp_bool_mask_rigid(cur, m_tot, lw, lh)
+    return _expand_bool_mask_to_canvas(warped_local, canvas_w, canvas_h, (ox, oy))
+
+
+def _warp_mask_through_detail_chain(
+    mask_canvas_0: np.ndarray,
+    *,
+    warp_ctx: Dict[str, Any],
+    fi: int,
+    canvas_w: int,
+    canvas_h: int,
+) -> np.ndarray:
+    """Warp a canvas-space boolean mask through a detail's exact Frame-`fi` non-rigid + ancestor-rigid chain."""
+    lw, lh = warp_ctx["local_size"]
+    ox, oy = warp_ctx["owner_offset"]
+    m0 = np.asarray(mask_canvas_0, dtype=bool)
+    cur = np.zeros((lh, lw), dtype=bool)
+    sx0, sy0 = max(0, ox), max(0, oy)
+    dx0, dy0 = max(0, -ox), max(0, -oy)
+    cw = min(canvas_w - sx0, lw - dx0)
+    ch = min(canvas_h - sy0, lh - dy0)
+    if cw > 0 and ch > 0:
+        cur[dy0 : dy0 + ch, dx0 : dx0 + cw] = m0[sy0 : sy0 + ch, sx0 : sx0 + cw]
+    return _warp_local_mask_through_detail_chain(
+        cur,
+        warp_ctx=warp_ctx,
+        fi=fi,
+        canvas_w=canvas_w,
+        canvas_h=canvas_h,
+    )
+
+
 def _apply_wave_sway_rgba(
     arr: np.ndarray,
     *,
@@ -1458,6 +1699,7 @@ def _apply_wave_sway_rgba(
     cycles_per_loop: int = 1,
     phase_rad: float = 0.0,
     bbox_normalize: bool = False,
+    ref_bounds: Optional[Tuple[int, int, int, int]] = None,
 ) -> np.ndarray:
     """Harmonic scanline sway on an `(H, W, 4)` RGBA layer/detail with exact loop closure."""
     h, w = arr.shape[:2]
@@ -1466,11 +1708,14 @@ def _apply_wave_sway_rgba(
     lock_n = max(1, int(anchor_lock_lines))
 
     if bbox_normalize:
-        ys, xs = np.nonzero(arr[..., 3] > 0)
-        if not len(ys):
-            return out
-        x0, x1 = int(xs.min()), int(xs.max())
-        y0, y1 = int(ys.min()), int(ys.max())
+        if ref_bounds is not None:
+            x0, x1, y0, y1 = ref_bounds
+        else:
+            ys, xs = np.nonzero(arr[..., 3] > 0)
+            if not len(ys):
+                return out
+            x0, x1 = int(xs.min()), int(xs.max())
+            y0, y1 = int(ys.min()), int(ys.max())
         if axis == "x":
             span = float(max(1, (y1 - y0 + 1) - lock_n))
             for y in range(h):
@@ -1897,6 +2142,7 @@ def _run_node_rest_and_rigid(
     is_detail: bool,
     synchronized: bool = False,
     explicit_pixels: Optional[Sequence[Tuple[int, int]]] = None,
+    node_id: str = "",
 ) -> Dict[str, Any]:
     """Execute Contract B 4-phase local operator pipeline identically on whole layers and sub-details."""
     n_frames = len(raw_frames_n)
@@ -1938,6 +2184,18 @@ def _run_node_rest_and_rigid(
         )
     )
 
+    dither_alpha_declared = bool((dither_cfg or {}).get("dither_alpha", False)) or any(
+        op["kind"] == "dither_pulse" and bool(op.get("dither_alpha", False)) for op in appear_ops
+    )
+    dither_created_rest = [np.zeros((lh, lw), dtype=bool) for _ in range(n_frames)]
+    dither_steps_rest: List[List[Dict[str, Any]]] = [[] for _ in range(n_frames)]
+    node_prov_valid = [True] * n_frames
+    node_prov_reason: List[Optional[str]] = [None] * n_frames
+    ran_rest_dither_alpha = False
+    bright_rest = [np.zeros((lh, lw), dtype=bool) for _ in range(n_frames)]
+    has_bright_pulse = False
+    step_counter = 0
+
     # Phase 1: Rest-pose appearance ops (`rest_appear_buf[fi]`)
     rest_appear = [fa.copy() for fa in raw_frames_n]
     from .dither import apply_scene_ambient_operator
@@ -1947,14 +2205,57 @@ def _run_node_rest_and_rigid(
         if akind == "dither_pulse" and defer_screen_dither and aop.get("anchor_uv") is False:
             continue  # deferred to post-shift screen space on whole layer
         if akind in ("dither_pulse", "palette_cycle", "ramp_shift"):
+            is_dp_alpha = akind == "dither_pulse" and bool(aop.get("dither_alpha", False))
+            pre_as = [f[..., 3].copy() for f in rest_appear] if is_dp_alpha else None
             # In rest space, Bayer UVs are naturally anchored at (0, 0)
             rest_appear = apply_scene_ambient_operator(rest_appear, aop, uv_shifts=[(0, 0)] * n_frames)
+            if is_dp_alpha and pre_as is not None:
+                ran_rest_dither_alpha = True
+                cyc = max(1, int(aop.get("cycles_per_loop", 1)))
+                bias_amp = float(aop.get("bias_amp", 0.25))
+                ph = float(aop.get("phase_rad", 0.0))
+                cfg_c = _canon_op_cfg(aop)
+                for fi in range(n_frames):
+                    pre_a = pre_as[fi]
+                    post_a = rest_appear[fi][..., 3]
+                    dither_created_rest[fi] |= (pre_a > 0) & (post_a == 0)
+                    u = float(fi) / float(max(1, n_frames))
+                    b_val = _canon_float(bias_amp * math.sin(2.0 * math.pi * cyc * u + ph), 12)
+                    dither_steps_rest[fi].append(
+                        {
+                            "step_idx": step_counter,
+                            "source_id": node_id,
+                            "phase": "rest",
+                            "op_kind": "dither_pulse",
+                            "op_cfg": cfg_c,
+                            "bias_val": b_val,
+                            "uv_offset": [0, 0],
+                            "pre_alpha_digest": _array_digest_u8(pre_a),
+                            "post_alpha_digest": _array_digest_u8(post_a),
+                            "target_footprint_digest": _array_digest_u8(pre_a > 0),
+                        }
+                    )
+                step_counter += 1
         elif akind == "brightness_pulse":
             rest_appear = [
                 _apply_brightness_pulse_rgba(rest_appear[fi], frame_idx=fi, n_frames=n_frames, op=aop)
                 for fi in range(n_frames)
             ]
         elif akind == "pixel_pulse":
+            if str(aop.get("mode", "brightness")) == "brightness":
+                has_bright_pulse = True
+                max_cpx = max(1, int(aop.get("max_cluster_px", 16)))
+                tmode = str(aop.get("target", "auto"))
+                for fi in range(n_frames):
+                    tgts = _extract_pixel_pulse_targets(
+                        rest_appear[fi],
+                        explicit_pixels=explicit_pixels,
+                        max_cluster_px=max_cpx,
+                        target_mode=tmode,
+                    )
+                    for comp in tgts:
+                        for px_c, py_c in comp:
+                            bright_rest[fi][py_c, px_c] = True
             rest_appear = [
                 _apply_pixel_pulse_rgba(
                     rest_appear[fi],
@@ -1968,16 +2269,70 @@ def _run_node_rest_and_rigid(
             ]
 
     if dither_cfg is not None and not defer_screen_dither:
+        is_dc_alpha = bool(dither_cfg.get("dither_alpha", False))
+        pre_as = [f[..., 3].copy() for f in rest_appear] if is_dc_alpha else None
         # Applied in rest pose so Bayer pattern stays locked across both translation and rotation!
         rest_appear = _apply_dither_cfg_to_frames(rest_appear, dither_cfg, [(0, 0)] * n_frames)
+        if is_dc_alpha and pre_as is not None:
+            ran_rest_dither_alpha = True
+            cfg_c = _canon_op_cfg(dither_cfg)
+            for fi in range(n_frames):
+                pre_a = pre_as[fi]
+                post_a = rest_appear[fi][..., 3]
+                dither_created_rest[fi] |= (pre_a > 0) & (post_a == 0)
+                dither_steps_rest[fi].append(
+                    {
+                        "step_idx": step_counter,
+                        "source_id": node_id,
+                        "phase": "rest",
+                        "op_kind": "dither_cfg",
+                        "op_cfg": cfg_c,
+                        "bias_val": 0.0,
+                        "uv_offset": [0, 0],
+                        "pre_alpha_digest": _array_digest_u8(pre_a),
+                        "post_alpha_digest": _array_digest_u8(post_a),
+                        "target_footprint_digest": _array_digest_u8(pre_a > 0),
+                    }
+                )
+            step_counter += 1
 
     # Phase 2: Rest-pose non-rigid geometric ops (`rest_post_buf[fi]` AND un-pulsed `geom_rest_buf[fi]`)
     rest_post = [fa.copy() for fa in rest_appear]
     geom_rest = [fa.copy() for fa in raw_frames_n]
+    wave_sway_ref_bounds: List[List[Optional[Tuple[int, int, int, int]]]] = []
+    rest_nonrigid_summary: List[List[Dict[str, Any]]] = [[] for _ in range(n_frames)]
+
     for nop in non_rigid_ops:
         nkind = nop["kind"]
         if nkind == "wave_sway":
             bbox_norm = bool(nop.get("bbox_normalize", True if is_detail else False))
+            pre_bounds_n = [_alpha_bounds(rest_post[fi]) for fi in range(n_frames)]
+            wave_sway_ref_bounds.append(pre_bounds_n)
+            nop_c = _canon_op_cfg(nop)
+            if ran_rest_dither_alpha:
+                for fi in range(n_frames):
+                    if node_prov_valid[fi]:
+                        dither_created_rest[fi] = _warp_bool_mask_wave_sway(
+                            dither_created_rest[fi],
+                            nop=nop,
+                            frame_idx=fi,
+                            n_frames=n_frames,
+                            bbox_norm_default=bool(is_detail),
+                            ref_bounds=pre_bounds_n[fi],
+                        )
+                    rest_nonrigid_summary[fi].append(
+                        {"kind": "wave_sway", "cfg": nop_c, "ref_bounds": list(pre_bounds_n[fi]) if pre_bounds_n[fi] is not None else None}
+                    )
+            if has_bright_pulse:
+                for fi in range(n_frames):
+                    bright_rest[fi] = _warp_bool_mask_wave_sway(
+                        bright_rest[fi],
+                        nop=nop,
+                        frame_idx=fi,
+                        n_frames=n_frames,
+                        bbox_norm_default=bool(is_detail),
+                        ref_bounds=pre_bounds_n[fi],
+                    )
             rest_post = [
                 _apply_wave_sway_rgba(
                     rest_post[fi],
@@ -2012,6 +2367,12 @@ def _run_node_rest_and_rigid(
                     for fi in range(n_frames)
                 ]
         elif nkind == "pixel_pulse":
+            if str(nop.get("mode", "brightness")) == "shift" and ran_rest_dither_alpha:
+                for fi in range(n_frames):
+                    node_prov_valid[fi] = False
+                    node_prov_reason[fi] = "post_dither_non_invertible_shift"
+                    dither_created_rest[fi] = np.zeros((lh, lw), dtype=bool)
+                    rest_nonrigid_summary[fi].append({"kind": "pixel_pulse_shift", "invalidated": True})
             rest_post = [
                 _apply_pixel_pulse_rgba(
                     rest_post[fi],
@@ -2039,13 +2400,105 @@ def _run_node_rest_and_rigid(
     # Single-pass local rasterization
     local_frames = [_rasterize_rigid_2d(rest_post[fi], m_local_list[fi], lw, lh) for fi in range(n_frames)]
 
+    dither_created_local = [
+        _warp_bool_mask_rigid(dither_created_rest[fi], m_local_list[fi], lw, lh)
+        if ((not is_detail) and ran_rest_dither_alpha and node_prov_valid[fi])
+        else np.zeros((lh, lw), dtype=bool)
+        for fi in range(n_frames)
+    ]
+    dither_steps_local: List[List[Dict[str, Any]]] = [[] for _ in range(n_frames)]
+    if not is_detail and ran_rest_dither_alpha:
+        for fi in range(n_frames):
+            mloc = m_local_list[fi]
+            tsum = {
+                "non_rigid": rest_nonrigid_summary[fi],
+                "rigid": [_canon_float(mloc.tx), _canon_float(mloc.ty), _canon_float(mloc.theta_rad), bool(mloc.wrap)],
+            }
+            for st in dither_steps_rest[fi]:
+                stc = dict(st)
+                stc["transform_summary"] = tsum
+                dither_steps_local[fi].append(stc)
+
+    bright_local = [
+        _warp_bool_mask_rigid(bright_rest[fi], m_local_list[fi], lw, lh)
+        if ((not is_detail) and has_bright_pulse)
+        else np.zeros((lh, lw), dtype=bool)
+        for fi in range(n_frames)
+    ]
+
     # Post-shift screen-space dithering ONLY when whole layer opted into anchor_uv=False without rotation
     if defer_screen_dither:
         for aop in appear_ops:
             if aop["kind"] == "dither_pulse" and aop.get("anchor_uv") is False:
+                is_dp_alpha = bool(aop.get("dither_alpha", False))
+                pre_as = [f[..., 3].copy() for f in local_frames] if is_dp_alpha else None
                 local_frames = apply_scene_ambient_operator(local_frames, aop, uv_shifts=uv_shifts)
+                if is_dp_alpha and pre_as is not None:
+                    cyc = max(1, int(aop.get("cycles_per_loop", 1)))
+                    bias_amp = float(aop.get("bias_amp", 0.25))
+                    ph = float(aop.get("phase_rad", 0.0))
+                    cfg_c = _canon_op_cfg(aop)
+                    for fi in range(n_frames):
+                        pre_a = pre_as[fi]
+                        post_a = local_frames[fi][..., 3]
+                        if node_prov_valid[fi]:
+                            dither_created_local[fi] |= (pre_a > 0) & (post_a == 0)
+                        u = float(fi) / float(max(1, n_frames))
+                        b_val = _canon_float(bias_amp * math.sin(2.0 * math.pi * cyc * u + ph), 12)
+                        mloc = m_local_list[fi]
+                        dither_steps_local[fi].append(
+                            {
+                                "step_idx": step_counter,
+                                "source_id": node_id,
+                                "phase": "screen_deferred",
+                                "op_kind": "dither_pulse",
+                                "op_cfg": cfg_c,
+                                "bias_val": b_val,
+                                "uv_offset": [0, 0],
+                                "pre_alpha_digest": _array_digest_u8(pre_a),
+                                "post_alpha_digest": _array_digest_u8(post_a),
+                                "target_footprint_digest": _array_digest_u8(pre_a > 0),
+                                "transform_summary": {
+                                    "non_rigid": rest_nonrigid_summary[fi],
+                                    "rigid": [_canon_float(mloc.tx), _canon_float(mloc.ty), _canon_float(mloc.theta_rad), bool(mloc.wrap)],
+                                    "screen_deferred": True,
+                                },
+                            }
+                        )
+                    step_counter += 1
         if dither_cfg is not None:
+            is_dc_alpha = bool(dither_cfg.get("dither_alpha", False))
+            pre_as = [f[..., 3].copy() for f in local_frames] if is_dc_alpha else None
             local_frames = _apply_dither_cfg_to_frames(local_frames, dither_cfg, uv_shifts)
+            if is_dc_alpha and pre_as is not None:
+                cfg_c = _canon_op_cfg(dither_cfg)
+                anc_uv = bool(dither_cfg.get("anchor_uv", True))
+                for fi in range(n_frames):
+                    pre_a = pre_as[fi]
+                    post_a = local_frames[fi][..., 3]
+                    if node_prov_valid[fi]:
+                        dither_created_local[fi] |= (pre_a > 0) & (post_a == 0)
+                    mloc = m_local_list[fi]
+                    dither_steps_local[fi].append(
+                        {
+                            "step_idx": step_counter,
+                            "source_id": node_id,
+                            "phase": "screen_deferred",
+                            "op_kind": "dither_cfg",
+                            "op_cfg": cfg_c,
+                            "bias_val": 0.0,
+                            "uv_offset": list(uv_shifts[fi]) if anc_uv else [0, 0],
+                            "pre_alpha_digest": _array_digest_u8(pre_a),
+                            "post_alpha_digest": _array_digest_u8(post_a),
+                            "target_footprint_digest": _array_digest_u8(pre_a > 0),
+                            "transform_summary": {
+                                "non_rigid": rest_nonrigid_summary[fi],
+                                "rigid": [_canon_float(mloc.tx), _canon_float(mloc.ty), _canon_float(mloc.theta_rad), bool(mloc.wrap)],
+                                "screen_deferred": True,
+                            },
+                        }
+                    )
+                step_counter += 1
 
     # Geometry-only rasterized local motion flag (Rev 4.1 Fix B)
     has_geom_local = False
@@ -2062,6 +2515,20 @@ def _run_node_rest_and_rigid(
         "m_local": m_local_list,
         "uv_shifts": uv_shifts,
         "has_geom_local_motion": has_geom_local,
+        "wave_sway_ref_bounds": wave_sway_ref_bounds,
+        "non_rigid_ops": list(non_rigid_ops),
+        "rest_nonrigid_summary": rest_nonrigid_summary,
+        "has_bright_pulse": has_bright_pulse,
+        "bright_rest": bright_rest,
+        "bright_local": bright_local,
+        "dither_alpha_declared": dither_alpha_declared,
+        "ran_rest_dither_alpha": ran_rest_dither_alpha,
+        "dither_created_rest": dither_created_rest,
+        "dither_created_local": dither_created_local,
+        "dither_steps_rest": dither_steps_rest,
+        "dither_steps_local": dither_steps_local,
+        "dither_prov_valid": node_prov_valid,
+        "dither_prov_reason": node_prov_reason,
     }
 
 
@@ -2092,7 +2559,7 @@ def render_scene_layers(
     layer_meta: List[Dict[str, Any]] = []
     scene_warnings: List[str] = []
 
-    # Telemetry dicts for Stage 4 QA (Contracts B, D, F)
+    # Telemetry dicts for Stage 4 QA (Contracts B, D, F + adaptive multi-frame provenance)
     rest_appear_detail_frames: Dict[str, List[np.ndarray]] = {}
     has_geom_local_motion: Dict[str, bool] = {}
     local_detail_frames: Dict[str, List[np.ndarray]] = {}
@@ -2100,6 +2567,12 @@ def render_scene_layers(
     detail_cel_opacities: Dict[str, Optional[List[int]]] = {}
     detail_meta: Dict[str, Dict[str, Any]] = {}
     parent_pre_detail_frames: Dict[str, List[np.ndarray]] = {}
+    pixel_pulse_brightness_masks: Dict[str, List[np.ndarray]] = {}
+    detail_nearest_root: Dict[str, str] = {}
+    world_detail_envelopes: Dict[str, List[np.ndarray]] = {}
+    detail_warp_ctx: Dict[str, Dict[str, Any]] = {}
+    dither_alpha_exemption_masks: Dict[str, List[np.ndarray]] = {}
+    dither_alpha_provenance: Dict[str, List[Dict[str, Any]]] = {}
 
     any_promoted_in_scene = False
 
@@ -2307,6 +2780,7 @@ def render_scene_layers(
             ops=ops,
             dither_cfg=dither_cfg,
             is_detail=False,
+            node_id=lid,
         )
         parent_pre_detail_frames[lid] = [f.copy() for f in layer_res["local_frames"]]
 
@@ -2332,6 +2806,9 @@ def render_scene_layers(
 
         # Evaluate every detail top-down (pre-order)
         detail_res_map: Dict[str, Dict[str, Any]] = {}
+        detail_dither_world_masks: Dict[str, List[np.ndarray]] = {}
+        detail_dither_world_steps: Dict[str, List[List[Dict[str, Any]]]] = {}
+        layer_ox, layer_oy = int(ld["offset"][0]), int(ld["offset"][1])
         for nd in preorder_nodes:
             ds = nd.spec
             d_raw_n = [nd.raw_rest_frames[fi % raw_count].copy() for fi in range(n_frames)]
@@ -2343,6 +2820,7 @@ def render_scene_layers(
                 is_detail=True,
                 synchronized=bool(ds["synchronized"]),
                 explicit_pixels=exp_px,
+                node_id=nd.id,
             )
             detail_res_map[nd.id] = dres
 
@@ -2352,6 +2830,33 @@ def render_scene_layers(
 
             # Single-pass world rasterization directly from rest_post (NEVER from local_frames!)
             w_frames = [_rasterize_rigid_2d(dres["rest_post"][fi], m_tot[fi], lw, lh) for fi in range(n_frames)]
+
+            # Exact alpha-dither provenance warping & rigid-transform summary for this detail
+            if dres["ran_rest_dither_alpha"]:
+                dw_masks: List[np.ndarray] = []
+                dw_steps: List[List[Dict[str, Any]]] = []
+                for fi in range(n_frames):
+                    dw_masks.append(
+                        _warp_bool_mask_rigid(dres["dither_created_rest"][fi], m_tot[fi], lw, lh)
+                        if dres["dither_prov_valid"][fi]
+                        else np.zeros((lh, lw), dtype=bool)
+                    )
+                    mtf = m_tot[fi]
+                    tsum = {
+                        "non_rigid": dres["rest_nonrigid_summary"][fi],
+                        "rigid": [_canon_float(mtf.tx), _canon_float(mtf.ty), _canon_float(mtf.theta_rad), bool(mtf.wrap)],
+                    }
+                    steps_fi: List[Dict[str, Any]] = []
+                    for st in dres["dither_steps_rest"][fi]:
+                        stc = dict(st)
+                        stc["transform_summary"] = tsum
+                        steps_fi.append(stc)
+                    dw_steps.append(steps_fi)
+                detail_dither_world_masks[nd.id] = dw_masks
+                detail_dither_world_steps[nd.id] = dw_steps
+            else:
+                detail_dither_world_masks[nd.id] = [np.zeros((lh, lw), dtype=bool) for _ in range(n_frames)]
+                detail_dither_world_steps[nd.id] = [[] for _ in range(n_frames)]
 
             # Contract E pre-composite indexed binary-alpha gate (Rev 4 B4)
             if color_mode == "indexed":
@@ -2380,12 +2885,34 @@ def render_scene_layers(
             node_local_is_static[nd.id] = d_loc_static
             node_anc_chain_static[nd.id] = node_anc_chain_static[nd.parent_id] and node_local_is_static[nd.parent_id]
 
-            # Record QA telemetry (Contracts B & F)
+            # Record QA telemetry (Contracts B & F + exact warped mask envelopes)
             rest_appear_detail_frames[nd.id] = dres["rest_appear"]
             has_geom_local_motion[nd.id] = bool(dres["has_geom_local_motion"])
             local_detail_frames[nd.id] = dres["local_frames"]
             world_detail_frames[nd.id] = w_frames
             detail_cel_opacities[nd.id] = d_cops
+            d_warp_ctx = {
+                "node_m_total": m_tot,
+                "non_rigid_ops": dres["non_rigid_ops"],
+                "wave_sway_ref_bounds": dres["wave_sway_ref_bounds"],
+                "local_size": (lw, lh),
+                "owner_offset": (layer_ox, layer_oy),
+                "n_frames": n_frames,
+                "is_detail": True,
+            }
+            detail_warp_ctx[nd.id] = d_warp_ctx
+            if ds.get("mask") is not None:
+                dmask0_local = build_mask_from_spec(ds["mask"], lw, lh, base_dir=bdir) > 0
+                world_detail_envelopes[nd.id] = [
+                    _warp_local_mask_through_detail_chain(
+                        dmask0_local,
+                        warp_ctx=d_warp_ctx,
+                        fi=fi,
+                        canvas_w=width,
+                        canvas_h=height,
+                    )
+                    for fi in range(n_frames)
+                ]
             detail_meta[nd.id] = {
                 "id": nd.id,
                 "layer_id": lid,
@@ -2402,6 +2929,11 @@ def render_scene_layers(
                 "bbox": _bbox_of_rgba(nd.raw_rest_frames[0]),
                 "operators": copy.deepcopy(ds.get("operators") or []),
                 "ancestor_chain_is_static": node_anc_chain_static[nd.id],
+                "semantic_role": ds.get("semantic_role"),
+                "connectivity_policy": ds.get("connectivity_policy"),
+                "allow_disconnected": ds.get("allow_disconnected"),
+                "allow_holes": ds.get("allow_holes"),
+                "dither": ds.get("dither"),
             }
 
         # Helper to walk chain [ld, A_1, ..., node]
@@ -2431,6 +2963,7 @@ def render_scene_layers(
                 nearest_root[nd.id] = nd.id
             else:
                 nearest_root[nd.id] = nearest_root[nd.parent_id]
+            detail_nearest_root[nd.id] = nearest_root[nd.id]
 
         # Composite non-promoted descendants onto each emission root in depth-first pre-order (Contract D)
         root_final_frames: Dict[str, List[np.ndarray]] = {}
@@ -2438,6 +2971,7 @@ def render_scene_layers(
         root_eff_op: Dict[str, int] = {}
         root_eff_cel_ops: Dict[str, Optional[List[int]]] = {}
         root_blend_mode: Dict[str, str] = {}
+        root_members_rel: Dict[str, List[Tuple[_DetailNode, bool, int, List[int]]]] = {}
 
         for rid in emission_roots:
             chain_r = _node_chain_specs(rid)
@@ -2464,6 +2998,19 @@ def render_scene_layers(
                 and nearest_root[nd.id] == rid
                 and (nd.is_standalone or nd.vacates_parent)
             ]
+            m_rel_info: List[Tuple[_DetailNode, bool, int, List[int]]] = []
+            for mnode in members:
+                mchain = _node_chain_specs(mnode.id)
+                r_pos = next(idx for idx, it in enumerate(mchain) if it["id"] == rid)
+                rel_nodes = mchain[r_pos + 1 :]
+                rel_vis = all(bool(n["visible"]) for n in rel_nodes)
+                rel_op = _fold_mul_un8([int(n["opacity"]) for n in rel_nodes])
+                rel_cops = [
+                    _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in rel_nodes])
+                    for fi in range(n_frames)
+                ]
+                m_rel_info.append((mnode, rel_vis, rel_op, rel_cops))
+            root_members_rel[rid] = m_rel_info
 
             base_list = node_world_frames[rid]
             if not members:
@@ -2482,14 +3029,7 @@ def render_scene_layers(
                             blend_mode="normal",
                         )
                     ]
-                    for mi, mnode in enumerate(members, start=1):
-                        # Relative chain strictly below rid up to mnode
-                        mchain = _node_chain_specs(mnode.id)
-                        r_pos = next(idx for idx, it in enumerate(mchain) if it["id"] == rid)
-                        rel_nodes = mchain[r_pos + 1 :]
-                        rel_vis = all(bool(n["visible"]) for n in rel_nodes)
-                        rel_op = _fold_mul_un8([int(n["opacity"]) for n in rel_nodes])
-                        rel_cop = _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in rel_nodes])
+                    for mi, (mnode, rel_vis, rel_op, rel_cops) in enumerate(m_rel_info, start=1):
                         stack.append(
                             CompositeLayerInput(
                                 id=mnode.id,
@@ -2497,7 +3037,7 @@ def render_scene_layers(
                                 z=mi,
                                 visible=rel_vis,
                                 opacity=rel_op,
-                                cel_opacity=rel_cop,
+                                cel_opacity=rel_cops[fi],
                                 blend_mode=str(mnode.spec["blend_mode"]),
                             )
                         )
@@ -2700,6 +3240,132 @@ def render_scene_layers(
             if static_warn is not None:
                 scene_warnings.append(static_warn)
 
+            # Full-length n_frames pixel_pulse(mode="brightness") masks for owner & promoted layers
+            if is_owner and layer_res["has_bright_pulse"]:
+                pixel_pulse_brightness_masks[rid] = [
+                    _expand_bool_mask_to_canvas(layer_res["bright_local"][fi], width, height, (layer_ox, layer_oy))
+                    for fi in range(n_frames)
+                ]
+            elif (not is_owner) and detail_res_map[rid]["has_bright_pulse"]:
+                pdres = detail_res_map[rid]
+                pixel_pulse_brightness_masks[rid] = [
+                    _expand_bool_mask_to_canvas(
+                        _warp_bool_mask_rigid(pdres["bright_rest"][fi], node_m_total[rid][fi], lw, lh),
+                        width,
+                        height,
+                        (layer_ox, layer_oy),
+                    )
+                    for fi in range(n_frames)
+                ]
+
+            # Exact per-frame alpha-dither pixel provenance for this emission root (length n_frames always)
+            m_rel_info = root_members_rel[rid]
+            layer_mask_digest = _array_digest_u8(mask_arr) if mask_arr is not None else None
+            root_dither_masks_canvas: List[np.ndarray] = []
+            root_dither_prov_list: List[Dict[str, Any]] = []
+            root_self_res = layer_res if is_owner else detail_res_map[rid]
+            root_self_decl = bool(root_self_res["dither_alpha_declared"])
+            for fi in range(n_frames):
+                steps_fi: List[Dict[str, Any]] = []
+                valid_fi = True
+                reason_fi: Optional[str] = None
+                union_local = np.zeros((lh, lw), dtype=bool)
+                decl_fi = root_self_decl
+
+                if root_self_decl:
+                    if not root_self_res["dither_prov_valid"][fi]:
+                        valid_fi = False
+                        reason_fi = root_self_res["dither_prov_reason"][fi]
+                    else:
+                        if is_owner:
+                            union_local |= root_self_res["dither_created_local"][fi]
+                            steps_fi.extend(root_self_res["dither_steps_local"][fi])
+                        else:
+                            union_local |= detail_dither_world_masks[rid][fi]
+                            steps_fi.extend(detail_dither_world_steps[rid][fi])
+
+                for mnode, rel_vis, rel_op, rel_cops in m_rel_info:
+                    if not (rel_vis and rel_op > 0 and rel_cops[fi] > 0):
+                        continue
+                    mdres = detail_res_map[mnode.id]
+                    if not mdres["dither_alpha_declared"]:
+                        continue
+                    decl_fi = True
+                    if not mdres["dither_prov_valid"][fi]:
+                        if valid_fi:
+                            valid_fi = False
+                            reason_fi = mdres["dither_prov_reason"][fi]
+                    else:
+                        union_local |= detail_dither_world_masks[mnode.id][fi]
+                        steps_fi.extend(detail_dither_world_steps[mnode.id][fi])
+
+                if not decl_fi:
+                    eff_local = np.zeros((lh, lw), dtype=bool)
+                    valid_fi = True
+                    reason_fi = None
+                elif not valid_fi:
+                    eff_local = np.zeros((lh, lw), dtype=bool)
+                else:
+                    eff_local = union_local & (final_rgba[fi][..., 3] == 0)
+                    if mask_arr is not None:
+                        eff_local &= (mask_arr > 0)
+
+                canvas_dmask = _expand_bool_mask_to_canvas(eff_local, width, height, (layer_ox, layer_oy))
+                # Expand final_rgba[fi][..., 3] to canvas using identical offset clipping
+                fa_alpha_local = final_rgba[fi][..., 3]
+                if layer_ox == 0 and layer_oy == 0 and fa_alpha_local.shape == (height, width):
+                    canvas_final_a = fa_alpha_local
+                else:
+                    canvas_final_a = np.zeros((height, width), dtype=np.uint8)
+                    sx0, sy0 = max(0, -layer_ox), max(0, -layer_oy)
+                    dx0, dy0 = max(0, layer_ox), max(0, layer_oy)
+                    cw = min(lw - sx0, width - dx0)
+                    ch = min(lh - sy0, height - dy0)
+                    if cw > 0 and ch > 0:
+                        canvas_final_a[dy0 : dy0 + ch, dx0 : dx0 + cw] = fa_alpha_local[sy0 : sy0 + ch, sx0 : sx0 + cw]
+
+                root_dither_masks_canvas.append(canvas_dmask)
+                root_dither_prov_list.append(
+                    {
+                        "dither_alpha_declared": decl_fi,
+                        "valid": valid_fi,
+                        "reason": reason_fi,
+                        "final_alpha_digest": _array_digest_u8(canvas_final_a),
+                        "offset": [layer_ox, layer_oy],
+                        "canvas_shape": [height, width],
+                        "layer_mask_digest": layer_mask_digest,
+                        "steps": steps_fi,
+                        "frame_idx": fi,
+                    }
+                )
+            dither_alpha_exemption_masks[rid] = root_dither_masks_canvas
+            dither_alpha_provenance[rid] = root_dither_prov_list
+
+            # Exact integer frame_shifts ONLY when pure rigid integer translation & no sub-detail geom drift
+            any_member_geom = any(
+                bool(detail_res_map[mnode.id]["non_rigid_ops"])
+                or any(
+                    _r_half_away(dm.tx) != _r_half_away(detail_res_map[mnode.id]["m_local"][0].tx)
+                    or _r_half_away(dm.ty) != _r_half_away(detail_res_map[mnode.id]["m_local"][0].ty)
+                    or abs(math.remainder(dm.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL
+                    for dm in detail_res_map[mnode.id]["m_local"][1:]
+                )
+                or abs(math.remainder(detail_res_map[mnode.id]["m_local"][0].theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL
+                for mnode, _, _, _ in m_rel_info
+            )
+            chain_r_specs = _node_chain_specs(rid)
+            chain_has_non_rigid = any(
+                _is_non_rigid_geom_op(op) for nspec in chain_r_specs for op in (nspec.get("operators") or [])
+            )
+            m_tot_root = node_m_total[rid]
+            root_has_rot = any(abs(math.remainder(m.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL for m in m_tot_root)
+            if raw_count == 1 and (not chain_has_non_rigid) and (not root_has_rot) and (not any_member_geom):
+                root_frame_shifts: Optional[List[Tuple[int, int]]] = [
+                    (_r_half_away(m.tx), _r_half_away(m.ty)) for m in m_tot_root
+                ]
+            else:
+                root_frame_shifts = None
+
             if is_owner:
                 pkg_layers.append(
                     PackageLayerSpec(
@@ -2722,17 +3388,41 @@ def render_scene_layers(
                     {
                         "id": lid,
                         "kind": kind,
+                        "z": int(ld["z"]),
                         "static": is_stat,
+                        "visible": bool(ld["visible"]),
+                        "opacity": int(out_op),
+                        "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
+                        "blend_mode": str(ld["blend_mode"]),
+                        "offset": [layer_ox, layer_oy],
+                        "local_size": [lw, lh],
+                        "has_mask": mask_arr is not None,
+                        "mask_feathered": bool(isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0),
                         "uv_shifts": layer_res["uv_shifts"],
+                        "frame_shifts": root_frame_shifts,
                         "dither": dither_cfg,
                         "operators": [op["kind"] for op in ops],
+                        "operators_raw": copy.deepcopy(ops),
                         "has_wrap_op": has_wrap_op,
+                        "material": ld.get("material"),
+                        "semantic_role": ld.get("semantic_role"),
+                        "connectivity_policy": ld.get("connectivity_policy"),
+                        "allow_disconnected": ld.get("allow_disconnected"),
+                        "allow_holes": ld.get("allow_holes"),
+                        "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
+                        "strict_palette": ld.get("strict_palette"),
                     }
                 )
             else:
                 pnd = nodes_by_id[rid]
                 pds = pnd.spec
                 p_dm = detail_meta[rid]
+                p_ops_raw = list(pds.get("operators") or [])
+                p_has_disc_cfg = (pds.get("connectivity_policy") is not None) or (pds.get("allow_disconnected") is not None)
+                eff_p_cpol = pds.get("connectivity_policy") if p_has_disc_cfg else ld.get("connectivity_policy")
+                eff_p_adisc = pds.get("allow_disconnected") if p_has_disc_cfg else ld.get("allow_disconnected")
+                eff_p_aholes = pds.get("allow_holes") if pds.get("allow_holes") is not None else ld.get("allow_holes")
+                eff_p_role = pds.get("semantic_role") if pds.get("semantic_role") is not None else ld.get("semantic_role")
                 pkg_layers.append(
                     PackageLayerSpec(
                         id=rid,
@@ -2761,12 +3451,33 @@ def render_scene_layers(
                     {
                         "id": rid,
                         "kind": "promoted_detail",
+                        "z": int(ld["z"]),  # resynced densely below
                         "promoted_from_layer": lid,
                         "static": is_stat,
+                        "visible": bool(root_eff_vis[rid]),
+                        "opacity": int(out_op),
+                        "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
+                        "blend_mode": str(root_blend_mode[rid]),
+                        "offset": [layer_ox, layer_oy],
+                        "local_size": [lw, lh],
+                        "has_mask": mask_arr is not None or pds.get("mask") is not None,
+                        "mask_feathered": bool(
+                            (isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0)
+                            or (isinstance(pds.get("mask"), dict) and int(pds["mask"].get("feather", 0) or 0) > 0)
+                        ),
                         "uv_shifts": detail_res_map[rid]["uv_shifts"],
+                        "frame_shifts": root_frame_shifts,
                         "dither": pds.get("dither"),
-                        "operators": [op["kind"] for op in (pds.get("operators") or [])],
-                        "has_wrap_op": any(_is_wrap_op(op) for op in (pds.get("operators") or [])),
+                        "operators": [op["kind"] for op in p_ops_raw],
+                        "operators_raw": copy.deepcopy(p_ops_raw),
+                        "has_wrap_op": any(m.wrap for m in m_tot_root),
+                        "material": pds.get("material") or ld.get("material"),
+                        "semantic_role": eff_p_role,
+                        "connectivity_policy": eff_p_cpol,
+                        "allow_disconnected": eff_p_adisc,
+                        "allow_holes": eff_p_aholes,
+                        "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
+                        "strict_palette": ld.get("strict_palette"),
                     }
                 )
 
@@ -2774,6 +3485,7 @@ def render_scene_layers(
     if any_promoted_in_scene:
         for zi, pl in enumerate(pkg_layers):
             pl.z = zi
+            layer_meta[zi]["z"] = zi
 
     dedup_warnings = list(dict.fromkeys(scene_warnings))
 
@@ -2788,6 +3500,12 @@ def render_scene_layers(
         "detail_cel_opacities": detail_cel_opacities,
         "detail_meta": detail_meta,
         "parent_pre_detail_frames": parent_pre_detail_frames,
+        "pixel_pulse_brightness_masks": pixel_pulse_brightness_masks,
+        "detail_nearest_root": detail_nearest_root,
+        "world_detail_envelopes": world_detail_envelopes,
+        "detail_warp_ctx": detail_warp_ctx,
+        "dither_alpha_exemption_masks": dither_alpha_exemption_masks,
+        "dither_alpha_provenance": dither_alpha_provenance,
         "scene_warnings": dedup_warnings,
     }
 
@@ -2878,4 +3596,7 @@ def build_scene_package(
         "verification": verification,
         "layer_meta": rendered["layer_meta"],
         "scene_warnings": rendered["scene_warnings"],
+        "spec": spec,
+        "base_dir": bdir,
+        "rendered": rendered,
     }

@@ -58,6 +58,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.profiles",
     "pixelsmith.provenance",
     "pixelsmith.qa",
+    "pixelsmith.qa_evidence",
     "pixelsmith.ref_intel",
     "pixelsmith.repair",
     "pixelsmith.retime",
