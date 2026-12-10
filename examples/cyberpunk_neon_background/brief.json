@@ -1,0 +1,32 @@
+{
+  "description": "Cyberpunk Neon Alley rainy night 2D game background with layered futuristic architecture, glowing cyan/magenta/amber neon signage, holographic billboard, wet asphalt reflections, falling rain streaks, and rising vent steam",
+  "guidance": {
+    "camera_view": "front",
+    "direction": null,
+    "outline": null,
+    "detail": "high"
+  },
+  "init_image": {
+    "use": null,
+    "path": null
+  },
+  "general": {
+    "output": null,
+    "remove_background": false,
+    "size": [
+      320,
+      180
+    ],
+    "palette": null,
+    "ppu": null,
+    "advanced": {}
+  },
+  "animation": {
+    "type": "custom",
+    "style": "limited",
+    "frames": 16,
+    "playback": "loop",
+    "fps": 8,
+    "inbetweens": null
+  }
+}

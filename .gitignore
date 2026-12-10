@@ -27,13 +27,20 @@ desktop.ini
 .idea/
 .agents/
 .claude/
+.codex/
 .cursor/
 .gemini/
 
-# Pixelsmith local outputs & generated artifacts
+# Pixelsmith local outputs, staging & generated artifacts
 out/
 build-out/
 runs/
+previews/
+review_pack/
+*_review_pack/
+.ps_stage_*/
+.ps_backup_*/
+.ps_tmp_*
 pixelsmith_logo/
 results.csv
 ratings.csv
@@ -45,6 +52,7 @@ export_digest.json
 
 # Local reference archives & untracked previews (OD-05 / M1A)
 skills/pixelsmith/references/visual.zip
+references/visual_raw/
 examples/tree_enemy/master_x4.png
 
 # Unity (keep *.meta tracked for unity/ UPM package)

@@ -1444,7 +1444,15 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         spec, bdir = load_scene_spec(a.scene)
         rendered = render_scene_layers(spec, base_dir=bdir)
         comp_frames, lframes = composite_scene_frames(spec, rendered)
-        qa_rep = evaluate_scene_qa(spec, comp_frames, layer_frames=lframes, layer_meta=rendered["layer_meta"])
+        vp = load_visual_plan(a.visual_plan) if getattr(a, "visual_plan", None) else None
+        qa_rep = evaluate_scene_qa(
+            spec,
+            comp_frames,
+            layer_frames=lframes,
+            layer_meta=rendered["layer_meta"],
+            visual_plan=vp,
+            detail_telemetry=rendered,
+        )
 
     ver = res.get("verification")
     payload = {
@@ -1462,7 +1470,7 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         status = "VERIFIED" if (ver and ver["passed"]) else ("FAILED" if ver else "UNVERIFIED")
         _print(
             f"scene build ({m['name']}, {m['asset_kind']}, {m['color_mode']}, "
-            f"{m['canvas']['width']}x{m['canvas']['height']}, {len(m['layers'])}L/{len(m['frames'])}F) "
+            f"{m['canvas_size'][0]}x{m['canvas_size'][1]}, {len(m['layers'])}L/{len(m['frames'])}F) "
             f"-> {a.out} [{status}]"
         )
         for wmsg in m["warnings"]:
@@ -1474,6 +1482,10 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
             _print(format_qa_report(qa_rep))
     if ver and not ver["passed"]:
         return 1
+    if qa_rep is not None and (
+        qa_rep["tier1_invariants"]["state"] == "FAIL" or qa_rep["tier2_contracts"]["state"] == "FAIL"
+    ):
+        return 1
     return 0
 
 
@@ -1481,7 +1493,15 @@ def cmd_scene_check(a: argparse.Namespace) -> int:
     spec, bdir = load_scene_spec(a.scene)
     rendered = render_scene_layers(spec, base_dir=bdir)
     comp_frames, lframes = composite_scene_frames(spec, rendered)
-    qa_rep = evaluate_scene_qa(spec, comp_frames, layer_frames=lframes, layer_meta=rendered["layer_meta"])
+    vp = load_visual_plan(a.visual_plan) if getattr(a, "visual_plan", None) else None
+    qa_rep = evaluate_scene_qa(
+        spec,
+        comp_frames,
+        layer_frames=lframes,
+        layer_meta=rendered["layer_meta"],
+        visual_plan=vp,
+        detail_telemetry=rendered,
+    )
     if a.json:
         _print(json.dumps(qa_rep, indent=2))
     else:
@@ -1994,13 +2014,15 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--preview-scale", type=int, default=1, help="integer nearest-neighbor preview scale (default 1)")
     x.add_argument("--verify", action="store_true", default=True, help="verify all 9 OD-F output contract checks (default on)")
     x.add_argument("--no-verify", dest="verify", action="store_false", help="skip post-export verification")
-    x.add_argument("--qa", action="store_true", help="also run scene temporal QA (loop-seam-continuity, dither-shimmer)")
+    x.add_argument("--qa", action="store_true", help="also run scene temporal & detail coverage QA")
+    x.add_argument("--visual-plan", help="optional visual_plan.json for detail_hierarchy QA coverage")
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_build)
 
-    x = scs.add_parser("check", help="validate scene.json and run scene temporal QA")
+    x = scs.add_parser("check", help="validate scene.json and run scene temporal & detail coverage QA")
     x.add_argument("scene", help="path to scene.json (pixelsmith-scene/1)")
+    x.add_argument("--visual-plan", help="optional visual_plan.json for detail_hierarchy QA coverage")
     x.add_argument("--strict", action="store_true")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_check)

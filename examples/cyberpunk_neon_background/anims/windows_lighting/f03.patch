@@ -1,0 +1,60 @@
+# windows_lighting f03 derived from master
+at 41,30
+c~~~~~~
+cc~~~~~
+cccc~~~
+ccccc~~
+dcccccc
+ddccccc
+ddddccc
+dddddcc
+eeddddd
+eeedddd
+eeeeedd
+~~eeeee
+~~~eeee
+~~~~~ee
+
+at 48,35
+c~
+cc
+cc
+cc
+dc
+dd
+dd
+ee
+ee
+ee
+
+at 224,44
+~~~m
+~~mm
+~mmo
+mmoo
+
+at 221,48
+~~mmoop
+~mmoopp
+mmoopp~
+moppp~~
+oppp~~~
+pp~~~~~
+p~~~~~~
+
+at 255,61
+~~~~~~~~~rd
+~~~~~~~~~~~
+~~~~~~~~~~~
+~~~~~~~~~~~
+bb~~~~~~~~~
+
+at 32,112
+oo
+oo
+oo
+
+at 60,111
+oo
+oo
+oo

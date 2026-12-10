@@ -1,0 +1,206 @@
+{
+  "schema": "pixelsmith-scene/1",
+  "name": "golden_hour_valley",
+  "canvas": {
+    "width": 640,
+    "height": 360
+  },
+  "color_mode": "rgba",
+  "palette": [
+    "#251e42",
+    "#3c2b5c",
+    "#613b6c",
+    "#8f4c70",
+    "#c4666c",
+    "#e88966",
+    "#f8b674",
+    "#fde09c",
+    "#fff8d8",
+    "#ffea94",
+    "#f7bd4e",
+    "#e08636",
+    "#a86e7c",
+    "#7d526e",
+    "#593e61",
+    "#3f3154",
+    "#2b2742",
+    "#1a2b4c",
+    "#244266",
+    "#35607e",
+    "#558094",
+    "#8fa5a8",
+    "#28192a",
+    "#472a36",
+    "#734242",
+    "#a8553f",
+    "#d97848",
+    "#8c6858",
+    "#c79d7c",
+    "#f2cfa0",
+    "#161829",
+    "#242a38",
+    "#32443f",
+    "#4a6344",
+    "#738547",
+    "#a7ab4e",
+    "#dfd26e",
+    "#5c4138",
+    "#966b4e",
+    "#c9986b",
+    "#e85d6b",
+    "#fff0a8"
+  ],
+  "frames": 24,
+  "duration_ms": 125,
+  "loop": true,
+  "direction": "forward",
+  "pivot_norm": [
+    0.5,
+    0.0
+  ],
+  "pivot_origin": "bottom_left",
+  "layers": [
+    {
+      "id": "sky_gradient",
+      "name": "Sky Gradient",
+      "kind": "pgrid",
+      "z": 0,
+      "source": "layers/sky_gradient.pgrid",
+      "static": true
+    },
+    {
+      "id": "sun_and_clouds",
+      "name": "Sun and Clouds",
+      "kind": "sprite",
+      "z": 1,
+      "source": "anims/sun_and_clouds/spec.json"
+    },
+    {
+      "id": "distant_mountains",
+      "name": "Distant Mountains",
+      "kind": "pgrid",
+      "z": 2,
+      "source": "layers/distant_mountains.pgrid",
+      "static": true
+    },
+    {
+      "id": "valley_horizon_mist",
+      "name": "Valley Horizon Mist",
+      "kind": "fog",
+      "z": 3,
+      "color": [
+        248,
+        182,
+        116,
+        110
+      ],
+      "band_y": 134,
+      "band_height": 40,
+      "density": 0.68,
+      "wisp_scale": 8,
+      "seed": 31,
+      "opacity": 68,
+      "blend_mode": "screen",
+      "dither": {
+        "matrix": 4,
+        "levels": 4,
+        "strength": 0.85,
+        "palette": [
+          "#a86e7c",
+          "#c4666c",
+          "#e88966",
+          "#f8b674",
+          "#fde09c"
+        ],
+        "dither_alpha": true,
+        "anchor_uv": true
+      },
+      "mask": {
+        "kind": "rect",
+        "x": 0,
+        "y": 132,
+        "w": 640,
+        "h": 40,
+        "feather": 4
+      },
+      "operators": [
+        {
+          "kind": "wrap_drift",
+          "dx_per_loop": 80,
+          "dy_per_loop": 0
+        }
+      ]
+    },
+    {
+      "id": "far_coastline",
+      "name": "Far Coastline",
+      "kind": "sprite",
+      "z": 4,
+      "source": "anims/far_coastline/spec.json"
+    },
+    {
+      "id": "water_base",
+      "name": "Water Base",
+      "kind": "pgrid",
+      "z": 5,
+      "source": "layers/water_base.pgrid",
+      "static": true
+    },
+    {
+      "id": "water_reflections",
+      "name": "Water Reflections",
+      "kind": "sprite",
+      "z": 6,
+      "source": "anims/water_reflections/spec.json",
+      "opacity": 225,
+      "blend_mode": "screen"
+    },
+    {
+      "id": "village_background",
+      "name": "Village Background",
+      "kind": "pgrid",
+      "z": 7,
+      "source": "layers/village_background.pgrid",
+      "static": true
+    },
+    {
+      "id": "village_foreground",
+      "name": "Village Foreground",
+      "kind": "sprite",
+      "z": 8,
+      "source": "anims/village_foreground/spec.json"
+    },
+    {
+      "id": "trees_and_vegetation",
+      "name": "Trees and Vegetation",
+      "kind": "sprite",
+      "z": 9,
+      "source": "anims/trees_and_vegetation/spec.json"
+    },
+    {
+      "id": "sunlight_rays",
+      "name": "Sunlight Rays",
+      "kind": "sprite",
+      "z": 10,
+      "source": "anims/sunlight_rays/spec.json",
+      "opacity": 76,
+      "blend_mode": "screen"
+    },
+    {
+      "id": "foreground_terrain",
+      "name": "Foreground Terrain",
+      "kind": "pgrid",
+      "z": 11,
+      "source": "layers/foreground_terrain.pgrid",
+      "static": true
+    },
+    {
+      "id": "grass_and_particles",
+      "name": "Grass and Particles",
+      "kind": "sprite",
+      "z": 12,
+      "source": "anims/grass_and_particles/spec.json"
+    }
+  ],
+  "notes": "Native 640x360 (16:9, 64 PPU target recorded in style.json/brief.json/anims/*/spec.json), 24-frame 8 FPS (3.000 s) golden-hour coastal valley showcase built with pixelsmith-scene/1 (42-color palette, 13 editable layers, OD-F three-form export)."
+}

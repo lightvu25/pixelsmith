@@ -1,0 +1,81 @@
+# windows_lighting f04 derived from master
+at 41,30
+c~~~~~~
+cc~~~~~
+cccc~~~
+ccccc~~
+dcccccc
+ddccccc
+ddddccc
+dddddcc
+eeddddd
+eeedddd
+eeeeedd
+~~eeeee
+~~~eeee
+~~~~~ee
+
+at 48,35
+c~
+cc
+cc
+cc
+dc
+dd
+dd
+ee
+ee
+ee
+
+at 224,44
+~~~m
+~~mm
+~mmo
+mmoo
+
+at 41,48
+ll~~~~~
+llll~~~
+llllll~
+lllllll
+mmlllll
+mmmmlll
+mmmmmml
+nmmmmmm
+nnnnmmm
+nnnnnnm
+~nnnnnn
+~~~~nnn
+~~~~~~n
+
+at 48,51
+l~
+ll
+ll
+ll
+ml
+mm
+mm
+nm
+nn
+nn
+~n
+
+at 221,48
+~~mmoop
+~mmoopp
+mmoopp~
+moppp~~
+oppp~~~
+pp~~~~~
+p~~~~~~
+
+at 32,112
+oo
+oo
+oo
+
+at 60,111
+oo
+oo
+oo

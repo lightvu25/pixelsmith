@@ -1,0 +1,48 @@
+# windows_lighting f09 derived from master
+at 224,44
+~~~l
+~~ll
+~llm
+llmm
+
+at 41,48
+ll~~~~~
+llll~~~
+llllll~
+lllllll
+mmlllll
+mmmmlll
+mmmmmml
+nmmmmmm
+nnnnmmm
+nnnnnnm
+~nnnnnn
+~~~~nnn
+~~~~~~n
+
+at 48,51
+l~
+ll
+ll
+ll
+ml
+mm
+mm
+nm
+nn
+nn
+~n
+
+at 221,48
+~~llmmn
+~llmmnn
+llmmnn~
+lmnnn~~
+mnnn~~~
+nn~~~~~
+n~~~~~~
+
+at 255,63
+~~~rd
+~~~~~
+bb~~~

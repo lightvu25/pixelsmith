@@ -1,0 +1,49 @@
+# hologram_effects f06 derived from master
+fill 171,32,40,1 .
+set 181,40 .
+set 183,40 .
+set 179,42 .
+set 185,42 .
+set 175,46 .
+set 179,46 .
+set 185,46 .
+fill 189,46,3,1 .
+set 177,48 .
+set 187,48 .
+set 179,50 .
+set 185,50 .
+set 181,52 .
+set 183,52 .
+fill 199,52,2,1 .
+at 171,39
+~~~~~~~~~~~b~~~~~~~~~
+~~~~~~~~~~~e~~~~~~~~~
+~~~~~~~~~be~eb~~~~~~~
+~~~~~~~~~e~~~e~~~~~~~
+ddddddddddddddddddddd
+fffffffffffffffffffff
+~~~~~be~~bdbdb~~eb~~~
+~~~~~e~~~d~j~d~~~e~~~
+~~~~eb~~db~k~bd~~be~~
+
+at 192,43
+ddddddddddddddddddd
+fffffffffffffffffff
+
+at 174,48
+~~e~~~djjjd~~~e~
+~~~eb~~dbd~~be~~
+~rf~e~~~d~~~e~~~
+~~~~~eb~~~be~~~~
+~~~~~~e~~~e~~~~~
+~~~~~~~ebe~~~~~~
+~~~~~~~~e~~~~~~~
+~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~
+cccc~~~~~~~~eeff
+
+at 193,51
+rr~bb~bb~~~~rr
+~~~~~~~~~~~~rr

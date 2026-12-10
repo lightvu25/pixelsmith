@@ -1,0 +1,32 @@
+{
+  "description": "Golden Hour Sunset Over the Forgotten Valley large-scale 640x360 64-PPU animated coastal valley game background with sunset sky, drifting clouds, distant mountains, hilltop lighthouse, shimmering bay, stone-and-timber village, god rays, swaying trees, winding dirt path, and foreground meadow",
+  "guidance": {
+    "camera_view": "front",
+    "direction": null,
+    "outline": null,
+    "detail": "high"
+  },
+  "init_image": {
+    "use": null,
+    "path": null
+  },
+  "general": {
+    "output": null,
+    "remove_background": false,
+    "size": [
+      640,
+      360
+    ],
+    "palette": null,
+    "ppu": 64,
+    "advanced": {}
+  },
+  "animation": {
+    "type": "custom",
+    "style": "limited",
+    "frames": 24,
+    "playback": "loop",
+    "fps": 8,
+    "inbetweens": null
+  }
+}

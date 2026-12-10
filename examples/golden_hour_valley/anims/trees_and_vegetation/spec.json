@@ -1,0 +1,180 @@
+{
+  "name": "trees_and_vegetation",
+  "master": "master.pgrid",
+  "loop": true,
+  "direction": "forward",
+  "anchor": "none",
+  "ppu": 64,
+  "style": "limited",
+  "duration_ms": 125,
+  "frames": [
+    {
+      "id": "f00",
+      "base": "master",
+      "duration_ms": 125,
+      "kind": "key",
+      "note": "trees_and_vegetation frame 0 (loop anchor)"
+    },
+    {
+      "id": "f01",
+      "base": "master",
+      "patch": "f01.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f02",
+      "base": "master",
+      "patch": "f02.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f03",
+      "base": "master",
+      "patch": "f03.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f04",
+      "base": "master",
+      "patch": "f04.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f05",
+      "base": "master",
+      "patch": "f05.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f06",
+      "base": "master",
+      "patch": "f06.patch",
+      "duration_ms": 125,
+      "kind": "key"
+    },
+    {
+      "id": "f07",
+      "base": "master",
+      "patch": "f07.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f08",
+      "base": "master",
+      "patch": "f08.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f09",
+      "base": "master",
+      "patch": "f09.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f10",
+      "base": "master",
+      "patch": "f10.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f11",
+      "base": "master",
+      "patch": "f11.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f12",
+      "base": "master",
+      "patch": "f12.patch",
+      "duration_ms": 125,
+      "kind": "key"
+    },
+    {
+      "id": "f13",
+      "base": "master",
+      "patch": "f13.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f14",
+      "base": "master",
+      "patch": "f14.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f15",
+      "base": "master",
+      "patch": "f15.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f16",
+      "base": "master",
+      "patch": "f16.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f17",
+      "base": "master",
+      "patch": "f17.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f18",
+      "base": "master",
+      "patch": "f18.patch",
+      "duration_ms": 125,
+      "kind": "key"
+    },
+    {
+      "id": "f19",
+      "base": "master",
+      "patch": "f19.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f20",
+      "base": "master",
+      "patch": "f20.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f21",
+      "base": "master",
+      "patch": "f21.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f22",
+      "base": "master",
+      "patch": "f22.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f23",
+      "base": "master",
+      "patch": "f23.patch",
+      "duration_ms": 125,
+      "kind": "inbetween"
+    }
+  ]
+}

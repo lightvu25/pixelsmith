@@ -273,16 +273,72 @@ def load_mask_pgrid(
     return np.where(g.data >= 0, 255, 0).astype(np.uint8)
 
 
+def validate_mask_spec_structure(
+    spec: Any,
+    *,
+    label: str = "mask",
+    base_dir: Optional[str | Path] = None,
+    err_cls: type[Exception] = SpecError,
+) -> None:
+    """Validate declarative mask spec syntax (dict or `[x, y, w, h]` shorthand) and optional file containment."""
+    if isinstance(spec, (list, tuple)):
+        if len(spec) != 4 or not all(is_int_strict(v) for v in spec):
+            raise err_cls(
+                f"{label}: rect mask shorthand must be [x, y, w, h] integers",
+                code="invalid-field-type",
+            )
+        if int(spec[2]) < 1 or int(spec[3]) < 1:
+            raise err_cls(
+                f"{label}: rect mask shorthand [x, y, w, h] requires w >= 1 and h >= 1",
+                code="invalid-spec-field",
+            )
+        return
+    if not isinstance(spec, dict):
+        raise err_cls(f"{label} spec must be a JSON object or [x, y, w, h] list", code="invalid-field-type")
+    kind = spec.get("kind")
+    if kind not in MASK_KINDS:
+        raise err_cls(f"{label}.kind must be one of {MASK_KINDS} (got {kind!r})", code="invalid-spec-field")
+    if "feather" in spec and spec["feather"] is not None:
+        if not is_int_strict(spec["feather"]) or int(spec["feather"]) < 0:
+            raise err_cls(f"{label}.feather must be int >= 0", code="invalid-spec-field")
+    if kind == "polygon":
+        pts = spec.get("points")
+        if not isinstance(pts, list) or len(pts) < 3:
+            raise err_cls(f"{label}: polygon mask requires 'points' list with >= 3 vertices", code="invalid-spec-field")
+    elif kind in ("png", "pgrid"):
+        rel = spec.get("path")
+        if not isinstance(rel, str) or not rel.strip():
+            raise err_cls(f"{label}: mask kind {kind!r} requires a non-empty 'path'", code="invalid-spec-field")
+        if base_dir is not None:
+            bdir = Path(base_dir).resolve()
+            resolve_contained_file(bdir, rel, bdir, bdir, max_leading_up=0, err_cls=err_cls)
+    elif kind == "composite":
+        items = spec.get("items")
+        if not isinstance(items, list) or not items:
+            raise err_cls(f"{label}: composite mask requires non-empty 'items' list", code="invalid-spec-field")
+        mode = str(spec.get("mode", "union"))
+        if mode not in COMBINE_MODES:
+            raise err_cls(f"{label}.mode must be one of {COMBINE_MODES} (got {mode!r})", code="invalid-spec-field")
+        for idx, sub in enumerate(items):
+            validate_mask_spec_structure(sub, label=f"{label}.items[{idx}]", base_dir=base_dir, err_cls=err_cls)
+
+
 def build_mask_from_spec(
-    spec: Dict[str, Any],
+    spec: Dict[str, Any] | Sequence[int],
     width: int,
     height: int,
     *,
     base_dir: Optional[str | Path] = None,
 ) -> np.ndarray:
-    """Evaluate a declarative mask specification dict into a `(height, width) uint8` mask."""
+    """Evaluate a declarative mask specification (dict or `[x, y, w, h]` shorthand) into a `(height, width) uint8` mask."""
+    if isinstance(spec, (list, tuple)):
+        if len(spec) != 4 or not all(is_int_strict(v) for v in spec):
+            raise SpecError("rect mask shorthand must be [x, y, w, h] integers", code="invalid-field-type")
+        if int(spec[2]) < 1 or int(spec[3]) < 1:
+            raise SpecError("rect mask shorthand [x, y, w, h] requires w >= 1 and h >= 1", code="invalid-spec-field")
+        return rect_mask(width, height, int(spec[0]), int(spec[1]), int(spec[2]), int(spec[3]))
     if not isinstance(spec, dict):
-        raise SpecError("mask spec must be a JSON object", code="invalid-field-type")
+        raise SpecError("mask spec must be a JSON object or [x, y, w, h] list", code="invalid-field-type")
     kind = spec.get("kind")
     if kind not in MASK_KINDS:
         raise SpecError(f"mask.kind must be one of {MASK_KINDS} (got {kind!r})", code="invalid-spec-field")

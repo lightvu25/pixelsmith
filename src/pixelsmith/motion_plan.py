@@ -19,6 +19,7 @@ from .anatomy import (
     is_int_strict,
     is_num_strict,
 )
+from .masks import validate_mask_spec_structure
 
 MOTION_PLAN_SCHEMA = "pixelsmith-motion-plan/1"
 
@@ -61,7 +62,7 @@ TRAJECTORY_SOURCES = ("auto", "rigid_transform", "joint_socket", "silhouette_cen
 
 PINGPONG_EVENT_MODES = ("both_passes", "forward_only")
 
-MICRO_MODES = ("cluster_shift", "ramp_shimmer", "micro_beat")
+MICRO_MODES = ("cluster_shift", "ramp_shimmer", "micro_beat", "pixel_pulse")
 
 
 class MotionPlanError(SpecError):
@@ -186,6 +187,11 @@ _MICRO_OPT = {
     "field_id",
     "period_frames",
     "phase_offset",
+    "cycles_per_loop",
+    "phase_rad",
+    "phase_spread_rad",
+    "coords",
+    "region",
 }
 
 _OP_SPECIFIC_REQ = {
@@ -663,6 +669,29 @@ def validate_motion_plan(
                 raise MotionPlanError(f"{label}.ramp_chars must be list of >=2 single-char palette symbols", code="invalid-spec-field")
             if op.get("field_id") is not None and op["field_id"] not in field_ids:
                 raise MotionPlanError(f"{label}.field_id unknown field {op['field_id']!r}", code="unknown-reference-id")
+            if "cycles_per_loop" in op and op["cycles_per_loop"] is not None:
+                if not is_int_strict(op["cycles_per_loop"]) or int(op["cycles_per_loop"]) < 1:
+                    raise MotionPlanError(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            if "phase_rad" in op and op["phase_rad"] is not None:
+                if not is_num_strict(op["phase_rad"]):
+                    raise MotionPlanError(f"{label}.phase_rad must be numeric", code="invalid-field-type")
+            if "phase_spread_rad" in op and op["phase_spread_rad"] is not None:
+                if not is_num_strict(op["phase_spread_rad"]) or float(op["phase_spread_rad"]) < 0.0:
+                    raise MotionPlanError(f"{label}.phase_spread_rad must be numeric >= 0.0", code="invalid-spec-field")
+            if "coords" in op and op["coords"] is not None:
+                coords = op["coords"]
+                if not isinstance(coords, list):
+                    raise MotionPlanError(f"{label}.coords must be a list of [x, y] ints", code="invalid-field-type")
+                for ci, pt in enumerate(coords):
+                    if not isinstance(pt, (list, tuple)) or len(pt) != 2 or not all(is_int_strict(v) for v in pt):
+                        raise MotionPlanError(f"{label}.coords[{ci}] must be [x, y] ints", code="invalid-field-type")
+                    if int(pt[0]) < 0 or int(pt[1]) < 0:
+                        raise MotionPlanError(
+                            f"{label}.coords[{ci}]={list(pt)} must have x >= 0 and y >= 0",
+                            code="coord-out-of-bounds",
+                        )
+            if "region" in op and op["region"] is not None:
+                validate_mask_spec_structure(op["region"], label=f"{label}.region", err_cls=MotionPlanError)
             op.setdefault("axis", "x")
             op.setdefault("min_cluster_px", 4)
             op.setdefault("max_pixels_ratio", 0.15)

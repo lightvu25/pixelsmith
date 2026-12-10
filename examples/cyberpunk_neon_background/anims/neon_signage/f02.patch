@@ -1,0 +1,57 @@
+# neon_signage f02 derived from master
+at 233,52
+c~~~~~~
+bcc~~~c
+~bbc~cb
+~~~bcb~
+~~~~b~~
+~~~~~~~
+d~~~~~~
+~dd~~~d
+~~~d~d~
+~~~~d~~
+~~~~~~~
+~~~~~~~
+f~~~~~~
+dff~~~f
+~ddf~fd
+~~~dfd~
+~~~~d~~
+
+at 240,52
+~c
+cb
+b~
+~~
+~~
+~~
+~d
+d~
+~~
+~~
+~~
+~~
+~f
+fd
+d~
+
+at 45,92
+fff
+ddd
+
+at 48,92
+fffff~ffffffff~cccc
+ddddd~dddddddd~~~~~
+
+at 202,81
+jjjjjjjjjjjj
+j~~~~~~~~~~j
+j~~~~~k~~~~j
+j~~~~k~k~~~j
+j~~~k~~~k~~j
+j~~k~~f~~k~j
+j~~~k~~~k~~j
+j~~~~k~k~~~j
+j~~~~~k~~~~j
+j~~~~~~~~~~j
+jjjjjjjjjjjj

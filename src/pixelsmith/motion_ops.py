@@ -37,6 +37,7 @@ from .layers import (
     inherit_m2_state,
     init_m2_frame0,
 )
+from .masks import build_mask_from_spec
 from .motion_plan import MotionEvalContext, MotionPlanError, check_rigid_material_vetoes, motion_plan_sha256
 from .palette import CHARSET
 from .patch import apply_patch
@@ -806,6 +807,37 @@ def _compute_wave_ripple_shifts(
     return shifts
 
 
+def _compose_origin(single_hop_origin: np.ndarray, base_master_origin: np.ndarray) -> np.ndarray:
+    """Compose a single-hop `(H, W, 2)` int32 origin map through `base_master_origin` `(H, W, 2)` int32."""
+    h, w = single_hop_origin.shape[:2]
+    out = np.full((h, w, 2), -1, dtype=np.int32)
+    bx = single_hop_origin[..., 0]
+    by = single_hop_origin[..., 1]
+    valid = (bx >= 0) & (bx < w) & (by >= 0) & (by < h)
+    if valid.any():
+        out[valid] = base_master_origin[by[valid], bx[valid]]
+    return out
+
+
+def _warp_origin_array(
+    master_origin: np.ndarray,
+    lifted_src: Sequence[Tuple[int, int]],
+    dst_to_src: Dict[Tuple[int, int], Tuple[int, int]],
+) -> None:
+    """In-place remap of a `(H, W, 2)` int32 `master_origin` array across Pass 2b warps."""
+    if not lifted_src and not dst_to_src:
+        return
+    needed_src = set(lifted_src) | set(dst_to_src.values())
+    snap = {
+        (sx, sy): (int(master_origin[sy, sx, 0]), int(master_origin[sy, sx, 1]))
+        for sx, sy in needed_src
+    }
+    for sx, sy in lifted_src:
+        master_origin[sy, sx] = (-1, -1)
+    for (tx, ty), (sx, sy) in dst_to_src.items():
+        master_origin[ty, tx] = snap[(sx, sy)]
+
+
 def _apply_bijective_line_warp_m2(
     st: Any,
     target_layer: str,
@@ -823,6 +855,7 @@ def _apply_bijective_line_warp_m2(
     op_kind: str,
     params: Dict[str, Any],
     parent_op_ids: Sequence[int] = (),
+    master_origin: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Apply 1D scanline warp to an M2 layer (or full M2 composite refresh) + return stats."""
     c_arr = st.layer_colors[target_layer]
@@ -905,6 +938,8 @@ def _apply_bijective_line_warp_m2(
         s_arr[ty, tx] = ss
         prov_arr[ty, tx] = PROV_DISPLACED
         orig_arr[ty, tx] = (ox, oy)
+    if master_origin is not None:
+        _warp_origin_array(master_origin, lifted_src, dst_map)
 
     pname = anat.part_names[part_idx] if (part_idx is not None and 0 <= part_idx < len(anat.part_names)) else None
     if op_table is not None and st.layer_lineage is not None and target_layer in st.layer_lineage:
@@ -965,6 +1000,7 @@ def _apply_bijective_line_warp_m1(
     op_kind: str = "motion:anchored_shear",
     params: Optional[Dict[str, Any]] = None,
     parent_op_ids: Sequence[int] = (),
+    master_origin: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Bijective per-scanline integer warp on an M1 frame state with exact collision & provenance."""
     c_arr = st.grid.data
@@ -1045,6 +1081,8 @@ def _apply_bijective_line_warp_m1(
         p_arr[ty, tx] = sp
         prov_arr[ty, tx] = PROV_DISPLACED
         orig_arr[ty, tx] = (ox, oy)
+    if master_origin is not None:
+        _warp_origin_array(master_origin, lifted_src, dst_map)
 
     pname = anat.part_names[part_idx] if (part_idx is not None and 0 <= part_idx < len(anat.part_names)) else None
     if pname is not None and pname in st.rigid:
@@ -1321,6 +1359,32 @@ def _apply_squash_stretch_arrays(
     }
 
 
+def _origin_xy(px: int, py: int, master_origin: Optional[np.ndarray], w: int, h: int) -> Tuple[int, int]:
+    """Return valid Frame-0 `(mx, my)` from `master_origin` when available, else canvas `(px, py)`."""
+    if master_origin is not None:
+        mx = int(master_origin[py, px, 0])
+        my = int(master_origin[py, px, 1])
+        if 0 <= mx < w and 0 <= my < h:
+            return mx, my
+    return px, py
+
+
+def _cluster_sort_key(
+    comp: Sequence[Tuple[int, int]],
+    color_key: int,
+    master_origin: Optional[np.ndarray],
+    w: int,
+    h: int,
+) -> Tuple[int, int, int, int, int, int]:
+    """Contract G deterministic total-order key `(first_y, first_x, len(comp), color_key, ...)`."""
+    first_y, first_x = min(
+        (_origin_xy(px, py, master_origin, w, h)[1], _origin_xy(px, py, master_origin, w, h)[0])
+        for px, py in comp
+    )
+    c_first_y, c_first_x = min((py, px) for px, py in comp)
+    return (first_y, first_x, len(comp), int(color_key), c_first_y, c_first_x)
+
+
 def _apply_micro_motion_on_mask(
     c_arr: np.ndarray,
     part_mask: np.ndarray,
@@ -1329,8 +1393,11 @@ def _apply_micro_motion_on_mask(
     palette_len: int,
     *,
     field_val: float = 0.0,
+    n_frames: Optional[int] = None,
+    master_origin: Optional[np.ndarray] = None,
+    base_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Apply strictly palette-locked `cluster_shift`, `ramp_shimmer`, or `micro_beat` to interior clusters."""
+    """Apply strictly palette-locked `cluster_shift`, `ramp_shimmer`, `micro_beat`, or `pixel_pulse`."""
     mode = op["mode"]
     ramp_chars: List[str] = list(op["ramp_chars"])
     ramp_idxs = [CHARSET.index(ch) for ch in ramp_chars if ch in CHARSET and CHARSET.index(ch) < palette_len]
@@ -1338,25 +1405,172 @@ def _apply_micro_motion_on_mask(
         return {"changed_px": 0, "palette_locked": True}
 
     h, w = c_arr.shape
-    op_mask = (c_arr >= 0) & part_mask
-    if not op_mask.any():
+    full_op_mask = (c_arr >= 0) & part_mask
+    if not full_op_mask.any():
         return {"changed_px": 0, "palette_locked": True}
 
-    # Strictly interior mask: never chew outer silhouette outline!
-    pad_op = np.pad(op_mask, 1, constant_values=False)
-    interior = op_mask.copy()
+    # Strictly interior mask relative to part silhouette: never chew outer silhouette outline!
+    pad_op = np.pad(full_op_mask, 1, constant_values=False)
+    interior = full_op_mask.copy()
     for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
         interior &= pad_op[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w]
 
+    op_mask = full_op_mask
+    reg_spec = op.get("region")
+    if reg_spec is not None:
+        reg_mask = build_mask_from_spec(reg_spec, w, h, base_dir=base_dir) > 0
+        if master_origin is not None:
+            mx = master_origin[..., 0]
+            my = master_origin[..., 1]
+            valid = (mx >= 0) & (mx < w) & (my >= 0) & (my < h)
+            region_cells = np.where(
+                valid,
+                reg_mask[np.clip(my, 0, h - 1), np.clip(mx, 0, w - 1)],
+                reg_mask,
+            )
+        else:
+            region_cells = reg_mask
+        op_mask = full_op_mask & region_cells
+        interior = interior & region_cells
+        if not op_mask.any():
+            return {"changed_px": 0, "palette_locked": True, "mode": mode}
+
     period = max(2, int(op.get("period_frames", 2)))
     phase = (frame_idx + int(op.get("phase_offset", 0))) % period
+    cyc_raw = op.get("cycles_per_loop")
+    cyc = max(1, int(cyc_raw)) if cyc_raw is not None else 1
+    phase_rad = float(op["phase_rad"]) if op.get("phase_rad") is not None else 0.0
+    spread = float(op["phase_spread_rad"]) if op.get("phase_spread_rad") is not None else 0.0
+    denom_frames = max(1, int(n_frames) if (n_frames is not None and int(n_frames) > 0) else period)
+    u = float(frame_idx) / float(denom_frames)
+    has_harmonic_args = (
+        cyc_raw is not None
+        or (op.get("phase_rad") is not None and phase_rad != 0.0)
+        or (op.get("phase_spread_rad") is not None and spread > 0.0)
+    )
     changed = 0
+
+    if mode == "pixel_pulse":
+        coords_spec = op.get("coords")
+        if coords_spec is not None:
+            ys, xs = np.nonzero(op_mask)
+            active_keys: Set[Tuple[int, int]] = set()
+            px_to_key: List[Tuple[int, int, Tuple[int, int]]] = []
+            for py, px in zip(ys.tolist(), xs.tolist()):
+                if master_origin is not None:
+                    mx = int(master_origin[py, px, 0])
+                    my = int(master_origin[py, px, 1])
+                    if not (0 <= mx < w and 0 <= my < h):
+                        continue
+                    key_xy = (mx, my)
+                else:
+                    key_xy = (px, py)
+                active_keys.add(key_xy)
+                px_to_key.append((py, px, key_xy))
+            unique_targets = sorted(
+                {
+                    (int(pt[0]), int(pt[1]))
+                    for pt in coords_spec
+                    if 0 <= int(pt[0]) < w and 0 <= int(pt[1]) < h and (int(pt[0]), int(pt[1])) in active_keys
+                },
+                key=lambda p: (p[1], p[0]),
+            )
+            if not unique_targets:
+                return {"changed_px": 0, "palette_locked": True, "mode": mode}
+            target_to_idx = {pt: idx for idx, pt in enumerate(unique_targets)}
+            for py, px, key_xy in px_to_key:
+                t_idx = target_to_idx.get(key_xy)
+                if t_idx is None:
+                    continue
+                phi = 2.0 * math.pi * cyc * u + phase_rad + t_idx * spread
+                t = 0.5 + 0.5 * math.sin(phi)
+                ri = max(0, min(len(ramp_idxs) - 1, r_half_away(t * (len(ramp_idxs) - 1))))
+                nc = ramp_idxs[ri]
+                if int(c_arr[py, px]) != nc:
+                    c_arr[py, px] = nc
+                    changed += 1
+            return {"changed_px": changed, "palette_locked": True, "mode": mode}
+
+        # Cluster mode for pixel_pulse (Contract G deterministic cluster sorting)
+        ramp_set = set(ramp_idxs)
+        ramp_mask = op_mask & np.isin(c_arr, list(ramp_set))
+        cand_mask = ramp_mask if ramp_mask.any() else op_mask
+        min_px = max(1, int(op.get("min_cluster_px", 4)))
+        clusters: List[Tuple[Tuple[int, int, int, int, int, int], List[Tuple[int, int]], int]] = []
+        colors_present = sorted({int(v) for v in np.unique(c_arr[cand_mask]).tolist() if int(v) >= 0})
+        for col_k in colors_present:
+            cm = cand_mask & (c_arr == col_k)
+            if not cm.any():
+                continue
+            for comp in connected_components_mask(cm, 4):
+                if not comp or len(comp) < min_px:
+                    continue
+                clusters.append((_cluster_sort_key(comp, col_k, master_origin, w, h), comp, col_k))
+        clusters.sort(key=lambda item: item[0])
+        for idx, (_key, comp, _col_k) in enumerate(clusters):
+            phi = 2.0 * math.pi * cyc * u + phase_rad + idx * spread
+            t = 0.5 + 0.5 * math.sin(phi)
+            ri = max(0, min(len(ramp_idxs) - 1, r_half_away(t * (len(ramp_idxs) - 1))))
+            nc = ramp_idxs[ri]
+            for px, py in comp:
+                if int(c_arr[py, px]) != nc:
+                    c_arr[py, px] = nc
+                    changed += 1
+        return {"changed_px": changed, "palette_locked": True, "mode": mode}
 
     if mode == "cluster_shift":
         axis = op.get("axis", "x")
         min_px = max(2, int(op.get("min_cluster_px", 4)))
         amp = int(op.get("shift_px", 1))
-        # Determine discrete signed shift from field_val or cycle phase
+        ramp_set = set(ramp_idxs)
+        orig = c_arr.copy()
+
+        if has_harmonic_args:
+            if amp == 0:
+                return {"changed_px": 0, "palette_locked": True, "mode": mode}
+            clusters_cs: List[Tuple[Tuple[int, int, int, int, int, int], List[Tuple[int, int]], int]] = []
+            for target_c in ramp_idxs[1:]:
+                cm = interior & (orig == target_c)
+                if not cm.any():
+                    continue
+                for comp in connected_components_mask(cm, 4):
+                    if not comp or len(comp) < min_px:
+                        continue
+                    clusters_cs.append((_cluster_sort_key(comp, target_c, master_origin, w, h), comp, target_c))
+            clusters_cs.sort(key=lambda item: item[0])
+            for idx, (_key, comp, target_c) in enumerate(clusters_cs):
+                phi = 2.0 * math.pi * cyc * u + phase_rad + idx * spread
+                if abs(field_val) > 1e-6:
+                    phi += field_val * 0.01
+                shift = r_half_away(float(amp) * math.sin(phi))
+                if shift == 0:
+                    continue
+                writes: List[Tuple[int, int, int]] = []
+                backfill: List[Tuple[int, int, int]] = []
+                valid_cluster = True
+                for px, py in comp:
+                    tx, ty = (px + shift, py) if axis == "x" else (px, py + shift)
+                    if not (0 <= tx < w and 0 <= ty < h) or not bool(interior[ty, tx]) or int(orig[ty, tx]) not in ramp_set:
+                        valid_cluster = False
+                        break
+                    writes.append((tx, ty, target_c))
+                if not valid_cluster:
+                    continue
+                dst_set = {(tx, ty) for tx, ty, _ in writes}
+                for px, py in comp:
+                    if (px, py) not in dst_set:
+                        backfill.append((px, py, ramp_idxs[max(0, ramp_idxs.index(target_c) - 1)]))
+                for tx, ty, nc in writes:
+                    if c_arr[ty, tx] != nc:
+                        changed += 1
+                    c_arr[ty, tx] = nc
+                for px, py, nc in backfill:
+                    if c_arr[py, px] != nc:
+                        changed += 1
+                    c_arr[py, px] = nc
+            return {"changed_px": changed, "palette_locked": True, "mode": mode}
+
+        # Legacy cluster_shift (bit-for-bit preserved)
         if abs(field_val) > 1e-6:
             shift = 1 if math.sin(2.0 * math.pi * frame_idx / period + field_val * 0.01) >= 0 else -1
             shift *= max(1, abs(amp))
@@ -1365,8 +1579,6 @@ def _apply_micro_motion_on_mask(
         if shift == 0:
             return {"changed_px": 0, "palette_locked": True}
 
-        ramp_set = set(ramp_idxs)
-        orig = c_arr.copy()
         for target_c in ramp_idxs[1:]:  # shift coherent interior lit/midtone clusters, preserve shadow base
             cm = interior & (orig == target_c)
             if not cm.any():
@@ -1376,8 +1588,8 @@ def _apply_micro_motion_on_mask(
                     continue
                 comp_set = set(comp)
                 # Shift pixels only where destination is ALSO inside interior & ramp_set!
-                writes: List[Tuple[int, int, int]] = []
-                backfill: List[Tuple[int, int, int]] = []
+                writes = []
+                backfill = []
                 valid_cluster = True
                 for px, py in comp:
                     tx, ty = (px + shift, py) if axis == "x" else (px, py + shift)
@@ -1402,16 +1614,58 @@ def _apply_micro_motion_on_mask(
         return {"changed_px": changed, "palette_locked": True, "mode": mode}
 
     else:  # ramp_shimmer | micro_beat
-        if phase == 0:
-            return {"changed_px": 0, "palette_locked": True, "mode": mode}
         max_ratio = float(op.get("max_pixels_ratio", 0.15))
         max_px = max(1, int(int(op_mask.sum()) * max_ratio))
         hi_c = ramp_idxs[-1]
         mid_c = ramp_idxs[-2]
-        cm = interior & (c_arr == (hi_c if mode == "ramp_shimmer" else mid_c))
-        pts = sorted((int(x), int(y)) for y, x in zip(*np.nonzero(cm)))
+        src_c = hi_c if mode == "ramp_shimmer" else mid_c
         step_dir = -1 if mode == "ramp_shimmer" else 1
-        new_c = ramp_idxs[max(0, min(len(ramp_idxs) - 1, ramp_idxs.index(hi_c if mode == "ramp_shimmer" else mid_c) + step_dir))]
+        new_c = ramp_idxs[max(0, min(len(ramp_idxs) - 1, ramp_idxs.index(src_c) + step_dir))]
+        cm = interior & (c_arr == src_c)
+
+        coords_spec = op.get("coords")
+        if coords_spec is not None:
+            coord_set = {(int(pt[0]), int(pt[1])) for pt in coords_spec}
+            cm_filtered = np.zeros_like(cm)
+            ys_c, xs_c = np.nonzero(cm)
+            for py, px in zip(ys_c.tolist(), xs_c.tolist()):
+                if master_origin is not None:
+                    mx = int(master_origin[py, px, 0])
+                    my = int(master_origin[py, px, 1])
+                    if 0 <= mx < w and 0 <= my < h and (mx, my) in coord_set:
+                        cm_filtered[py, px] = True
+                elif (px, py) in coord_set:
+                    cm_filtered[py, px] = True
+            cm = cm_filtered
+
+        if has_harmonic_args:
+            if not cm.any():
+                return {"changed_px": 0, "palette_locked": True, "mode": mode}
+            clusters_rs: List[Tuple[Tuple[int, int, int, int, int, int], List[Tuple[int, int]]]] = []
+            for comp in connected_components_mask(cm, 4):
+                if not comp:
+                    continue
+                clusters_rs.append((_cluster_sort_key(comp, src_c, master_origin, w, h), comp))
+            clusters_rs.sort(key=lambda item: item[0])
+            budget = max_px
+            for idx, (_key, comp) in enumerate(clusters_rs):
+                if budget <= 0:
+                    break
+                phi = 2.0 * math.pi * cyc * u + phase_rad + idx * spread
+                if math.sin(phi) > 1e-9:
+                    for px, py in sorted(comp, key=lambda p: (p[1], p[0])):
+                        if budget <= 0:
+                            break
+                        if c_arr[py, px] != new_c:
+                            c_arr[py, px] = new_c
+                            changed += 1
+                        budget -= 1
+            return {"changed_px": changed, "palette_locked": True, "mode": mode}
+
+        # Legacy ramp_shimmer | micro_beat (bit-for-bit preserved)
+        if phase == 0:
+            return {"changed_px": 0, "palette_locked": True, "mode": mode}
+        pts = sorted((int(x), int(y)) for y, x in zip(*np.nonzero(cm)))
         for px, py in pts[:max_px]:
             if c_arr[py, px] != new_c:
                 c_arr[py, px] = new_c
@@ -1479,14 +1733,20 @@ def evaluate_motion_pipeline(
         anat = lspec.anatomy_spec
         st0 = init_m2_frame0(lspec, op_table=op_table, hide_layers=hide_layers)
         by_id: Dict[str, Any] = {"master": st0}
+        pass1_master_orig_m2: Dict[str, Dict[str, np.ndarray]] = {
+            "master": {ld.id: st0.layer_origin[ld.id].copy() for ld in lspec.layers}
+        }
+        frame_master_orig_m2: List[Dict[str, np.ndarray]] = []
         for idx_f, fs in enumerate(spec.frames):
             empty = False
             if fs.grid is not None:
                 cur_st = init_m2_frame0(lspec, op_table=op_table, hide_layers=hide_layers)
+                cur_master_m2 = {ld.id: cur_st.layer_origin[ld.id].copy() for ld in lspec.layers}
                 changed = 0
             else:
                 base_st = by_id[fs.base]
                 cur_st = inherit_m2_state(base_st, fs.base, lspec)
+                cur_master_m2 = {lid: arr.copy() for lid, arr in pass1_master_orig_m2[fs.base].items()}
                 changed = 0
                 # Pass 1a: cycle_driver
                 for cop in cycle_ops:
@@ -1505,6 +1765,10 @@ def evaluate_motion_pipeline(
                             op_table=op_table, source_file="motion_plan.json", f0_state=st0,
                         )
                         cur_st = m2r.state
+                        cur_master_m2 = {
+                            lid: _compose_origin(cur_st.layer_origin[lid], cur_master_m2[lid])
+                            for lid in cur_master_m2
+                        }
                         changed += m2r.changed_pixels
                 # Pass 1b: discrete fs.patch
                 if fs.patch:
@@ -1532,9 +1796,15 @@ def evaluate_motion_pipeline(
                     )
                     cur_st = m2r.state
                     cur_st.base_id = fs.base
+                    cur_master_m2 = {
+                        lid: _compose_origin(cur_st.layer_origin[lid], cur_master_m2[lid])
+                        for lid in cur_master_m2
+                    }
                     changed += m2r.changed_pixels
                     empty = m2r.commands == 0
             by_id[fs.id] = cur_st
+            pass1_master_orig_m2[fs.id] = cur_master_m2
+            frame_master_orig_m2.append({lid: arr.copy() for lid, arr in cur_master_m2.items()})
             states.append(cur_st)
             changed_counts.append(changed)
             empty_flags.append(empty)
@@ -1545,14 +1815,18 @@ def evaluate_motion_pipeline(
         st0 = init_m1_frame0(anat, trace_enabled=trace_on)
         m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
         by_id_m1: Dict[str, Any] = {"master": st0}
+        pass1_master_orig_m1: Dict[str, np.ndarray] = {"master": st0.origin_coord.copy()}
+        frame_master_orig_m1: List[np.ndarray] = []
         for idx_f, fs in enumerate(spec.frames):
             empty = False
             if fs.grid:
                 cur_st = init_m1_frame0(anat, trace_enabled=trace_on)
+                cur_master_m1 = cur_st.origin_coord.copy()
                 changed = 0
             else:
                 base_st = by_id_m1[fs.base]
                 cur_st = inherit_m1_state(base_st, fs.base)
+                cur_master_m1 = pass1_master_orig_m1[fs.base].copy()
                 changed = 0
                 for cop in cycle_ops:
                     if cop.get("frames") and fs.id not in cop["frames"]:
@@ -1569,6 +1843,7 @@ def evaluate_motion_pipeline(
                             m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
                         )
                         cur_st = m1r.state
+                        cur_master_m1 = _compose_origin(cur_st.origin_coord, cur_master_m1)
                         changed += m1r.changed_pixels
                 if fs.patch:
                     pp = spec.dir / fs.patch
@@ -1578,9 +1853,12 @@ def evaluate_motion_pipeline(
                     )
                     cur_st = m1r.state
                     cur_st.base_id = fs.base
+                    cur_master_m1 = _compose_origin(cur_st.origin_coord, cur_master_m1)
                     changed += m1r.changed_pixels
                     empty = m1r.commands == 0
             by_id_m1[fs.id] = cur_st
+            pass1_master_orig_m1[fs.id] = cur_master_m1
+            frame_master_orig_m1.append(cur_master_m1.copy())
             states.append(cur_st)
             changed_counts.append(changed)
             empty_flags.append(empty)
@@ -1751,6 +2029,10 @@ def evaluate_motion_pipeline(
                     op_table=op_table, source_file="motion_plan.json", f0_state=states[0],
                 )
                 states[k] = m2r.state
+                frame_master_orig_m2[k] = {
+                    lid: _compose_origin(states[k].layer_origin[lid], frame_master_orig_m2[k][lid])
+                    for lid in frame_master_orig_m2[k]
+                }
         elif sop.get("apply_rigid_shift") and sop.get("part") and mode == "m1":
             anat = spec.anatomy_spec
             spart = sop["part"]
@@ -1770,6 +2052,7 @@ def evaluate_motion_pipeline(
                 )
                 states[k] = m1r.state
                 by_id_m1[fs.id] = m1r.state
+                frame_master_orig_m1[k] = _compose_origin(states[k].origin_coord, frame_master_orig_m1[k])
 
     # Sample field values at each frame timestamp for Wave 2 wave_ripple / cluster_shift
     t_starts = [0.0]
@@ -1855,6 +2138,7 @@ def evaluate_motion_pipeline(
                         op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
                         op_kind="motion:anchored_shear",
                         params={"q": qk, "axis": dop["axis"], "anchor_edge": dop["anchor_edge"]},
+                        master_origin=frame_master_orig_m2[k][tlayer],
                     )
                 elif dkind == "wave_ripple":
                     pmask = (st.layer_parts[tlayer] == pidx) if pidx is not None else (st.layer_colors[tlayer] >= 0)
@@ -1875,6 +2159,7 @@ def evaluate_motion_pipeline(
                         op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
                         op_kind="motion:wave_ripple",
                         params={"amplitude_px": float(dop["amplitude_px"]), "wavelength_px": float(dop["wavelength_px"])},
+                        master_origin=frame_master_orig_m2[k][tlayer],
                     )
                 else:  # squash_stretch on M2
                     scv = dop["frame_scales"].get(fs.id, 1.0)
@@ -1923,6 +2208,7 @@ def evaluate_motion_pipeline(
                             s_arr[ty, tx] = ss
                             st.layer_prov[tlayer][ty, tx] = PROV_DISPLACED
                             orig_arr[ty, tx] = (ox, oy)
+                        _warp_origin_array(frame_master_orig_m2[k][tlayer], lifted, dst_to_src)
                         if op_table is not None and st.layer_lineage is not None:
                             oid = op_table.record(
                                 frame_id=fs.id, source_file="motion_plan.json", line_no=0,
@@ -2002,6 +2288,7 @@ def evaluate_motion_pipeline(
                         op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
                         op_kind="motion:anchored_shear",
                         params={"q": qk, "axis": dop["axis"], "anchor_edge": dop["anchor_edge"]},
+                        master_origin=frame_master_orig_m1[k],
                     )
                 elif dkind == "wave_ripple":
                     ys, xs = np.nonzero(pmask)
@@ -2021,6 +2308,7 @@ def evaluate_motion_pipeline(
                         op_table=op_table, frame_id=fs.id, motion_op_id=dop["id"],
                         op_kind="motion:wave_ripple",
                         params={"amplitude_px": float(dop["amplitude_px"]), "wavelength_px": float(dop["wavelength_px"])},
+                        master_origin=frame_master_orig_m1[k],
                     )
                 else:  # squash_stretch on M1
                     scv = dop["frame_scales"].get(fs.id, 1.0)
@@ -2065,6 +2353,7 @@ def evaluate_motion_pipeline(
                             p_arr[ty, tx] = sp
                             st.prov[ty, tx] = PROV_DISPLACED
                             orig_arr[ty, tx] = (ox, oy)
+                        _warp_origin_array(frame_master_orig_m1[k], lifted, dst_to_src)
                         if dpart is not None and dpart in st.rigid:
                             st.rigid[dpart] = False
                         if op_table is not None:
@@ -2196,6 +2485,8 @@ def evaluate_motion_pipeline(
         }
 
     # ---------------- PASS 2c: Palette-Locked Micro-Motion ----------------
+    n_frames_total = len(spec.frames)
+    spec_dir = getattr(spec, "dir", None)
     for mop in micro_ops:
         mpart = mop.get("part")
         fld_id = mop.get("field_id")
@@ -2218,7 +2509,8 @@ def evaluate_motion_pipeline(
                 pmask = (st.layer_parts[tlayer] == pidx) if pidx is not None else (st.layer_colors[tlayer] >= 0)
                 pre_c = st.layer_colors[tlayer].copy()
                 mres = _apply_micro_motion_on_mask(
-                    st.layer_colors[tlayer], pmask, mop, k, len(lspec.anatomy_spec.master_grid.palette), field_val=fval,
+                    st.layer_colors[tlayer], pmask, mop, k, len(lspec.anatomy_spec.master_grid.palette),
+                    field_val=fval, n_frames=n_frames_total, master_origin=frame_master_orig_m2[k][tlayer], base_dir=spec_dir,
                 )
                 if mres["changed_px"] > 0 and op_table is not None and st.layer_lineage is not None:
                     oid = op_table.record(
@@ -2240,7 +2532,8 @@ def evaluate_motion_pipeline(
                 pmask = (st.part_grid == pidx) if pidx is not None else (st.grid.data >= 0)
                 pre_c = st.grid.data.copy()
                 mres = _apply_micro_motion_on_mask(
-                    st.grid.data, pmask, mop, k, len(st.grid.palette), field_val=fval,
+                    st.grid.data, pmask, mop, k, len(st.grid.palette),
+                    field_val=fval, n_frames=n_frames_total, master_origin=frame_master_orig_m1[k], base_dir=spec_dir,
                 )
                 if mres["changed_px"] > 0 and op_table is not None and st.lineage is not None:
                     oid = op_table.record(
@@ -2260,7 +2553,8 @@ def evaluate_motion_pipeline(
                 lin = flat_lins[k]
                 pre_c = g.data.copy()
                 mres = _apply_micro_motion_on_mask(
-                    g.data, (pre_c >= 0), mop, k, len(g.palette), field_val=fval,
+                    g.data, (pre_c >= 0), mop, k, len(g.palette),
+                    field_val=fval, n_frames=n_frames_total, master_origin=None, base_dir=spec_dir,
                 )
                 if mres["changed_px"] > 0 and op_table is not None and lin is not None:
                     oid = op_table.record(

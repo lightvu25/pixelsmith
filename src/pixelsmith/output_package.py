@@ -45,6 +45,7 @@ from .palette import (
     encode_indexed_png_bytes,
     encode_rgba_png_bytes,
     indexed_to_rgba,
+    nearest_indices,
     to_hex,
 )
 from .safety import (
@@ -81,6 +82,9 @@ class PackageLayerSpec:
     separability: str = "independent_layer"
     frames_indexed: Optional[Sequence[np.ndarray]] = None
     cel_opacities: Optional[Sequence[int]] = None
+    sub_details: Optional[List[Dict[str, Any]]] = None
+    promoted_from_layer: Optional[str] = None
+    detail_meta: Optional[Dict[str, Any]] = None
 
 
 def _expand_to_canvas_rgba(
@@ -229,6 +233,7 @@ def export_three_form_package(
     emit_sheet: bool = False,
     emit_apng: bool = False,
     preview_scale: int = 1,
+    extra_warnings: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Export a complete verified three-form package (`OD-F`) via same-volume staged publication (`ED-02`)."""
     if asset_kind not in ("static", "animated"):
@@ -274,6 +279,17 @@ def export_three_form_package(
                 f"layer {ld.id!r}: expected {expected_len} frame(s) (static={ld.static}), got {len(ld.frames_rgba)}",
                 code="invalid-spec-field",
             )
+        if ld.frames_indexed is not None and len(ld.frames_indexed) != expected_len:
+            raise SpecError(
+                f"layer {ld.id!r}: expected {expected_len} indexed frame(s) (static={ld.static}), got {len(ld.frames_indexed)}",
+                code="invalid-spec-field",
+            )
+        if (asset_kind == "static" or ld.static) and ld.cel_opacities is not None:
+            if any(int(c) != 255 for c in ld.cel_opacities):
+                raise SpecError(
+                    f"layer {ld.id!r}: static layer cannot carry non-255 cel_opacities {list(ld.cel_opacities)!r}; fold into layer opacity or set static=False",
+                    code="invalid-spec-field",
+                )
         if color_mode == "indexed":
             for fa in ld.frames_rgba:
                 a_ch = np.asarray(fa, dtype=np.uint8)[..., 3]
@@ -390,7 +406,7 @@ def export_three_form_package(
             cel_opacities=cel_op_matrix,
         )
 
-    warnings: List[str] = []
+    warnings: List[str] = list(extra_warnings) if extra_warnings else []
     deliverables: Dict[str, Dict[str, Any]] = {}
     layers_manifest: List[Dict[str, Any]] = []
     frames_manifest: List[Dict[str, Any]] = []
@@ -404,8 +420,27 @@ def export_three_form_package(
     with StagedPackagePublisher(out_dir) as pub:
         # Form A: Composite PNG (+ composite_frames, GIF preview, optional APNG/sheet for animated)
         comp0_idx = None
-        if color_mode == "indexed" and palette is not None and len(ordered_layers) == 1 and ordered_layers[0].frames_indexed is not None:
-            comp0_idx = ordered_layers[0].frames_indexed[0]
+        if color_mode == "indexed" and palette is not None:
+            if (
+                len(ordered_layers) == 1
+                and ordered_layers[0].frames_indexed is not None
+                and ordered_layers[0].offset == (0, 0)
+                and ordered_layers[0].frames_indexed[0].shape == (height, width)
+                and bool(ordered_layers[0].visible)
+                and int(ordered_layers[0].opacity) == 255
+                and (ordered_layers[0].cel_opacities is None or int(ordered_layers[0].cel_opacities[0]) == 255)
+            ):
+                comp0_idx = ordered_layers[0].frames_indexed[0]
+            else:
+                # Re-encode full-canvas composite_frames[0] safely into indexed slots (-1 -> 0, opaque -> 0..N-1 -> 1..N)
+                c0 = composite_frames[0]
+                a0 = c0[..., 3]
+                if not bool(((a0 > 0) & (a0 < 255)).any()):
+                    ci = np.full((height, width), -1, dtype=np.int16)
+                    op0 = a0 == 255
+                    if op0.any():
+                        ci[op0] = nearest_indices(c0[..., :3][op0], palette)
+                    comp0_idx = ci
         comp0_bytes = _encode_png_for_mode(composite_frames[0], comp0_idx)
         comp0_rel = f"{safe_pkg_name}.png"
         pub.write_bytes((), comp0_rel, comp0_bytes)
@@ -512,6 +547,12 @@ def export_three_form_package(
                 "canvas_size": [int(width), int(height)],
                 "separability": ld.separability,
             }
+            if ld.sub_details is not None:
+                l_entry["sub_details"] = [dict(sd) for sd in ld.sub_details]
+            if ld.promoted_from_layer is not None:
+                l_entry["promoted_from_layer"] = str(ld.promoted_from_layer)
+            if ld.detail_meta is not None:
+                l_entry["detail_meta"] = dict(ld.detail_meta)
             if is_stat:
                 raw_arr = np.asarray(ld.frames_rgba[0], dtype=np.uint8)
                 idx_arr = ld.frames_indexed[0] if ld.frames_indexed is not None else None
@@ -581,7 +622,7 @@ def export_three_form_package(
             "deliverables": deliverables,
             "layers": layers_manifest,
             "frames": frames_manifest,
-            "warnings": warnings,
+            "warnings": list(dict.fromkeys(str(w) for w in warnings)),
         }
         # Write manifest.json LAST before commit (ED-02)
         manifest_bytes = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
@@ -701,9 +742,48 @@ def verify_output_package(
 
     # Check 1 & 3: Component completeness + Frame mapping completeness + load layer images
     loaded_layers: Dict[str, List[np.ndarray]] = {}
+    layer_id_set = {str(l["id"]) for l in layers}
     any_partial_alpha_in_layers = False
     for l in layers:
         lid = str(l["id"])
+        if "sub_details" in l and l["sub_details"] is not None:
+            if not isinstance(l["sub_details"], list):
+                _fail("8_manifest_integrity", "invalid-sub-details-schema", f"layer {lid!r}: sub_details must be a list")
+            else:
+                for sd_i, sd in enumerate(l["sub_details"]):
+                    if not isinstance(sd, dict) or not sd.get("id") or not sd.get("parent_id"):
+                        _fail(
+                            "8_manifest_integrity",
+                            "invalid-sub-details-schema",
+                            f"layer {lid!r}: sub_details[{sd_i}] missing required id/parent_id",
+                        )
+                        continue
+                    ed = sd.get("editability")
+                    if ed not in ("composited_in_parent_cels", "independent_layer"):
+                        _fail(
+                            "8_manifest_integrity",
+                            "invalid-sub-details-schema",
+                            f"layer {lid!r}: sub_details[{sd_i}] invalid editability {ed!r}",
+                        )
+                    prom_id = sd.get("promoted_layer_id")
+                    if ed == "independent_layer" and (not prom_id or str(prom_id) not in layer_id_set):
+                        _fail(
+                            "8_manifest_integrity",
+                            "missing-promoted-layer-ref",
+                            f"layer {lid!r}: sub_details[{sd_i}] references missing promoted_layer_id {prom_id!r}",
+                        )
+                    elif prom_id is not None and str(prom_id) not in layer_id_set:
+                        _fail(
+                            "8_manifest_integrity",
+                            "missing-promoted-layer-ref",
+                            f"layer {lid!r}: sub_details[{sd_i}] references unknown promoted_layer_id {prom_id!r}",
+                        )
+        if l.get("promoted_from_layer") is not None and str(l["promoted_from_layer"]) not in layer_id_set:
+            _fail(
+                "8_manifest_integrity",
+                "missing-promoted-from-layer",
+                f"layer {lid!r}: promoted_from_layer {l['promoted_from_layer']!r} not in manifest layers",
+            )
         if "layer_json" in l:
             _safe_read(str(l["layer_json"]), l.get("layer_json_sha256"))
         off = (int(l["offset"][0]), int(l["offset"][1]))

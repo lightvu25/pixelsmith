@@ -1,0 +1,77 @@
+# neon_signage f12 derived from master
+at 109,59
+ccccccccc
+c~~~~~~~c
+c~ooooo~c
+c~o~~~o~c
+c~o~~~o~c
+c~o~~~o~c
+c~ooooo~c
+c~~~~~~~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+
+at 20,80
+dddddddddddddddddddddddddddd
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~p1~1p~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~eeee~~~eee~~
+~~~~~~~~~~~~~~~~e~~~e~e~~~e~
+~~~~~~~~~~~~~~~~e~~~e~e~~~e~
+~~~~~~~~~~~~~~~~eeee~~eeeee~
+~~~~~~~~~~~~~~~~e~~e~~e~~~e~
+~~~~~~~~~~~~~~~~e~~~e~e~~~e~
+~~~~~~~~~~~~~~~~e~~~e~e~~~e~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~fff
+~~~~~~~~~~~~~~~~~~~~~~~~~ddd
+
+at 48,80
+dddddddddddddddddddddddddd
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+e~~~e~eeeee~e~~~e~~~~~~~~~
+ee~ee~e~~~~~ee~~e~~~~~~~~~
+e~e~e~e~~~~~e~e~e~~~~~~~~~
+e~~~e~eeee~~e~~ee~~~~~~~~~
+e~~~e~e~~~~~e~~~e~~~~~~~~~
+e~~~e~e~~~~~e~~~e~~~~~~~~~
+e~~~e~eeeee~e~~~e~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+fffff~ffffffff~cccc~~~~~~~
+ddddd~dddddddd~~~~~~~~~~~~
+
+at 109,72
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+ccccccccc
+
+at 202,81
+jjjjjjjjjjjj
+j~~~~~~~~~~j
+j~~~~~k~~~~j
+j~~~~k~k~~~j
+j~~~k~~~k~~j
+j~~k~~f~~k~j
+j~~~k~~~k~~j
+j~~~~k~k~~~j
+j~~~~~k~~~~j
+j~~~~~~~~~~j
+jjjjjjjjjjjj

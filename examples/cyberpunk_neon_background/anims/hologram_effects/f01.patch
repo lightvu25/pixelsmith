@@ -1,0 +1,28 @@
+# hologram_effects f01 derived from master
+fill 171,32,40,1 .
+fill 190,46,2,1 .
+fill 202,52,2,1 .
+at 171,33
+ddddddddddddddddddddd
+fffffffffffffffffffff
+
+at 192,33
+ddddddddddddddddddd
+fffffffffffffffffff
+
+at 174,48
+~~~~~~~~~~~~~~~rf
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~
+cceeff~~~~~~~~~~~
+
+set 193,51 r
+set 194,51 r

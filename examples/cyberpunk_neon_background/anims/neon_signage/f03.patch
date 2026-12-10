@@ -1,0 +1,87 @@
+# neon_signage f03 derived from master
+at 109,59
+ccccccccc
+c~~~~~~~c
+c~ooooo~c
+c~o~~~o~c
+c~o~~~o~c
+c~o~~~o~c
+c~ooooo~c
+c~~~~~~~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+
+at 233,52
+c~~~~~~
+bcc~~~c
+~bbc~cb
+~~~bcb~
+~~~~b~~
+~~~~~~~
+~~~~~~~
+~~~~~~~
+~~~~~~~
+~~~~~~~
+~~~~~~~
+~~~~~~~
+d~~~~~~
+~dd~~~d
+~~~d~d~
+~~~~d~~
+
+at 240,52
+~c
+cb
+b~
+~~
+~~
+~~
+~~
+~~
+~~
+~~
+~~
+~~
+~d
+d~
+
+at 45,92
+fff
+ddd
+
+at 48,92
+fffff~ffffffff~ffffffff
+ddddd~dddddddd~dddddddd
+
+at 109,72
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+c~~~~~~~c
+c~ccccc~c
+c~ccccc~c
+c~~~~~~~c
+ccccccccc
+
+at 202,81
+jjjjjjjjjjjj
+j~~~~~~~~~~j
+j~~~~~k~~~~j
+j~~~~k~k~~~j
+j~~~k~~~k~~j
+j~~k~~f~~k~j
+j~~~k~~~k~~j
+j~~~~k~k~~~j
+j~~~~~k~~~~j
+j~~~~~~~~~~j
+jjjjjjjjjjjj

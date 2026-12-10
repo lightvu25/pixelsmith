@@ -85,6 +85,8 @@ _TIER2_CODES = {
     "mirror-asymmetry",
     "seam-break",
     "ownership-swap-anomaly",
+    "dynamic-detail-unanimated",
+    "static-detail-drift",
 }
 
 
@@ -122,7 +124,70 @@ def _intentional_1px_set(visual_plan: Optional[Dict[str, Any]]) -> Set[Tuple[int
     for item in visual_plan.get("pixel_grammar", {}).get("intentional_1px") or []:
         for pt in item.get("coords") or []:
             out.add((int(pt[0]), int(pt[1])))
+    for dh in visual_plan.get("detail_hierarchy") or []:
+        if dh.get("scale") == "micro":
+            for pt in dh.get("coords") or []:
+                out.add((int(pt[0]), int(pt[1])))
     return out
+
+
+def _is_exempt_micro_or_pulse_pixel(
+    px: int,
+    py: int,
+    *,
+    w: int,
+    h: int,
+    exempt_1px: Set[Tuple[int, int]],
+    lin: Optional[Any] = None,
+    op_table: Optional[BuildOpTable] = None,
+) -> bool:
+    """Return True if pixel `(px, py)` is an intentional 1px/micro detail (matching root origin) or `motion:pixel_pulse`."""
+    if (px, py) in exempt_1px:
+        return True
+    if lin is not None:
+        rx, ry = int(lin.root_origin_xy[py, px, 0]), int(lin.root_origin_xy[py, px, 1])
+        if 0 <= rx < w and 0 <= ry < h and (rx, ry) in exempt_1px:
+            return True
+        if op_table is not None:
+            oid = int(lin.op_id_grid[py, px])
+            rec = op_table.get(oid) if oid > 0 else None
+            if rec is not None and rec.op_kind == "motion:pixel_pulse":
+                return True
+    return False
+
+
+def _check_detail_hierarchy_shallow(
+    visual_plan: Optional[Dict[str, Any]],
+    *,
+    canvas_w: int,
+    canvas_h: int,
+) -> List[Dict[str, Any]]:
+    """Tier-3 adaptive advisory: warn only when explicit `detail_hierarchy` on >=48x48 non-flat/non-minimal art has only primary entries."""
+    if not visual_plan:
+        return []
+    dh = visual_plan.get("detail_hierarchy")
+    if not isinstance(dh, list) or not dh:
+        return []
+    if canvas_w < 48 or canvas_h < 48:
+        return []
+    if (visual_plan.get("form") or {}).get("mode") == "flat_cel":
+        return []
+    if bool((visual_plan.get("pixel_grammar") or {}).get("minimal_style", False)):
+        return []
+    scales = {str(d.get("scale", "")) for d in dh}
+    if scales == {"primary"}:
+        return [{
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "detail-hierarchy-shallow",
+            "canvas": [int(canvas_w), int(canvas_h)],
+            "scales": sorted(scales),
+            "message": (
+                f"visual_plan.detail_hierarchy on {canvas_w}x{canvas_h} asset declares only 'primary' scale; "
+                "consider adding secondary/tertiary/micro structural details where appropriate."
+            ),
+        }]
+    return []
 
 
 def _emissive_or_vfx_chars(visual_plan: Optional[Dict[str, Any]]) -> Set[int]:
@@ -442,6 +507,8 @@ def check_cluster_and_silhouette(
     *,
     frame_id: str = "master",
     baseline_lone_ratio: Optional[float] = None,
+    lin: Optional[Any] = None,
+    op_table: Optional[BuildOpTable] = None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Tier-3: Pixel cluster coherence (lone-pixel / checkerboard density) and 1x silhouette readability."""
     op = grid.data >= 0
@@ -451,10 +518,13 @@ def check_cluster_and_silhouette(
 
     exempt = _intentional_1px_set(visual_plan)
     orph = _orphan_mask_8conn(grid.data)
-    if exempt:
-        for ex, ey in exempt:
-            if 0 <= ey < grid.height and 0 <= ex < grid.width:
-                orph[ey, ex] = False
+    if exempt or (lin is not None and op_table is not None):
+        oys, oxs = np.nonzero(orph)
+        for py, px in zip(oys.tolist(), oxs.tolist()):
+            if _is_exempt_micro_or_pulse_pixel(
+                px, py, w=grid.width, h=grid.height, exempt_1px=exempt, lin=lin, op_table=op_table
+            ):
+                orph[py, px] = False
     lone_cnt = int(orph.sum())
     lone_ratio = lone_cnt / float(n_op)
 
@@ -741,16 +811,41 @@ def evaluate_anim_qa(
     findings: List[Dict[str, Any]] = []
     indeterminate: List[Dict[str, Any]] = []
 
-    # 1. Existing animlint findings mapped into epistemic tiers
-    legacy_rep = lint_animation(spec, list(frames))
-    for f in legacy_rep["findings"]:
-        findings.append(_classify_legacy_finding(f))
-
+    # 1. Existing animlint findings mapped into epistemic tiers (suppressing new-orphans when all new orphans are exempted)
     f0 = frames[0]
     g0 = f0.grid
     h, w = g0.height, g0.width
     exempt_1px = _intentional_1px_set(visual_plan)
     f0_orph = _orphan_mask_8conn(g0.data)
+    by_fid = {rf.spec.id: rf for rf in frames}
+
+    legacy_rep = lint_animation(spec, list(frames))
+    for f in legacy_rep["findings"]:
+        if f.get("code") == "new-orphans" and f.get("frame") in by_fid:
+            rf_o = by_fid[f["frame"]]
+            lin_o = _frame_composite_lineage(rf_o)
+            cur_o = _orphan_mask_8conn(rf_o.grid.data)
+            oys, oxs = np.nonzero(cur_o)
+            unexempted_new = False
+            for py, px in zip(oys.tolist(), oxs.tolist()):
+                if _is_exempt_micro_or_pulse_pixel(
+                    px, py, w=w, h=h, exempt_1px=exempt_1px, lin=lin_o, op_table=op_table
+                ):
+                    continue
+                was_f0 = False
+                if lin_o is not None:
+                    rx, ry = int(lin_o.root_origin_xy[py, px, 0]), int(lin_o.root_origin_xy[py, px, 1])
+                    if 0 <= rx < w and 0 <= ry < h and bool(f0_orph[ry, rx]):
+                        was_f0 = True
+                elif bool(f0_orph[py, px]):
+                    was_f0 = True
+                if not was_f0:
+                    unexempted_new = True
+                    break
+            if not unexempted_new:
+                continue
+        findings.append(_classify_legacy_finding(f))
+
     _, f0_cl_metrics = check_cluster_and_silhouette(g0, visual_plan, frame_id=f0.spec.id)
     base_lone_ratio = float(f0_cl_metrics["lone_ratio"])
 
@@ -867,7 +962,9 @@ def evaluate_anim_qa(
             up_orphs: List[Dict[str, Any]] = []
             part_orphs: List[Tuple[int, int]] = []
             for py, px in zip(ys.tolist(), xs.tolist()):
-                if (px, py) in exempt_1px:
+                if _is_exempt_micro_or_pulse_pixel(
+                    px, py, w=w, h=h, exempt_1px=exempt_1px, lin=lin, op_table=op_table
+                ):
                     continue
                 if lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR:
                     continue
@@ -1067,8 +1164,17 @@ def evaluate_anim_qa(
             })
 
         # E. Cluster drift vs master
-        cl_f, _ = check_cluster_and_silhouette(g, visual_plan, frame_id=fid, baseline_lone_ratio=base_lone_ratio)
+        cl_f, _ = check_cluster_and_silhouette(
+            g, visual_plan, frame_id=fid, baseline_lone_ratio=base_lone_ratio, lin=lin, op_table=op_table
+        )
         findings.extend(cl_f)
+
+    # 2a. Adaptive visual_plan.detail_hierarchy coverage & shallow-hierarchy advisory on .pgrid animations (Contract F)
+    findings.extend(_check_detail_hierarchy_shallow(visual_plan, canvas_w=w, canvas_h=h))
+    if visual_plan and isinstance(visual_plan.get("detail_hierarchy"), list) and len(frames) >= 2:
+        dh_f, dh_ind = _evaluate_anim_detail_hierarchy_qa(spec, frames, visual_plan)
+        findings.extend(dh_f)
+        indeterminate.extend(dh_ind)
 
     # 2b. Motion Operator System QA (only active when motion_plan or motion_ctx is supplied)
     eff_plan = motion_plan if motion_plan is not None else getattr(spec, "motion_plan_spec", None)
@@ -1081,6 +1187,7 @@ def evaluate_anim_qa(
             visual_plan=visual_plan,
             choreo=choreo,
             exempt_1px=exempt_1px,
+            op_table=op_table,
         )
         findings.extend(m_f)
         indeterminate.extend(m_ind)
@@ -1140,6 +1247,195 @@ def evaluate_anim_qa(
     )
 
 
+def _evaluate_anim_detail_hierarchy_qa(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    visual_plan: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Contract F evaluation for `visual_plan.detail_hierarchy` on `.pgrid` / rigged animations."""
+    from .masks import build_mask_from_spec
+
+    findings: List[Dict[str, Any]] = []
+    indet: List[Dict[str, Any]] = []
+    f0 = frames[0]
+    g0 = f0.grid
+    h, w = g0.height, g0.width
+
+    p0_grid = (
+        f0.m2_state.stack.comp_part
+        if f0.m2_state is not None
+        else (f0.m1_state.part_grid if f0.m1_state is not None else None)
+    )
+    part_to_idx = spec.anatomy_spec.part_to_idx if spec.anatomy_spec is not None else {}
+    idx_to_part = {idx: name for name, idx in part_to_idx.items()}
+    base_dir = getattr(spec, "dir", None)
+
+    for dh in visual_plan.get("detail_hierarchy") or []:
+        did = str(dh["id"])
+        role = str(dh["motion_role"])
+        mkind = str(dh.get("motion_kind") or "any")
+        part_name = dh.get("part")
+        mask_spec = dh.get("mask")
+        coords_raw = dh.get("coords")
+        if part_name is None and mask_spec is None and not coords_raw:
+            continue
+
+        # Whole-part entry (no mask/coords) compares against parent part's transform (or identity for root);
+        # sub-detail entry (mask/coords) compares against its owning part's transform (resolved via part_name or p0_grid).
+        is_whole_part = part_name is not None and mask_spec is None and not coords_raw
+
+        # Build Frame-0 master pixel coordinates belonging to this detail
+        sel = g0.data >= 0
+        if part_name is not None and p0_grid is not None and part_name in part_to_idx:
+            sel = sel & (p0_grid == part_to_idx[part_name])
+        if mask_spec is not None:
+            sel = sel & (build_mask_from_spec(mask_spec, w, h, base_dir=base_dir) > 0)
+        if coords_raw:
+            cm = np.zeros((h, w), dtype=bool)
+            for pt in coords_raw:
+                ix, iy = int(pt[0]), int(pt[1])
+                if 0 <= ix < w and 0 <= iy < h:
+                    cm[iy, ix] = True
+            sel = sel & cm
+
+        ys0, xs0 = np.nonzero(sel)
+        if not len(ys0):
+            continue
+        f0_pts: Dict[Tuple[int, int], int] = {
+            (int(x), int(y)): int(g0.data[y, x]) for y, x in zip(ys0.tolist(), xs0.tolist())
+        }
+        # Map each Frame-0 pixel to its reference rigid-motion part (parent for whole-part, owner for sub-detail)
+        whole_ref_part: Optional[str] = None
+        if is_whole_part and spec.anatomy_spec is not None and part_name in spec.anatomy_spec.parts:
+            whole_ref_part = spec.anatomy_spec.parts[part_name].parent
+        pt_ref_part: Dict[Tuple[int, int], Optional[str]] = {}
+        for rx, ry in f0_pts:
+            if is_whole_part:
+                pt_ref_part[(rx, ry)] = whole_ref_part
+            elif part_name is not None:
+                pt_ref_part[(rx, ry)] = str(part_name)
+            elif p0_grid is not None:
+                pt_ref_part[(rx, ry)] = idx_to_part.get(int(p0_grid[ry, rx]))
+            else:
+                pt_ref_part[(rx, ry)] = None
+
+        appear_changed = False
+        geom_changed = False
+
+        for rf in frames[1:]:
+            lin = _frame_composite_lineage(rf)
+            gd = rf.grid.data
+            tr_map = (
+                rf.m2_state.transforms
+                if rf.m2_state is not None
+                else (rf.m1_state.transforms if rf.m1_state is not None else {})
+            )
+
+            if lin is not None:
+                # Map every opaque pixel in frame k back to its Frame-0 root_origin_xy
+                matched_origins: Dict[Tuple[int, int], Tuple[int, int, int]] = {}
+                oys, oxs = np.nonzero(gd >= 0)
+                for py, px in zip(oys.tolist(), oxs.tolist()):
+                    rx, ry = int(lin.root_origin_xy[py, px, 0]), int(lin.root_origin_xy[py, px, 1])
+                    if (rx, ry) in f0_pts:
+                        matched_origins[(rx, ry)] = (px, py, int(gd[py, px]))
+                for (rx, ry), c0 in f0_pts.items():
+                    hit = matched_origins.get((rx, ry))
+                    if hit is None:
+                        geom_changed = True
+                        continue
+                    px, py, ck = hit
+                    if ck != c0:
+                        appear_changed = True
+                    ref_p = pt_ref_part[(rx, ry)]
+                    ref_tr = tr_map.get(ref_p) if ref_p is not None else None
+                    exp_x, exp_y = ref_tr.apply_point(rx, ry) if ref_tr is not None else (rx, ry)
+                    if px != exp_x or py != exp_y:
+                        geom_changed = True
+            else:
+                # Fallback when lineage is absent: compare against reference rigid transform
+                for (rx, ry), c0 in f0_pts.items():
+                    ref_p = pt_ref_part[(rx, ry)]
+                    ref_tr = tr_map.get(ref_p) if ref_p is not None else None
+                    exp_x, exp_y = ref_tr.apply_point(rx, ry) if ref_tr is not None else (rx, ry)
+                    if is_whole_part and part_name in tr_map:
+                        own_x, own_y = tr_map[part_name].apply_point(rx, ry)
+                        if own_x != exp_x or own_y != exp_y:
+                            geom_changed = True
+                        tx, ty = own_x, own_y
+                    else:
+                        tx, ty = exp_x, exp_y
+                    if not (0 <= tx < w and 0 <= ty < h):
+                        geom_changed = True
+                        continue
+                    ck = int(gd[ty, tx])
+                    if ck < 0:
+                        geom_changed = True
+                    elif ck != c0:
+                        appear_changed = True
+
+        local_changed = appear_changed or geom_changed
+        satisfied = (
+            appear_changed
+            if mkind == "appearance"
+            else (geom_changed if mkind == "geometric" else local_changed)
+        )
+
+        if role == "static":
+            if local_changed:
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "static-detail-drift",
+                    "detail_id": did,
+                    "message": f"detail {did!r} declared motion_role='static' exhibited unintended local drift across animation frames.",
+                })
+        elif role == "dynamic":
+            if not satisfied:
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "dynamic-detail-unanimated",
+                    "detail_id": did,
+                    "motion_kind": mkind,
+                    "message": f"detail {did!r} declared motion_role='dynamic' (motion_kind={mkind!r}) showed no local animation.",
+                })
+        elif role == "conditional":
+            c_act = dh.get("condition_active")
+            if c_act is True:
+                if not satisfied:
+                    findings.append({
+                        "level": "fail",
+                        "tier": "tier2_contracts",
+                        "code": "dynamic-detail-unanimated",
+                        "detail_id": did,
+                        "motion_kind": mkind,
+                        "message": f"conditional detail {did!r} (condition_active=true) showed no local animation.",
+                    })
+            elif c_act is False:
+                if local_changed:
+                    findings.append({
+                        "level": "fail",
+                        "tier": "tier2_contracts",
+                        "code": "static-detail-drift",
+                        "detail_id": did,
+                        "message": f"conditional detail {did!r} (condition_active=false) drifted while inactive.",
+                    })
+            else:
+                if not satisfied:
+                    indet.append({
+                        "check": "conditional-detail-coverage",
+                        "tier": "tier2_contracts",
+                        "detail_id": did,
+                        "reason": (
+                            f"conditional detail {did!r} has omitted condition_active and remained static "
+                            f"(condition={dh.get('condition')!r}); cannot determine whether condition was active."
+                        ),
+                    })
+
+    return findings, indet
+
+
 def _evaluate_motion_qa(
     spec: AnimSpec,
     frames: Sequence[ResolvedFrame],
@@ -1149,6 +1445,7 @@ def _evaluate_motion_qa(
     visual_plan: Optional[Dict[str, Any]],
     choreo: Optional[Dict[str, Any]],
     exempt_1px: Set[Tuple[int, int]],
+    op_table: Optional[BuildOpTable] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Evaluate MDS T1/T2 invariants and calibrated T3 motion heuristics."""
     from .motion_plan import check_rigid_material_vetoes
@@ -1260,7 +1557,9 @@ def _evaluate_motion_qa(
             ok = _orphan_mask_8conn(rf.grid.data)
             ck = 0
             for py, px in zip(*np.nonzero(ok)):
-                if (int(px), int(py)) in exempt_1px:
+                if _is_exempt_micro_or_pulse_pixel(
+                    int(px), int(py), w=rf.grid.width, h=rf.grid.height, exempt_1px=exempt_1px, lin=lin, op_table=op_table
+                ):
                     continue
                 if lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR:
                     continue
@@ -1279,24 +1578,31 @@ def _evaluate_motion_qa(
     return findings, indet
 
 
+def _normalize_detail_op_signature(ops: Sequence[Dict[str, Any]]) -> str:
+    """Canonical operator signature for `uniform-detail-motion`, excluding per-detail spatial `pivot` coords."""
+    cleaned: List[Dict[str, Any]] = []
+    for op in ops:
+        entry = {k: v for k, v in sorted(op.items()) if k != "pivot"}
+        cleaned.append(entry)
+    return json.dumps(cleaned, sort_keys=True, separators=(",", ":"))
+
+
 def evaluate_scene_qa(
     spec: Dict[str, Any],
     composite_frames: Sequence[np.ndarray],
     *,
     layer_frames: Optional[Dict[str, Sequence[np.ndarray]]] = None,
     layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    detail_telemetry: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Scene temporal QA emitting a standard `pixelsmith-qa-report/1` (R3).
-
-    Checks:
-    - `loop-seam-continuity`: detects abrupt last->first jumps on looping scenes
-      both on the composite and per animated layer.
-    - `dither-shimmer`: detects motion-compensated pixel flicker on translating
-      dithered layers (e.g. when `anchor_uv` is disabled).
-    """
+    """Scene temporal & detail coverage QA emitting a standard `pixelsmith-qa-report/1` (R3 + Rev 4.1 Contract F)."""
     findings: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
     n_frames = len(composite_frames)
     is_loop = bool(spec.get("loop", True))
+    canvas_w = int((spec.get("canvas") or {}).get("width", composite_frames[0].shape[1] if n_frames else 0))
+    canvas_h = int((spec.get("canvas") or {}).get("height", composite_frames[0].shape[0] if n_frames else 0))
 
     def _mean_delta(a: np.ndarray, b: np.ndarray) -> float:
         return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
@@ -1344,19 +1650,20 @@ def evaluate_scene_qa(
                     })
 
     shimmer_metrics: Dict[str, float] = {}
+    pre_detail_map = (detail_telemetry or {}).get("parent_pre_detail_frames") or {}
     if layer_frames and layer_meta:
         for meta in layer_meta:
             lid = str(meta["id"])
             has_dither = meta.get("dither") is not None or "dither_pulse" in (meta.get("operators") or [])
-            if not has_dither or lid not in layer_frames:
+            if not has_dither or (lid not in pre_detail_map and lid not in layer_frames):
                 continue
-            lframes = layer_frames[lid]
+            lframes = pre_detail_map.get(lid) or layer_frames[lid]
             uv_shifts = list(meta.get("uv_shifts") or [])
             if len(lframes) < 2 or len(uv_shifts) < len(lframes):
                 continue
             if not any(s != (0, 0) for s in uv_shifts):
                 continue
-            is_wrap = "wrap_drift" in (meta.get("operators") or [])
+            is_wrap = bool(meta.get("has_wrap_op")) or ("wrap_drift" in (meta.get("operators") or []))
             worst_flip = 0.0
             for fi in range(len(lframes) - 1):
                 dx = int(uv_shifts[fi + 1][0]) - int(uv_shifts[fi][0])
@@ -1400,15 +1707,153 @@ def evaluate_scene_qa(
                     ),
                 })
 
+    # Contract F: Sub-layer detail static/dynamic/conditional coverage + Tier-3 uniform-detail-motion & detail-hierarchy-shallow
+    findings.extend(_check_detail_hierarchy_shallow(visual_plan, canvas_w=canvas_w, canvas_h=canvas_h))
+
+    if detail_telemetry is not None:
+        dmeta_map: Dict[str, Dict[str, Any]] = detail_telemetry.get("detail_meta") or {}
+        rest_appear_map: Dict[str, List[np.ndarray]] = detail_telemetry.get("rest_appear_detail_frames") or {}
+        geom_motion_map: Dict[str, bool] = detail_telemetry.get("has_geom_local_motion") or {}
+        local_map: Dict[str, List[np.ndarray]] = detail_telemetry.get("local_detail_frames") or {}
+        world_map: Dict[str, List[np.ndarray]] = detail_telemetry.get("world_detail_frames") or {}
+        cops_map: Dict[str, Optional[List[int]]] = detail_telemetry.get("detail_cel_opacities") or {}
+
+        vp_by_id: Dict[str, Dict[str, Any]] = {}
+        if visual_plan and isinstance(visual_plan.get("detail_hierarchy"), list):
+            for dh in visual_plan["detail_hierarchy"]:
+                vp_by_id[str(dh["id"])] = dh
+
+        if n_frames >= 2:
+            # Group sibling dynamic details for Tier-3 `uniform-detail-motion`
+            sibling_sigs: Dict[Tuple[str, str, str], List[str]] = {}
+
+            for did, dm in dmeta_map.items():
+                vp_entry = vp_by_id.get(did)
+                role = dm.get("motion_role")
+                if role is None and vp_entry is not None:
+                    role = vp_entry.get("motion_role")
+                mkind = dm.get("motion_kind") or (vp_entry.get("motion_kind") if vp_entry else None) or "any"
+                cond_active = dm.get("condition_active")
+                if cond_active is None and vp_entry is not None:
+                    cond_active = vp_entry.get("condition_active")
+                cond_desc = dm.get("condition") or (vp_entry.get("condition") if vp_entry else None)
+                is_sync = bool(dm.get("synchronized", False)) or bool(vp_entry.get("synchronized", False) if vp_entry else False)
+
+                # Uniform-detail-motion grouping (Tier-3 advisory)
+                if role == "dynamic" and not is_sync and dm.get("operators"):
+                    sig = _normalize_detail_op_signature(dm["operators"])
+                    grp_key = (str(dm["layer_id"]), str(dm["parent_id"]), sig)
+                    sibling_sigs.setdefault(grp_key, []).append(did)
+
+                if role is None:
+                    continue
+
+                ra_frames = rest_appear_map.get(did) or []
+                loc_frames = local_map.get(did) or []
+                wld_frames = world_map.get(did) or []
+                d_cops = cops_map.get(did)
+
+                cel_changed = d_cops is not None and len(d_cops) >= 2 and any(int(c) != int(d_cops[0]) for c in d_cops[1:])
+                appear_changed = (
+                    (len(ra_frames) >= 2 and any(not np.array_equal(ra_frames[fi], ra_frames[0]) for fi in range(1, len(ra_frames))))
+                    or cel_changed
+                )
+                # Strictly consume post-rasterization `has_geom_local_motion[did]` (Rev 4.1 Fix B)
+                geom_changed = bool(geom_motion_map.get(did, False))
+                local_changed = (
+                    (len(loc_frames) >= 2 and any(not np.array_equal(loc_frames[fi], loc_frames[0]) for fi in range(1, len(loc_frames))))
+                    or cel_changed
+                )
+                world_changed = (
+                    len(wld_frames) >= 2 and any(not np.array_equal(wld_frames[fi], wld_frames[0]) for fi in range(1, len(wld_frames)))
+                )
+                anc_static = bool(dm.get("ancestor_chain_is_static", True))
+
+                satisfied = (
+                    appear_changed
+                    if mkind == "appearance"
+                    else (geom_changed if mkind == "geometric" else (appear_changed or geom_changed))
+                )
+
+                if role == "static":
+                    if local_changed or (anc_static and world_changed):
+                        findings.append({
+                            "level": "fail",
+                            "tier": "tier2_contracts",
+                            "code": "static-detail-drift",
+                            "detail_id": did,
+                            "layer": dm.get("layer_id"),
+                            "message": f"detail {did!r} declared motion_role='static' drifted across frames.",
+                        })
+                elif role == "dynamic":
+                    if not satisfied:
+                        findings.append({
+                            "level": "fail",
+                            "tier": "tier2_contracts",
+                            "code": "dynamic-detail-unanimated",
+                            "detail_id": did,
+                            "layer": dm.get("layer_id"),
+                            "motion_kind": mkind,
+                            "message": f"detail {did!r} declared motion_role='dynamic' (motion_kind={mkind!r}) exhibited zero local animation.",
+                        })
+                elif role == "conditional":
+                    if cond_active is True:
+                        if not satisfied:
+                            findings.append({
+                                "level": "fail",
+                                "tier": "tier2_contracts",
+                                "code": "dynamic-detail-unanimated",
+                                "detail_id": did,
+                                "layer": dm.get("layer_id"),
+                                "motion_kind": mkind,
+                                "message": f"conditional detail {did!r} (condition_active=true, motion_kind={mkind!r}) exhibited zero local animation.",
+                            })
+                    elif cond_active is False:
+                        if local_changed or (anc_static and world_changed):
+                            findings.append({
+                                "level": "fail",
+                                "tier": "tier2_contracts",
+                                "code": "static-detail-drift",
+                                "detail_id": did,
+                                "layer": dm.get("layer_id"),
+                                "message": f"conditional detail {did!r} (condition_active=false) drifted while inactive.",
+                            })
+                    else:
+                        if not satisfied:
+                            indeterminate.append({
+                                "check": "conditional-detail-coverage",
+                                "tier": "tier2_contracts",
+                                "detail_id": did,
+                                "reason": (
+                                    f"conditional detail {did!r} has omitted condition_active and remained static "
+                                    f"(condition={cond_desc!r}); cannot verify whether trigger condition was met."
+                                ),
+                            })
+
+            for (lid_k, pid_k, _sig), dids in sorted(sibling_sigs.items()):
+                if len(dids) >= 3:
+                    findings.append({
+                        "level": "warn",
+                        "tier": "tier3_heuristics",
+                        "code": "uniform-detail-motion",
+                        "layer": lid_k,
+                        "parent_id": pid_k,
+                        "detail_ids": list(dids),
+                        "message": (
+                            f"parent {pid_k!r} has {len(dids)} dynamic sibling details ({', '.join(dids)}) sharing identical "
+                            "operator parameters without synchronized=true; vary phase, amplitude, or timing for natural motion."
+                        ),
+                    })
+
     tier4 = {
         "state": "PENDING_HUMAN_REVIEW",
         "code": "pending-human-review",
-        "message": "Automated scene QA checks temporal loop continuity and dither stability; human visual review is required for Tier-4 acceptance.",
+        "message": "Automated scene QA checks temporal loop continuity, detail coverage, and dither stability; human visual review is required for Tier-4 acceptance.",
     }
     return _build_four_tier_report(
         subject=str(spec.get("name", "scene")),
         findings=findings,
-        indeterminate=[],
+        indeterminate=indeterminate,
         overridden=[],
         tier4_record=tier4,
         metrics={

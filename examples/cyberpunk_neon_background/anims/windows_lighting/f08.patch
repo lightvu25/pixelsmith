@@ -1,0 +1,29 @@
+# windows_lighting f08 derived from master
+fill 41,48,2,1 .
+fill 41,49,4,1 .
+fill 41,50,6,1 .
+fill 41,51,8,1 .
+fill 41,52,9,1 .
+fill 41,53,9,1 .
+fill 41,54,9,1 .
+fill 41,55,9,1 .
+fill 41,56,9,1 .
+fill 41,57,9,1 .
+fill 42,58,8,1 .
+fill 45,59,5,1 .
+fill 47,60,3,1 .
+set 49,61 .
+at 224,44
+~~~m
+~~mm
+~mmo
+mmoo
+
+at 221,48
+~~mmoop
+~mmoopp
+mmoopp~
+moppp~~
+oppp~~~
+pp~~~~~
+p~~~~~~

@@ -13,8 +13,12 @@ Only populate domains relevant to the asset; unused domains (`planes`, `anatomy`
 5. **Form (`form`)**: `mode` (`flat_cel` | `volumetric_2d` | `not_applicable`), `primary_masses`, `plane_breaks` (no 3D or normal-map requirement).
 6. **Material (`materials`)**: map of `material_id -> {palette_chars, surface_class, assigned_parts}`. `palette_chars` are cross-checked against the locked palette; `assigned_parts` are cross-checked against `anatomy.json` when present.
 7. **Palette, Value & Light (`palette_light`)**: `palette_source`, `light_dir`, `outline_mode` (`selective` | `single_color` | `lineless`), `value_hierarchy`, `hue_shift_notes`.
-8. **Pixel Grammar (`pixel_grammar`)**: `cluster_strategy`, `dither_policy` (`none` | `selective` | `ordered`), `intentional_1px` (declare genuine 1px eye glints/pupils with coordinates so QA distinguishes them from accidental noise), `contour_rules`.
+8. **Pixel Grammar (`pixel_grammar`)**: `cluster_strategy`, `dither_policy` (`none` | `selective` | `ordered`), `intentional_1px` (declare genuine 1px eye glints/pupils with coordinates so QA distinguishes them from accidental noise), `contour_rules`, optional `minimal_style` (`bool`, opts out of Tier-3 `detail-hierarchy-shallow` advisory for intentionally minimalist art).
 9. **Motion & Choreography (`motion`)**: `mode` (`none` | `static_anim_ready` | `animated` | `not_applicable`), `action_intent`, `anticipated_clearance_parts`.
+
+### Optional Adaptive Detail Hierarchy (`detail_hierarchy`)
+
+Add optional top-level `detail_hierarchy[]` to declare multi-scale visual components (`scale`: `primary` | `secondary` | `tertiary` | `micro`) and their motion ownership (`motion_role`: `static` | `dynamic` | `conditional`, optional `motion_kind`: `any` | `geometric` | `appearance`, `parent_id`, `layer_id`, `part`, `mask` dict or `[x, y, w, h]`, `coords`, `material`, `motion_intent`, `condition`, `condition_active`, `synchronized`, `notes`). Pass `--visual-plan visual_plan.json` to `pixelsmith scene check` and `pixelsmith scene build` to enforce Contract F (`dynamic-detail-unanimated`, `static-detail-drift`) and advisories (`uniform-detail-motion`, `detail-hierarchy-shallow`); see `references/detail-and-micro-animation.md`.
 
 Never put `"approved"` or `"approval*"` keys inside `visual_plan.json`. Human master approval lives strictly in a separate SHA-256 bound `master_acceptance.json`.
 
@@ -26,6 +30,7 @@ pixelsmith plan check visual_plan.json --strict
 pixelsmith plan show visual_plan.json
 pixelsmith plan route --brief brief.json --spec anims/attack/spec.json --json
 pixelsmith plan verify-master-gate sprites/master.pgrid --strict
+pixelsmith scene check scene.json --visual-plan visual_plan.json --strict
 ```
 
 ## Four Execution Profiles (`--profile`)

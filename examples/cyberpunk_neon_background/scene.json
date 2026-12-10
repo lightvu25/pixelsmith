@@ -1,0 +1,221 @@
+{
+  "schema": "pixelsmith-scene/1",
+  "name": "cyberpunk_neon_alley",
+  "canvas": {
+    "width": 320,
+    "height": 180
+  },
+  "color_mode": "rgba",
+  "palette": [
+    "#070612",
+    "#0d0b1e",
+    "#161230",
+    "#211b45",
+    "#2f285e",
+    "#433c78",
+    "#605a94",
+    "#142038",
+    "#1f3454",
+    "#325075",
+    "#567da1",
+    "#0a4c7a",
+    "#0f82b8",
+    "#1cc8e8",
+    "#73f0ff",
+    "#d6fbff",
+    "#4a0f3c",
+    "#8c185e",
+    "#d9267d",
+    "#ff5ca8",
+    "#ffc2e2",
+    "#3b1b12",
+    "#7a3418",
+    "#c9621c",
+    "#f5a623",
+    "#ffe48a",
+    "#ff2a4b",
+    "#22e5a8"
+  ],
+  "frames": 16,
+  "duration_ms": 125,
+  "loop": true,
+  "direction": "forward",
+  "pivot_norm": [
+    0.5,
+    0.0
+  ],
+  "pivot_origin": "bottom_left",
+  "layers": [
+    {
+      "id": "background_skyline",
+      "name": "Background Skyline",
+      "kind": "pgrid",
+      "z": 0,
+      "source": "layers/background_skyline.pgrid",
+      "static": true
+    },
+    {
+      "id": "distant_city_lights",
+      "name": "Distant City Lights",
+      "kind": "sprite",
+      "z": 1,
+      "source": "anims/distant_city_lights/spec.json"
+    },
+    {
+      "id": "distant_haze",
+      "name": "Distant Haze",
+      "kind": "fog",
+      "z": 2,
+      "color": [
+        96,
+        90,
+        148,
+        118
+      ],
+      "band_y": 72,
+      "band_height": 42,
+      "density": 0.72,
+      "wisp_scale": 5,
+      "seed": 19,
+      "opacity": 92,
+      "blend_mode": "screen",
+      "dither": {
+        "matrix": 4,
+        "levels": 4,
+        "strength": 0.85,
+        "palette": [
+          "#0d0b1e",
+          "#211b45",
+          "#433c78",
+          "#605a94",
+          "#0a4c7a"
+        ],
+        "dither_alpha": true,
+        "anchor_uv": true
+      },
+      "mask": {
+        "kind": "rect",
+        "x": 110,
+        "y": 68,
+        "w": 100,
+        "h": 46,
+        "feather": 4
+      },
+      "operators": [
+        {
+          "kind": "wrap_drift",
+          "dx_per_loop": 64,
+          "dy_per_loop": 0
+        }
+      ]
+    },
+    {
+      "id": "building_back",
+      "name": "Building Back",
+      "kind": "pgrid",
+      "z": 3,
+      "source": "layers/building_back.pgrid",
+      "static": true
+    },
+    {
+      "id": "building_front",
+      "name": "Building Front",
+      "kind": "pgrid",
+      "z": 4,
+      "source": "layers/building_front.pgrid",
+      "static": true
+    },
+    {
+      "id": "street_ground",
+      "name": "Street Ground",
+      "kind": "pgrid",
+      "z": 5,
+      "source": "layers/street_ground.pgrid",
+      "static": true
+    },
+    {
+      "id": "windows_lighting",
+      "name": "Windows Lighting",
+      "kind": "sprite",
+      "z": 6,
+      "source": "anims/windows_lighting/spec.json"
+    },
+    {
+      "id": "wet_ground_reflections",
+      "name": "Wet Ground Reflections",
+      "kind": "sprite",
+      "z": 7,
+      "source": "anims/wet_ground_reflections/spec.json",
+      "opacity": 185,
+      "blend_mode": "screen"
+    },
+    {
+      "id": "neon_signage",
+      "name": "Neon Signage",
+      "kind": "sprite",
+      "z": 8,
+      "source": "anims/neon_signage/spec.json"
+    },
+    {
+      "id": "hologram_effects",
+      "name": "Hologram Effects",
+      "kind": "sprite",
+      "z": 9,
+      "source": "anims/hologram_effects/spec.json",
+      "opacity": 215,
+      "blend_mode": "screen",
+      "operators": [
+        {
+          "kind": "opacity_pulse",
+          "min_opacity": 185,
+          "max_opacity": 240,
+          "cycles_per_loop": 2
+        }
+      ]
+    },
+    {
+      "id": "steam_and_atmosphere",
+      "name": "Steam and Atmosphere",
+      "kind": "sprite",
+      "z": 10,
+      "source": "anims/steam_and_atmosphere/spec.json",
+      "opacity": 150,
+      "blend_mode": "screen"
+    },
+    {
+      "id": "rain_particles",
+      "name": "Rain Particles",
+      "kind": "sprite",
+      "z": 11,
+      "sources": [
+        "frames/rain_particles/f00.pgrid",
+        "frames/rain_particles/f01.pgrid",
+        "frames/rain_particles/f02.pgrid",
+        "frames/rain_particles/f03.pgrid",
+        "frames/rain_particles/f04.pgrid",
+        "frames/rain_particles/f05.pgrid",
+        "frames/rain_particles/f06.pgrid",
+        "frames/rain_particles/f07.pgrid",
+        "frames/rain_particles/f08.pgrid",
+        "frames/rain_particles/f09.pgrid",
+        "frames/rain_particles/f10.pgrid",
+        "frames/rain_particles/f11.pgrid",
+        "frames/rain_particles/f12.pgrid",
+        "frames/rain_particles/f13.pgrid",
+        "frames/rain_particles/f14.pgrid",
+        "frames/rain_particles/f15.pgrid"
+      ],
+      "opacity": 205,
+      "blend_mode": "screen"
+    },
+    {
+      "id": "foreground_details",
+      "name": "Foreground Details",
+      "kind": "pgrid",
+      "z": 12,
+      "source": "layers/foreground_details.pgrid",
+      "static": true
+    }
+  ],
+  "notes": "320x180 16-frame 8 FPS seamless cyberpunk neon alley showcase built with pixelsmith-scene/1 (28-color palette, 13 editable layers, OD-F three-form export)."
+}

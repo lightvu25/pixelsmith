@@ -1,0 +1,28 @@
+# windows_lighting f13 derived from master
+at 41,38
+dd~~~~~
+ddd~~~~
+ddddd~~
+~~ddddd
+~~~dddd
+~~~~~dd
+
+at 48,42
+dd
+dd
+dd
+
+at 255,63
+~~~rd
+~~~~~
+bb~~~
+
+at 32,112
+oo
+oo
+oo
+
+at 60,111
+oo
+oo
+oo

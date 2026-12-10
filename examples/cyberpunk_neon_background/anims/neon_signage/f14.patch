@@ -1,0 +1,52 @@
+# neon_signage f14 derived from master
+at 233,52
+c~~~~~~
+bcc~~~c
+~bbc~cb
+~~~bcb~
+~~~~b~~
+~~~~~~~
+d~~~~~~
+~dd~~~d
+~~~d~d~
+~~~~d~~
+~~~~~~~
+~~~~~~~
+f~~~~~~
+dff~~~f
+~ddf~fd
+~~~dfd~
+~~~~d~~
+
+at 240,52
+~c
+cb
+b~
+~~
+~~
+~~
+~d
+d~
+~~
+~~
+~~
+~~
+~f
+fd
+d~
+
+at 25,82
+p1~1p
+
+at 202,81
+jjjjjjjjjjjj
+j~~~~~~~~~~j
+j~~~~~k~~~~j
+j~~~~k~k~~~j
+j~~~k~~~k~~j
+j~~k~~f~~k~j
+j~~~k~~~k~~j
+j~~~~k~k~~~j
+j~~~~~k~~~~j
+j~~~~~~~~~~j
+jjjjjjjjjjjj

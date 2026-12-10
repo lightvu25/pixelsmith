@@ -33,6 +33,7 @@ from .anatomy import (
 from .brief import effective as effective_brief
 from .brief import load_brief
 from .grid import Grid, load_grid
+from .masks import validate_mask_spec_structure
 from .palette import CHARSET, RGB, load_palette
 
 VISUAL_PLAN_SCHEMA = "pixelsmith-visual-plan/1"
@@ -50,7 +51,7 @@ _PLAN_TOP_REQ = {
     "pixel_grammar",
     "motion",
 }
-_PLAN_TOP_OPT = {"source_ref_analysis", "notes"}
+_PLAN_TOP_OPT = {"source_ref_analysis", "detail_hierarchy", "notes"}
 
 _PLANE_MODES = {"flat", "layered", "parallax", "not_applicable"}
 _ANATOMY_MODES = {"none", "semantic_parts", "rigged", "not_applicable"}
@@ -81,11 +82,30 @@ _MAT_OPT = {"assigned_parts", "notes"}
 _PAL_LIGHT_REQ = {"palette_source", "light_dir", "outline_mode"}
 _PAL_LIGHT_OPT = {"value_hierarchy", "hue_shift_notes"}
 _GRAMMAR_REQ = {"cluster_strategy", "dither_policy"}
-_GRAMMAR_OPT = {"intentional_1px", "contour_rules", "max_lone_px_ratio"}
+_GRAMMAR_OPT = {"intentional_1px", "contour_rules", "max_lone_px_ratio", "minimal_style"}
 _MOTION_REQ = {"mode"}
 _MOTION_OPT = {"action_intent", "choreography_ref", "anticipated_clearance_parts", "notes", "reason"}
 _INTENTIONAL_1PX_REQ = {"coords"}
 _INTENTIONAL_1PX_OPT = {"label", "part", "reason"}
+
+DETAIL_SCALES = ("primary", "secondary", "tertiary", "micro")
+DETAIL_MOTION_ROLES = ("static", "dynamic", "conditional")
+DETAIL_MOTION_KINDS = ("any", "geometric", "appearance")
+_DETAIL_HIERARCHY_REQ = {"id", "scale", "motion_role"}
+_DETAIL_HIERARCHY_OPT = {
+    "parent_id",
+    "layer_id",
+    "part",
+    "mask",
+    "coords",
+    "material",
+    "motion_kind",
+    "motion_intent",
+    "condition",
+    "condition_active",
+    "synchronized",
+    "notes",
+}
 
 _ACCEPT_REQ = {"schema", "master_path", "master_sha256", "reviewer", "date", "rating", "verdict", "reviewed_scales"}
 _ACCEPT_OPT = {"visual_plan_path", "visual_plan_sha256", "notes"}
@@ -112,6 +132,7 @@ def new_visual_plan(
     style_ref: Optional[str] = None,
     anatomy_ref: Optional[str] = None,
     layers_ref: Optional[str] = None,
+    detail_hierarchy: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Create a well-formed 9-domain visual_plan.json structure with optional unused domains."""
     plan: Dict[str, Any] = {
@@ -162,6 +183,8 @@ def new_visual_plan(
         plan["anatomy"]["anatomy_ref"] = anatomy_ref
         if plan["anatomy"]["mode"] == "none":
             plan["anatomy"]["mode"] = "rigged"
+    if detail_hierarchy is not None:
+        plan["detail_hierarchy"] = [copy.deepcopy(d) for d in detail_hierarchy]
     return plan
 
 
@@ -366,6 +389,9 @@ def validate_visual_plan(
     pg = check_closed_keys(obj["pixel_grammar"], _GRAMMAR_REQ, _GRAMMAR_OPT, "visual_plan.pixel_grammar", err_cls=VisualPlanError)
     if pg["dither_policy"] not in _DITHER_POLICIES:
         raise VisualPlanError(f"invalid-spec-field: pixel_grammar.dither_policy must be one of {sorted(_DITHER_POLICIES)}", code="invalid-spec-field")
+    if "minimal_style" in pg and pg["minimal_style"] is not None:
+        if not isinstance(pg["minimal_style"], bool):
+            raise VisualPlanError("invalid-field-type: pixel_grammar.minimal_style must be bool", code="invalid-field-type")
     if "intentional_1px" in pg and pg["intentional_1px"] is not None:
         if not isinstance(pg["intentional_1px"], list):
             raise VisualPlanError("invalid-field-type: pixel_grammar.intentional_1px must be a list", code="invalid-field-type")
@@ -393,6 +419,111 @@ def validate_visual_plan(
     mot = check_closed_keys(obj["motion"], _MOTION_REQ, _MOTION_OPT, "visual_plan.motion", err_cls=VisualPlanError)
     if mot["mode"] not in _MOTION_MODES:
         raise VisualPlanError(f"invalid-spec-field: motion.mode must be one of {sorted(_MOTION_MODES)}", code="invalid-spec-field")
+
+    # 10. Optional adaptive multi-scale detail_hierarchy
+    if "detail_hierarchy" in obj and obj["detail_hierarchy"] is not None:
+        dh = obj["detail_hierarchy"]
+        if not isinstance(dh, list):
+            raise VisualPlanError("invalid-field-type: visual_plan.detail_hierarchy must be a list", code="invalid-field-type")
+        seen_dids: Set[str] = set()
+        parent_map: Dict[str, Optional[str]] = {}
+        for idx, raw_d in enumerate(dh):
+            label = f"visual_plan.detail_hierarchy[{idx}]"
+            check_no_approval_keys(raw_d, err_cls=VisualPlanError)
+            dobj = check_closed_keys(raw_d, _DETAIL_HIERARCHY_REQ, _DETAIL_HIERARCHY_OPT, label, err_cls=VisualPlanError)
+            did = dobj["id"]
+            if not isinstance(did, str) or not did.strip():
+                raise VisualPlanError(f"invalid-field-type: {label}.id must be non-empty string", code="invalid-field-type")
+            if did in seen_dids:
+                raise VisualPlanError(f"invalid-spec-field: duplicate detail_hierarchy id {did!r}", code="invalid-spec-field")
+            seen_dids.add(did)
+
+            if dobj["scale"] not in DETAIL_SCALES:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {label}.scale must be one of {DETAIL_SCALES} (got {dobj['scale']!r})",
+                    code="invalid-spec-field",
+                )
+            if dobj["motion_role"] not in DETAIL_MOTION_ROLES:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {label}.motion_role must be one of {DETAIL_MOTION_ROLES} (got {dobj['motion_role']!r})",
+                    code="invalid-spec-field",
+                )
+            pid = dobj.get("parent_id")
+            if pid is not None:
+                if not isinstance(pid, str) or not pid.strip():
+                    raise VisualPlanError(f"invalid-field-type: {label}.parent_id must be non-empty string", code="invalid-field-type")
+            parent_map[did] = pid
+
+            if dobj.get("layer_id") is not None:
+                if not isinstance(dobj["layer_id"], str) or not dobj["layer_id"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {label}.layer_id must be non-empty string", code="invalid-field-type")
+            if dobj.get("part") is not None:
+                if not isinstance(dobj["part"], str) or not dobj["part"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {label}.part must be non-empty string", code="invalid-field-type")
+                if known_parts is not None and dobj["part"] not in known_parts:
+                    raise VisualPlanError(
+                        f"unknown-part-in-visual-plan: {label}.part references unknown part {dobj['part']!r}",
+                        code="unknown-part-in-visual-plan",
+                    )
+            if dobj.get("material") is not None:
+                if not isinstance(dobj["material"], str) or not dobj["material"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {label}.material must be non-empty string", code="invalid-field-type")
+                if dobj["material"] not in mats:
+                    raise VisualPlanError(
+                        f"unknown-reference-id: {label}.material references unknown material {dobj['material']!r}",
+                        code="unknown-reference-id",
+                    )
+            if dobj.get("mask") is not None:
+                validate_mask_spec_structure(dobj["mask"], label=f"{label}.mask", base_dir=plan_dir, err_cls=VisualPlanError)
+            if dobj.get("coords") is not None:
+                if not isinstance(dobj["coords"], list):
+                    raise VisualPlanError(f"invalid-field-type: {label}.coords must be a list of [x, y]", code="invalid-field-type")
+                for pt in dobj["coords"]:
+                    if not isinstance(pt, list) or len(pt) != 2 or not all(is_int_strict(v) for v in pt):
+                        raise VisualPlanError(
+                            f"invalid-field-type: {label}.coords entries must be [x, y] ints",
+                            code="invalid-field-type",
+                        )
+                    if int(pt[0]) < 0 or int(pt[1]) < 0:
+                        raise VisualPlanError(
+                            f"coord-out-of-bounds: {label}.coords entry {pt!r} must be non-negative",
+                            code="coord-out-of-bounds",
+                        )
+            if dobj.get("motion_kind") is not None and dobj["motion_kind"] not in DETAIL_MOTION_KINDS:
+                raise VisualPlanError(
+                    f"invalid-spec-field: {label}.motion_kind must be one of {DETAIL_MOTION_KINDS} (got {dobj['motion_kind']!r})",
+                    code="invalid-spec-field",
+                )
+            if dobj.get("motion_intent") is not None and not isinstance(dobj["motion_intent"], str):
+                raise VisualPlanError(f"invalid-field-type: {label}.motion_intent must be string", code="invalid-field-type")
+            if dobj.get("condition") is not None:
+                if not isinstance(dobj["condition"], str) or not dobj["condition"].strip():
+                    raise VisualPlanError(f"invalid-field-type: {label}.condition must be non-empty string", code="invalid-field-type")
+            if dobj.get("condition_active") is not None and not isinstance(dobj["condition_active"], bool):
+                raise VisualPlanError(f"invalid-field-type: {label}.condition_active must be bool", code="invalid-field-type")
+            if dobj.get("synchronized") is not None and not isinstance(dobj["synchronized"], bool):
+                raise VisualPlanError(f"invalid-field-type: {label}.synchronized must be bool", code="invalid-field-type")
+            if dobj.get("notes") is not None and not isinstance(dobj["notes"], str):
+                raise VisualPlanError(f"invalid-field-type: {label}.notes must be string", code="invalid-field-type")
+
+        # Parent existence & cycle detection
+        for did, pid in parent_map.items():
+            if pid is not None and pid not in seen_dids:
+                raise VisualPlanError(
+                    f"unknown-reference-id: detail_hierarchy {did!r} references unknown parent_id {pid!r}",
+                    code="unknown-reference-id",
+                )
+        for did in parent_map:
+            visited: Set[str] = set()
+            cur: Optional[str] = did
+            while cur is not None:
+                if cur in visited:
+                    raise VisualPlanError(
+                        f"cycle-in-detail-hierarchy: cycle detected involving detail {cur!r}",
+                        code="cycle-in-detail-hierarchy",
+                    )
+                visited.add(cur)
+                cur = parent_map.get(cur)
 
     return copy.deepcopy(obj)
 
@@ -525,6 +656,9 @@ def format_visual_plan(plan: Dict[str, Any]) -> str:
         ),
         f"silhouette: {plan['shape']['silhouette_goal']}",
     ]
+    if plan.get("detail_hierarchy"):
+        dh_summary = ", ".join(f"{d['id']}({d['scale']}:{d['motion_role']})" for d in plan["detail_hierarchy"])
+        lines.append(f"details ({len(plan['detail_hierarchy'])}): {dh_summary}")
     return "\n".join(lines)
 
 

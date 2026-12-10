@@ -1,0 +1,20 @@
+# windows_lighting f01 derived from master
+at 224,44
+~~~l
+~~ll
+~llm
+llmm
+
+at 221,48
+~~llmmn
+~llmmnn
+llmmnn~
+lmnnn~~
+mnnn~~~
+nn~~~~~
+n~~~~~~
+
+at 255,63
+~~~rd
+~~~~~
+bb~~~

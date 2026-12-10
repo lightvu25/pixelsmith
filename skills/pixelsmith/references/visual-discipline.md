@@ -14,6 +14,8 @@
 
 7. **Visual inspection order:** Review silhouette and anatomical separation first, then lighting and material definition, then pixel-cluster quality and 1px details. Inspect at native resolution and with nearest-neighbor enlargement.
 
+8. **Adaptive multi-scale detail hierarchy:** For rich scenes and medium-to-large sprites, construct connected visual depth across adaptive `Primary → Secondary → Tertiary → Micro` scales without collapsing forms into flat color blocks or forcing all four scales onto tiny/minimalist sprites (`references/detail-and-micro-animation.md`).
+
 Do not add detail merely to increase pixel density. Every cluster and isolated pixel must contribute to form, readability, material, lighting, or visual emphasis.
 
 ## Applying in pixelsmith

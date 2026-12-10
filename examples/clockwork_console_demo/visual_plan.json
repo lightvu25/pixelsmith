@@ -1,0 +1,285 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "brass and carved-stone astronomical clockwork console",
+    "role": "game_prop_scene",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "palette-locked",
+      "pixel-crisp-no-aa"
+    ],
+    "acceptance_criteria": [
+      "readable silhouette at 1x",
+      "zero unexplained stray pixels"
+    ],
+    "canvas": [
+      80,
+      64
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "depth_order": [
+      "backdrop",
+      "console",
+      "main_brass_gear"
+    ],
+    "notes": "Multi-layer astronomical console with promoted spinning main brass gear."
+  },
+  "anatomy": {
+    "mode": "none",
+    "parts_summary": [],
+    "attachment_notes": ""
+  },
+  "shape": {
+    "silhouette_goal": "clear recognizable brass and carved-stone astronomical clockwork console silhouette at native 1x resolution",
+    "proportion_notes": "",
+    "negative_space_cues": [],
+    "key_readability_features": []
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [
+      "carved stone chassis",
+      "recessed gear bay",
+      "triple-dial instrument housing"
+    ],
+    "plane_breaks": [
+      "top-left bevelled stone pilasters",
+      "recessed dial cavities"
+    ]
+  },
+  "materials": {
+    "carved_stone": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "h"
+      ],
+      "surface_class": "stone",
+      "assigned_parts": []
+    },
+    "polished_brass": {
+      "palette_chars": [
+        "5",
+        "6",
+        "7",
+        "8"
+      ],
+      "surface_class": "metal",
+      "assigned_parts": []
+    },
+    "astrolabe_dial": {
+      "palette_chars": [
+        "9",
+        "a",
+        "b",
+        "c"
+      ],
+      "surface_class": "glass",
+      "assigned_parts": []
+    },
+    "indicator_jewel": {
+      "palette_chars": [
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "surface_class": "emissive",
+      "assigned_parts": []
+    }
+  },
+  "palette_light": {
+    "palette_source": "console.pgrid",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "dark outline/core -> mid local mass -> bright directional highlight",
+    "hue_shift_notes": "hue-shift shadows cool and highlights warm within locked palette"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "coherent varied clusters following form; avoid repetitive 2x2 blocks and noise",
+    "dither_policy": "none",
+    "intentional_1px": [],
+    "contour_rules": "selective contour without accidental double-pixel corners"
+  },
+  "motion": {
+    "mode": "animated",
+    "action_intent": "8-frame astronomical clockwork idle loop with promoted spinning gear, oscillating gauge needles, staggered indicator lamps, and subtle dial glass sheen.",
+    "anticipated_clearance_parts": []
+  },
+  "detail_hierarchy": [
+    {
+      "id": "stone_housing",
+      "scale": "primary",
+      "motion_role": "static",
+      "layer_id": "console",
+      "material": "carved_stone",
+      "notes": "Main carved-stone console chassis, pilasters, arched crown, and stepped plinth."
+    },
+    {
+      "id": "main_brass_gear",
+      "scale": "secondary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "material": "polished_brass",
+      "motion_intent": "Continuous 360-degree clockwise mechanical rotation inside recessed gear bay; promoted to independent Aseprite layer."
+    },
+    {
+      "id": "gauge_needle_a",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "material": "indicator_jewel",
+      "motion_intent": "Smooth sine sweep across upper-left astrolabe dial."
+    },
+    {
+      "id": "gauge_needle_b",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "material": "indicator_jewel",
+      "motion_intent": "Crisp triangle oscillation across upper-right chronometer dial at offset phase."
+    },
+    {
+      "id": "gauge_needle_c",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "geometric",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "material": "indicator_jewel",
+      "motion_intent": "Double-frequency ease-in-out sweep across wide lower arc gauge."
+    },
+    {
+      "id": "glass_sheen",
+      "scale": "tertiary",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "material": "astrolabe_dial",
+      "motion_intent": "Subtle specular brightness pulse across instrument glass."
+    },
+    {
+      "id": "indicator_lamps",
+      "scale": "micro",
+      "motion_role": "dynamic",
+      "motion_kind": "appearance",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "coords": [
+        [
+          18,
+          47
+        ],
+        [
+          19,
+          47
+        ],
+        [
+          18,
+          48
+        ],
+        [
+          19,
+          48
+        ],
+        [
+          25,
+          47
+        ],
+        [
+          26,
+          47
+        ],
+        [
+          25,
+          48
+        ],
+        [
+          26,
+          48
+        ],
+        [
+          51,
+          47
+        ],
+        [
+          52,
+          47
+        ],
+        [
+          51,
+          48
+        ],
+        [
+          52,
+          48
+        ],
+        [
+          58,
+          47
+        ],
+        [
+          59,
+          47
+        ],
+        [
+          58,
+          48
+        ],
+        [
+          59,
+          48
+        ]
+      ],
+      "material": "indicator_jewel",
+      "motion_intent": "Staggered per-cluster emerald and amber indicator lamp brightness pulses."
+    },
+    {
+      "id": "brass_rivets",
+      "scale": "micro",
+      "motion_role": "static",
+      "parent_id": "stone_housing",
+      "layer_id": "console",
+      "coords": [
+        [
+          10,
+          11
+        ],
+        [
+          10,
+          51
+        ],
+        [
+          69,
+          11
+        ],
+        [
+          69,
+          51
+        ],
+        [
+          37,
+          11
+        ],
+        [
+          37,
+          51
+        ]
+      ],
+      "material": "polished_brass",
+      "notes": "Fixed decorative brass fasteners along carved stone frame."
+    }
+  ]
+}

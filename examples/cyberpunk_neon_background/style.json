@@ -1,0 +1,40 @@
+{
+  "palette": [
+    "#070612",
+    "#0d0b1e",
+    "#161230",
+    "#211b45",
+    "#2f285e",
+    "#433c78",
+    "#605a94",
+    "#142038",
+    "#1f3454",
+    "#325075",
+    "#567da1",
+    "#0a4c7a",
+    "#0f82b8",
+    "#1cc8e8",
+    "#73f0ff",
+    "#d6fbff",
+    "#4a0f3c",
+    "#8c185e",
+    "#d9267d",
+    "#ff5ca8",
+    "#ffc2e2",
+    "#3b1b12",
+    "#7a3418",
+    "#c9621c",
+    "#f5a623",
+    "#ffe48a",
+    "#ff2a4b",
+    "#22e5a8"
+  ],
+  "size": [
+    320,
+    180
+  ],
+  "ppu": 16,
+  "light": "ambient",
+  "outline": "selective dark indigo",
+  "notes": "Edit freely. Agents read this before drawing so every sprite in the game matches."
+}

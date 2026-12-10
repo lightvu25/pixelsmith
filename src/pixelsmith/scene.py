@@ -1,4 +1,4 @@
-"""Declarative multi-layer scene engine (`pixelsmith-scene/1`, OD-08 Option A).
+"""Declarative multi-layer scene engine (`pixelsmith-scene/1`, OD-08 Option A + Rev 4.1 Sub-Layer Details).
 
 Builds static or animated multi-layer pixel-art scenes directly over Pixelsmith's
 shared Aseprite-parity compositor (`compositor.py`), alpha masks (`masks.py`), and
@@ -10,23 +10,32 @@ from __future__ import annotations
 import copy
 import json
 import math
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from PIL import Image
 
-from .anatomy import SpecError, check_closed_keys, check_no_approval_keys, is_int_strict, is_num_strict, resolve_contained_file
-from .compositor import normalize_blend_mode
+from .anatomy import (
+    SpecError,
+    check_closed_keys,
+    check_no_approval_keys,
+    connected_components_mask,
+    is_int_strict,
+    is_num_strict,
+    resolve_contained_file,
+)
+from .compositor import CompositeLayerInput, _mul_un8, composite_rgba_stack, normalize_blend_mode
 from .grid import Grid
-from .masks import apply_mask_to_rgba, build_mask_from_spec, shaft_mask
+from .masks import apply_mask_to_rgba, build_mask_from_spec, shaft_mask, validate_mask_spec_structure
 from .output_package import (
     SEPARABILITY_MODES,
     PackageLayerSpec,
     export_three_form_package,
     verify_output_package,
 )
-from .palette import MAX_INDEXED_COLORS, RGB, load_palette, parse_hex
+from .palette import MAX_INDEXED_COLORS, RGB, indexed_to_rgba, load_palette, nearest_indices, parse_hex
 from .safety import validate_canvas_bounds, validate_file_size
 
 SCENE_SCHEMA = "pixelsmith-scene/1"
@@ -92,6 +101,37 @@ _LAYER_OPT = {
     "vignette",
     "dither",
     "operators",
+    "details",
+    "notes",
+}
+
+_DETAIL_REQ = {"id"}
+_DETAIL_OPT = {
+    "name",
+    "parent_id",
+    "scale",
+    "motion_role",
+    "motion_kind",
+    "condition",
+    "condition_active",
+    "promote_to_layer",
+    "z_sub",
+    "visible",
+    "opacity",
+    "blend_mode",
+    "synchronized",
+    "mask",
+    "pixels",
+    "colors",
+    "color_tolerance",
+    "source",
+    "offset",
+    "color",
+    "backfill",
+    "backfill_color",
+    "underpaint_source",
+    "operators",
+    "dither",
     "notes",
 }
 
@@ -103,7 +143,446 @@ _OP_KINDS = (
     "dither_pulse",
     "palette_cycle",
     "ramp_shift",
+    "oscillate",
+    "pivot_rotate",
+    "brightness_pulse",
+    "pixel_pulse",
 )
+
+_RIGID_OP_KINDS = frozenset({"oscillate", "pivot_rotate", "offset_frames", "wrap_drift"})
+_APPEAR_OP_KINDS = frozenset({"brightness_pulse", "palette_cycle", "ramp_shift", "dither_pulse"})
+_DETAIL_SCALES = ("secondary", "tertiary", "micro")
+_DETAIL_MOTION_ROLES = ("static", "dynamic", "conditional")
+_DETAIL_MOTION_KINDS = ("any", "geometric", "appearance")
+_BACKFILL_MODES = ("transparent", "neighbor", "solid", "underpaint")
+_CURVE_KINDS = ("sine", "triangle", "step", "ease_in_out")
+_NAMED_PIVOTS = ("center", "top", "bottom", "left", "right")
+_NEIGHBORS_8 = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+
+# Canonical tolerance (radians) for exact 0/90/180/270-degree snapping (Rev 4.1 Fix D)
+_RIGHT_ANGLE_TOL = 1e-9
+
+
+def _r_half_away(v: float) -> int:
+    """Deterministic round-half-away-from-zero matching `motion_ops.r_half_away`."""
+    return int(math.floor(v + 0.5)) if v >= 0.0 else -int(math.floor(-v + 0.5))
+
+
+def _exact_cos_sin(theta_rad: float) -> Tuple[float, float]:
+    """Return exact `(cos, sin)` at multiples of pi/2 within `_RIGHT_ANGLE_TOL`, else `(math.cos, math.sin)`."""
+    k = round(theta_rad / (0.5 * math.pi))
+    if abs(theta_rad - k * (0.5 * math.pi)) <= _RIGHT_ANGLE_TOL:
+        return ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))[k % 4]
+    return (math.cos(theta_rad), math.sin(theta_rad))
+
+
+@dataclass(frozen=True)
+class _Rigid2D:
+    """Exact 2D rigid transform `M(p) = R(theta) @ p + t` in screen coordinates (`+x` right, `+y` down, CW positive)."""
+
+    tx: float = 0.0
+    ty: float = 0.0
+    theta_rad: float = 0.0
+    wrap: bool = False  # True only when pure translation with wrap_drift or oscillate(wrap=True)
+
+    def apply_point(self, x: float, y: float) -> Tuple[float, float]:
+        """Continuous forward map M(x, y) = R(theta) @ [x, y] + [tx, ty]."""
+        c, s = _exact_cos_sin(self.theta_rad)
+        return (c * x - s * y + self.tx, s * x + c * y + self.ty)
+
+    def compose(self, inner: "_Rigid2D") -> "_Rigid2D":
+        """Exact composition self ∘ inner: applies `inner` first, then `self`."""
+        c, s = _exact_cos_sin(self.theta_rad)
+        ntx = c * inner.tx - s * inner.ty + self.tx
+        nty = s * inner.tx + c * inner.ty + self.ty
+        return _Rigid2D(
+            tx=ntx,
+            ty=nty,
+            theta_rad=self.theta_rad + inner.theta_rad,
+            wrap=(self.wrap or inner.wrap),
+        )
+
+    def inverse(self) -> "_Rigid2D":
+        """Exact inverse M^{-1} = (R(theta_inv), -R(theta_inv) @ t) where theta_inv = -theta."""
+        theta_inv = -self.theta_rad
+        c_inv, s_inv = _exact_cos_sin(theta_inv)
+        tx_inv = -(c_inv * self.tx - s_inv * self.ty)
+        ty_inv = -(s_inv * self.tx + c_inv * self.ty)
+        return _Rigid2D(tx=tx_inv, ty=ty_inv, theta_rad=theta_inv, wrap=self.wrap)
+
+
+def _eval_periodic_curve(
+    fi: int,
+    n_frames: int,
+    *,
+    cycles_per_loop: int = 1,
+    phase_rad: float = 0.0,
+    curve: str = "sine",
+    duty_cycle: float = 0.5,
+) -> float:
+    """Evaluate exact closed-form periodic waveform `w(tau) in [-1, +1]` (Rev 4 P1-3)."""
+    cyc = max(1, int(cycles_per_loop))
+    denom = float(max(1, n_frames))
+    tau = ((cyc * fi) / denom + float(phase_rad) / (2.0 * math.pi)) % 1.0
+    if tau >= 1.0 or tau < 0.0:
+        tau = 0.0
+    if curve == "sine":
+        return math.sin(2.0 * math.pi * tau)
+    if curve == "triangle":
+        if tau < 0.25:
+            return 4.0 * tau
+        if tau < 0.75:
+            return 2.0 - 4.0 * tau
+        return 4.0 * tau - 4.0
+    if curve == "step":
+        return 1.0 if tau < float(duty_cycle) else -1.0
+    if curve == "ease_in_out":
+        s = (2.0 * tau) if tau < 0.5 else (2.0 * (1.0 - tau))
+        h = 3.0 * s * s - 2.0 * s * s * s
+        return 2.0 * h - 1.0
+    raise SpecError(f"unsupported curve {curve!r}; expected one of {_CURVE_KINDS}", code="invalid-spec-field")
+
+
+def _is_non_rigid_geom_op(op: Dict[str, Any]) -> bool:
+    kind = op.get("kind")
+    return kind == "wave_sway" or (kind == "pixel_pulse" and str(op.get("mode", "brightness")) == "shift")
+
+
+def _is_wrap_op(op: Dict[str, Any]) -> bool:
+    kind = op.get("kind")
+    return kind == "wrap_drift" or (kind == "oscillate" and bool(op.get("wrap", False)))
+
+
+def _is_appear_op(op: Dict[str, Any]) -> bool:
+    kind = op.get("kind")
+    return kind in _APPEAR_OP_KINDS or (
+        kind == "pixel_pulse" and str(op.get("mode", "brightness")) in ("brightness", "ramp")
+    )
+
+
+def _fold_mul_un8(values: Sequence[int]) -> int:
+    acc = np.int32(255)
+    for v in values:
+        acc = _mul_un8(acc, np.int32(int(v)))
+    return int(acc)
+
+
+def _sample_opacity_pulse_series(ops: Sequence[Dict[str, Any]], n_frames: int) -> Optional[List[int]]:
+    """Compute exact per-frame cel opacity sequence folded via `_mul_un8` using `_r_half_away`."""
+    pulse_ops = [op for op in ops if op.get("kind") == "opacity_pulse"]
+    if not pulse_ops:
+        return None
+    out: List[int] = [255] * max(1, n_frames)
+    denom = float(max(1, n_frames))
+    for op in pulse_ops:
+        lo = max(0, min(255, int(op.get("min_opacity", 140))))
+        hi = max(0, min(255, int(op.get("max_opacity", 255))))
+        cyc = max(1, int(op.get("cycles_per_loop", 1)))
+        ph = float(op.get("phase_rad", 0.0))
+        for fi in range(max(1, n_frames)):
+            u = float(fi) / denom
+            w_val = 0.5 + 0.5 * math.cos(2.0 * math.pi * cyc * u + ph)
+            sample = max(0, min(255, _r_half_away(lo + (hi - lo) * w_val)))
+            out[fi] = int(_mul_un8(np.int32(out[fi]), np.int32(sample)))
+    return out
+
+
+def _resolve_pivot(pivot_spec: Any, rest_buf: np.ndarray) -> Optional[Tuple[float, float]]:
+    """Resolve explicit `[px, py]` or named pixel-area bounds anchor on `rest_buf`."""
+    if isinstance(pivot_spec, (list, tuple)) and len(pivot_spec) == 2:
+        return (float(pivot_spec[0]), float(pivot_spec[1]))
+    name = str(pivot_spec or "center")
+    ys, xs = np.nonzero(rest_buf[..., 3] > 0)
+    if not len(ys):
+        return None
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    cx = (x0 + x1 + 1) / 2.0
+    cy = (y0 + y1 + 1) / 2.0
+    if name == "center":
+        return (cx, cy)
+    if name == "top":
+        return (cx, float(y0))
+    if name == "bottom":
+        return (cx, float(y1 + 1))
+    if name == "left":
+        return (float(x0), cy)
+    if name == "right":
+        return (float(x1 + 1), cy)
+    raise SpecError(f"unsupported pivot {pivot_spec!r}", code="invalid-spec-field")
+
+
+def _op_to_rigid_2d(op: Dict[str, Any], fi: int, n_frames: int, rest_buf: np.ndarray) -> _Rigid2D:
+    kind = op["kind"]
+    u = float(fi) / float(max(1, n_frames))
+    if kind == "oscillate":
+        w_val = _eval_periodic_curve(
+            fi,
+            n_frames,
+            cycles_per_loop=int(op.get("cycles_per_loop", 1)),
+            phase_rad=float(op.get("phase_rad", 0.0)),
+            curve=str(op.get("curve", "sine")),
+            duty_cycle=float(op.get("duty_cycle", 0.5)),
+        )
+        return _Rigid2D(
+            tx=float(op.get("amp_x", 0.0)) * w_val,
+            ty=float(op.get("amp_y", 0.0)) * w_val,
+            theta_rad=0.0,
+            wrap=bool(op.get("wrap", False)),
+        )
+    if kind == "wrap_drift":
+        dx_tot = float(op.get("dx_per_loop", op.get("dx", 0)))
+        dy_tot = float(op.get("dy_per_loop", op.get("dy", 0)))
+        return _Rigid2D(tx=u * dx_tot, ty=u * dy_tot, theta_rad=0.0, wrap=True)
+    if kind == "offset_frames":
+        offs = op.get("offsets") or []
+        dx, dy = (float(offs[fi][0]), float(offs[fi][1])) if fi < len(offs) else (0.0, 0.0)
+        return _Rigid2D(tx=dx, ty=dy, theta_rad=0.0, wrap=False)
+    if kind == "pivot_rotate":
+        pv = _resolve_pivot(op.get("pivot", "center"), rest_buf)
+        if pv is None:
+            return _Rigid2D()
+        px, py = pv
+        mode = str(op.get("mode", "oscillate"))
+        angle_deg = float(op.get("angle_deg", 15.0))
+        cyc = max(1, int(op.get("cycles_per_loop", 1)))
+        ph = float(op.get("phase_rad", 0.0))
+        if mode == "spin":
+            sign = -1.0 if angle_deg < 0.0 else 1.0
+            theta = sign * (2.0 * math.pi * cyc * u) + ph
+        else:
+            w_val = _eval_periodic_curve(
+                fi,
+                n_frames,
+                cycles_per_loop=cyc,
+                phase_rad=ph,
+                curve=str(op.get("curve", "sine")),
+                duty_cycle=float(op.get("duty_cycle", 0.5)),
+            )
+            theta = math.radians(angle_deg) * w_val
+        c, s = _exact_cos_sin(theta)
+        tx = px - (c * px - s * py)
+        ty = py - (s * px + c * py)
+        return _Rigid2D(tx=tx, ty=ty, theta_rad=theta, wrap=False)
+    raise SpecError(f"unsupported rigid operator {kind!r}", code="invalid-spec-field")
+
+
+def _rasterize_rigid_2d(src_buf: np.ndarray, M: _Rigid2D, lw: int, lh: int) -> np.ndarray:
+    """Single-pass crisp nearest-neighbor rasterizer for `_Rigid2D` (Contract B, Rev 4.1 Fix D)."""
+    theta_norm = math.remainder(M.theta_rad, 2.0 * math.pi)
+    if abs(theta_norm) <= _RIGHT_ANGLE_TOL:
+        sx = _r_half_away(M.tx)
+        sy = _r_half_away(M.ty)
+        if sx == 0 and sy == 0:
+            return src_buf.copy()
+        if M.wrap:
+            out = src_buf
+            if sx != 0:
+                out = np.roll(out, sx, axis=1)
+            if sy != 0:
+                out = np.roll(out, sy, axis=0)
+            return out.copy()
+        out = np.zeros((lh, lw, 4), dtype=np.uint8)
+        sx0, sy0 = max(0, -sx), max(0, -sy)
+        dx0, dy0 = max(0, sx), max(0, sy)
+        cw, ch = min(lw - sx0, lw - dx0), min(lh - sy0, lh - dy0)
+        if cw > 0 and ch > 0:
+            out[dy0 : dy0 + ch, dx0 : dx0 + cw] = src_buf[sy0 : sy0 + ch, sx0 : sx0 + cw]
+        return out
+
+    ys, xs = np.nonzero(src_buf[..., 3] > 0)
+    out = np.zeros((lh, lw, 4), dtype=np.uint8)
+    if not len(ys):
+        return out
+
+    # Post-warp opaque bounds (+2px margin)
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    corners = [
+        M.apply_point(float(x0), float(y0)),
+        M.apply_point(float(x1 + 1), float(y0)),
+        M.apply_point(float(x0), float(y1 + 1)),
+        M.apply_point(float(x1 + 1), float(y1 + 1)),
+    ]
+    dx0 = max(0, int(math.floor(min(p[0] for p in corners))) - 2)
+    dx1 = min(lw - 1, int(math.ceil(max(p[0] for p in corners))) + 2)
+    dy0 = max(0, int(math.floor(min(p[1] for p in corners))) - 2)
+    dy1 = min(lh - 1, int(math.ceil(max(p[1] for p in corners))) + 2)
+    if dx1 < dx0 or dy1 < dy0:
+        return out
+
+    inv = M.inverse()
+    c_inv, s_inv = _exact_cos_sin(inv.theta_rad)
+    dy_grid, dx_grid = np.mgrid[dy0 : dy1 + 1, dx0 : dx1 + 1]
+    cx_d = dx_grid.astype(np.float64) + 0.5
+    cy_d = dy_grid.astype(np.float64) + 0.5
+    sx_f = c_inv * cx_d - s_inv * cy_d + inv.tx
+    sy_f = s_inv * cx_d + c_inv * cy_d + inv.ty
+    sx_i = np.floor(sx_f + 1e-9).astype(np.int64)
+    sy_i = np.floor(sy_f + 1e-9).astype(np.int64)
+    valid = (sx_i >= 0) & (sx_i < lw) & (sy_i >= 0) & (sy_i < lh)
+    if valid.any():
+        out[dy_grid[valid], dx_grid[valid]] = src_buf[sy_i[valid], sx_i[valid]]
+    return out
+
+
+def _apply_brightness_pulse_rgba(
+    arr: np.ndarray,
+    *,
+    frame_idx: int,
+    n_frames: int,
+    op: Dict[str, Any],
+) -> np.ndarray:
+    """Harmonic RGB gain and optional tint modulation preserving exact alpha."""
+    out = arr.copy()
+    mask = arr[..., 3] > 0
+    if not mask.any():
+        return out
+    min_g = float(op.get("min_gain", 0.85))
+    max_g = float(op.get("max_gain", 1.15))
+    cyc = max(1, int(op.get("cycles_per_loop", 1)))
+    ph = float(op.get("phase_rad", 0.0))
+    u = float(frame_idx) / float(max(1, n_frames))
+    t = 0.5 + 0.5 * math.sin(2.0 * math.pi * cyc * u + ph)
+    gain = min_g + (max_g - min_g) * t
+    rgb = arr[..., :3][mask].astype(np.float64) * gain
+    tint_raw = op.get("tint_color")
+    tint_str = max(0.0, min(1.0, float(op.get("tint_strength", 0.0))))
+    if tint_raw is not None and tint_str > 0.0:
+        tr, tg, tb, _ = parse_rgba(tint_raw, label="brightness_pulse.tint_color")
+        tint_vec = np.array([tr, tg, tb], dtype=np.float64)
+        w_t = tint_str * t
+        rgb = rgb * (1.0 - w_t) + tint_vec[None, :] * w_t
+    out[..., :3][mask] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
+    out[..., 3] = arr[..., 3]
+    return out
+
+
+def _extract_pixel_pulse_targets(
+    arr: np.ndarray,
+    *,
+    explicit_pixels: Optional[Sequence[Tuple[int, int]]],
+    max_cluster_px: int,
+    target_mode: str = "auto",
+) -> List[List[Tuple[int, int]]]:
+    """Extract deterministic Contract G targets sorted canonically."""
+    lh, lw = arr.shape[:2]
+    if target_mode == "pixels" or (target_mode == "auto" and explicit_pixels):
+        if explicit_pixels:
+            pts = sorted(
+                {(int(x), int(y)) for x, y in explicit_pixels if 0 <= int(x) < lw and 0 <= int(y) < lh and int(arr[int(y), int(x), 3]) > 0},
+                key=lambda pt: (pt[1], pt[0]),
+            )
+            return [[pt] for pt in pts]
+        ys, xs = np.nonzero(arr[..., 3] > 0)
+        pts = sorted(((int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())), key=lambda pt: (pt[1], pt[0]))
+        return [[pt] for pt in pts]
+
+    # Cluster mode: 4-connected same-color components sorted by provably unique (first_y, first_x, len, color_key)
+    opaque = arr[..., 3] > 0
+    if not opaque.any():
+        return []
+    rgb_packed = (
+        arr[..., 0].astype(np.int32) * 65536
+        + arr[..., 1].astype(np.int32) * 256
+        + arr[..., 2].astype(np.int32)
+    )
+    unique_cols = np.unique(rgb_packed[opaque])
+    comps_with_keys: List[Tuple[Tuple[int, int, int, Tuple[int, int, int]], List[Tuple[int, int]]]] = []
+    for packed in unique_cols.tolist():
+        cm = opaque & (rgb_packed == packed)
+        color_key = ((packed >> 16) & 255, (packed >> 8) & 255, packed & 255)
+        for comp in connected_components_mask(cm, 4):
+            clen = len(comp)
+            if 1 <= clen <= max_cluster_px:
+                first_y, first_x = min((y, x) for x, y in comp)
+                comps_with_keys.append(((first_y, first_x, clen, color_key), sorted(comp, key=lambda pt: (pt[1], pt[0]))))
+    comps_with_keys.sort(key=lambda it: it[0])
+    return [comp for _, comp in comps_with_keys]
+
+
+def _apply_pixel_pulse_rgba(
+    arr: np.ndarray,
+    *,
+    frame_idx: int,
+    n_frames: int,
+    op: Dict[str, Any],
+    synchronized: bool = False,
+    explicit_pixels: Optional[Sequence[Tuple[int, int]]] = None,
+) -> np.ndarray:
+    """Deterministic staggered micro-variation over clusters or explicit pixels (Contract G)."""
+    mode = str(op.get("mode", "brightness"))
+    max_cluster_px = max(1, int(op.get("max_cluster_px", 16)))
+    target_mode = str(op.get("target", "auto"))
+    targets = _extract_pixel_pulse_targets(
+        arr,
+        explicit_pixels=explicit_pixels,
+        max_cluster_px=max_cluster_px,
+        target_mode=target_mode,
+    )
+    if not targets:
+        return arr.copy()
+
+    cyc = max(1, int(op.get("cycles_per_loop", 1)))
+    ph = float(op.get("phase_rad", 0.0))
+    spread = 0.0 if synchronized else max(0.0, float(op.get("phase_spread_rad", 0.6)))
+    u = float(frame_idx) / float(max(1, n_frames))
+    lh, lw = arr.shape[:2]
+
+    if mode == "brightness":
+        out = arr.copy()
+        min_g = float(op.get("min_gain", 0.8))
+        max_g = float(op.get("max_gain", 1.25))
+        for idx, comp in enumerate(targets):
+            phi = 2.0 * math.pi * cyc * u + ph + idx * spread
+            t = 0.5 + 0.5 * math.sin(phi)
+            gain = min_g + (max_g - min_g) * t
+            for px, py in comp:
+                r = int(max(0, min(255, _r_half_away(float(arr[py, px, 0]) * gain))))
+                g = int(max(0, min(255, _r_half_away(float(arr[py, px, 1]) * gain))))
+                b = int(max(0, min(255, _r_half_away(float(arr[py, px, 2]) * gain))))
+                out[py, px, 0] = r
+                out[py, px, 1] = g
+                out[py, px, 2] = b
+        return out
+
+    if mode == "ramp":
+        ramp_raw = op.get("ramp")
+        if not isinstance(ramp_raw, list) or len(ramp_raw) < 2:
+            raise SpecError("pixel_pulse(mode='ramp') requires 'ramp' list with >= 2 colors", code="invalid-spec-field")
+        ramp_rgb = [parse_rgba(c, label=f"pixel_pulse.ramp[{ri}]")[:3] for ri, c in enumerate(ramp_raw)]
+        out = arr.copy()
+        for idx, comp in enumerate(targets):
+            phi = 2.0 * math.pi * cyc * u + ph + idx * spread
+            t = 0.5 + 0.5 * math.sin(phi)
+            ri = max(0, min(len(ramp_rgb) - 1, _r_half_away(t * (len(ramp_rgb) - 1))))
+            nr, ng, nb = ramp_rgb[ri]
+            for px, py in comp:
+                out[py, px, 0] = nr
+                out[py, px, 1] = ng
+                out[py, px, 2] = nb
+        return out
+
+    if mode == "shift":
+        amp_x = float(op.get("amp_x", 1.0))
+        amp_y = float(op.get("amp_y", 0.0))
+        out = arr.copy()
+        # Clear all participating clusters first so shifting never leaves ghost pixels
+        for comp in targets:
+            for px, py in comp:
+                out[py, px] = (0, 0, 0, 0)
+        for idx, comp in enumerate(targets):
+            phi = 2.0 * math.pi * cyc * u + ph + idx * spread
+            w_val = math.sin(phi)
+            dx = _r_half_away(amp_x * w_val)
+            dy = _r_half_away(amp_y * w_val)
+            for px, py in comp:
+                nx, ny = px + dx, py + dy
+                if 0 <= nx < lw and 0 <= ny < lh:
+                    out[ny, nx] = arr[py, px]
+        return out
+
+    raise SpecError(f"unsupported pixel_pulse mode {mode!r}", code="invalid-spec-field")
 
 
 def parse_rgba(value: Any, *, label: str = "color") -> Tuple[int, int, int, int]:
@@ -152,12 +631,134 @@ def _resolve_scene_palette(raw_pal: Any) -> Optional[List[RGB]]:
     raise SpecError("scene.palette must be a palette name/path or list of colors", code="invalid-field-type")
 
 
+def _validate_operator_list(
+    ops: Any,
+    *,
+    label: str,
+    color_mode: str,
+) -> List[Dict[str, Any]]:
+    if ops is None:
+        return []
+    if not isinstance(ops, list):
+        raise SpecError(f"{label}.operators must be a list", code="invalid-field-type")
+    out: List[Dict[str, Any]] = []
+    seen_rigid = False
+    has_wrap = False
+    has_rotate = False
+    for oi, raw_op in enumerate(ops):
+        olabel = f"{label}.operators[{oi}]"
+        if not isinstance(raw_op, dict) or raw_op.get("kind") not in _OP_KINDS:
+            raise SpecError(f"{olabel}.kind must be one of {_OP_KINDS}", code="invalid-spec-field")
+        op = copy.deepcopy(raw_op)
+        kind = op["kind"]
+
+        # Same-node ordering: non-rigid geometric ops must NOT appear after rigid ops (Rev 4 P0-2 / P1-1)
+        if _is_non_rigid_geom_op(op) and seen_rigid:
+            raise SpecError(
+                f"invalid-operator-order: {olabel} ({kind}) cannot appear after a rigid operator on {label}",
+                code="invalid-operator-order",
+            )
+        if kind in _RIGID_OP_KINDS:
+            seen_rigid = True
+        if _is_wrap_op(op):
+            has_wrap = True
+        if kind == "pivot_rotate":
+            has_rotate = True
+
+        # Per-operator parameter checks
+        if kind == "oscillate":
+            curve = str(op.get("curve", "sine"))
+            if curve not in _CURVE_KINDS:
+                raise SpecError(f"{olabel}.curve must be one of {_CURVE_KINDS}", code="invalid-spec-field")
+            dc_raw = op.get("duty_cycle", 0.5)
+            if not is_num_strict(dc_raw):
+                raise SpecError(f"{olabel}.duty_cycle must be a number in (0.0, 1.0)", code="invalid-field-type")
+            dc = float(dc_raw)
+            if not (0.0 < dc < 1.0):
+                raise SpecError(f"{olabel}.duty_cycle must be in (0.0, 1.0)", code="invalid-spec-field")
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+        elif kind == "pivot_rotate":
+            mode = str(op.get("mode", "oscillate"))
+            if mode not in ("oscillate", "spin"):
+                raise SpecError(f"{olabel}.mode must be 'oscillate' or 'spin'", code="invalid-spec-field")
+            curve = str(op.get("curve", "sine"))
+            if curve not in _CURVE_KINDS:
+                raise SpecError(f"{olabel}.curve must be one of {_CURVE_KINDS}", code="invalid-spec-field")
+            dc_raw = op.get("duty_cycle", 0.5)
+            if not is_num_strict(dc_raw):
+                raise SpecError(f"{olabel}.duty_cycle must be a number in (0.0, 1.0)", code="invalid-field-type")
+            dc = float(dc_raw)
+            if not (0.0 < dc < 1.0):
+                raise SpecError(f"{olabel}.duty_cycle must be in (0.0, 1.0)", code="invalid-spec-field")
+            pv = op.get("pivot", "center")
+            if isinstance(pv, str):
+                if pv not in _NAMED_PIVOTS:
+                    raise SpecError(f"{olabel}.pivot must be [x, y] or one of {_NAMED_PIVOTS}", code="invalid-spec-field")
+            elif isinstance(pv, (list, tuple)):
+                if len(pv) != 2 or not all(is_num_strict(v) for v in pv):
+                    raise SpecError(f"{olabel}.pivot coordinates must be [x, y] numbers", code="invalid-field-type")
+            else:
+                raise SpecError(f"{olabel}.pivot must be [x, y] or named anchor", code="invalid-field-type")
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+        elif kind == "brightness_pulse":
+            if op.get("tint_color") is not None:
+                parse_rgba(op["tint_color"], label=f"{olabel}.tint_color")
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+        elif kind == "pixel_pulse":
+            pmode = str(op.get("mode", "brightness"))
+            if pmode not in ("brightness", "shift", "ramp"):
+                raise SpecError(f"{olabel}.mode must be 'brightness', 'shift', or 'ramp'", code="invalid-spec-field")
+            ptarget = op.get("target", "auto")
+            if not isinstance(ptarget, str) or ptarget not in ("auto", "pixels", "clusters"):
+                raise SpecError(f"{olabel}.target must be 'auto', 'pixels', or 'clusters'", code="invalid-spec-field")
+            if pmode == "ramp":
+                ramp_raw = op.get("ramp")
+                if not isinstance(ramp_raw, list) or len(ramp_raw) < 2:
+                    raise SpecError(f"{olabel}: pixel_pulse(mode='ramp') requires 'ramp' list with >= 2 colors", code="invalid-spec-field")
+                for ri, c in enumerate(ramp_raw):
+                    _, _, _, a_c = parse_rgba(c, label=f"{olabel}.ramp[{ri}]")
+                    if color_mode == "indexed" and 0 < a_c < 255:
+                        raise SpecError(
+                            f"{olabel}.ramp[{ri}]: partial alpha {a_c} rejected in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            spread = op.get("phase_spread_rad", 0.6)
+            if not is_num_strict(spread) or float(spread) < 0.0:
+                raise SpecError(f"{olabel}.phase_spread_rad must be >= 0", code="invalid-spec-field")
+        elif kind == "opacity_pulse":
+            lo = op.get("min_opacity", 140)
+            hi = op.get("max_opacity", 255)
+            if not is_int_strict(lo) or not is_int_strict(hi) or not (0 <= int(lo) <= 255) or not (0 <= int(hi) <= 255):
+                raise SpecError(f"{olabel}: min_opacity/max_opacity must be int 0..255", code="invalid-spec-field")
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+
+        out.append(op)
+
+    if has_wrap and has_rotate:
+        raise SpecError(
+            f"wrap-with-rotation-unsupported: {label} cannot combine wrap_drift/oscillate(wrap=true) with pivot_rotate",
+            code="wrap-with-rotation-unsupported",
+        )
+    return out
+
+
 def validate_scene_spec(
     raw: Any,
     *,
     base_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
-    """Validate and normalize a closed `pixelsmith-scene/1` specification."""
+    """Validate and normalize a closed `pixelsmith-scene/1` specification (Contracts A–G)."""
     check_no_approval_keys(raw, err_cls=SpecError)
     obj = copy.deepcopy(check_closed_keys(raw, _TOP_REQ, _TOP_OPT, "scene.json", err_cls=SpecError))
 
@@ -226,8 +827,13 @@ def validate_scene_spec(
     if not isinstance(raw_layers, list) or not raw_layers:
         raise SpecError("scene.layers must be a non-empty list", code="invalid-spec-field")
 
-    seen_ids: set[str] = set()
+    bdir = Path(base_dir).resolve() if base_dir is not None else None
+
+    # Pass 1: Normalize layers & details, enforce global unique ID namespace (Contract A)
+    seen_ids: Set[str] = set()
+    id_to_owner_layer: Dict[str, str] = {}
     norm_layers: List[Dict[str, Any]] = []
+
     for li, raw_l in enumerate(raw_layers):
         label = f"scene.layers[{li}]"
         check_no_approval_keys(raw_l, err_cls=SpecError)
@@ -236,8 +842,9 @@ def validate_scene_spec(
         if not isinstance(lid, str) or not lid.strip():
             raise SpecError(f"{label}.id must be a non-empty string", code="invalid-field-type")
         if lid in seen_ids:
-            raise SpecError(f"duplicate scene layer id {lid!r}", code="invalid-spec-field")
+            raise SpecError(f"duplicate scene layer/detail id {lid!r}", code="invalid-spec-field")
         seen_ids.add(lid)
+        id_to_owner_layer[lid] = lid
 
         kind = ld["kind"]
         if kind not in SCENE_LAYER_KINDS:
@@ -271,6 +878,9 @@ def validate_scene_spec(
             raise SpecError(f"{label}.offset must be [x, y] integers", code="invalid-spec-field")
         ld["offset"] = [int(off[0]), int(off[1])]
 
+        if ld.get("mask") is not None:
+            validate_mask_spec_structure(ld["mask"], label=f"{label}.mask", base_dir=bdir, err_cls=SpecError)
+
         if kind == "particles":
             cnt = int(ld.get("count", 24))
             if cnt < 1 or cnt > MAX_SCENE_PARTICLES:
@@ -280,8 +890,35 @@ def validate_scene_spec(
                 )
             ld["count"] = cnt
 
-        if base_dir is not None:
-            bdir = Path(base_dir).resolve()
+        if color_mode == "indexed":
+            if bm != "normal":
+                raise SpecError(
+                    f"{label}: blend_mode={bm!r} is forbidden in indexed mode",
+                    code="alpha-loss-in-indexed-mode",
+                )
+            if 0 < ld["opacity"] < 255:
+                raise SpecError(
+                    f"{label}: partial opacity {ld['opacity']} (1..254) is forbidden in indexed mode",
+                    code="alpha-loss-in-indexed-mode",
+                )
+            if ld.get("color") is not None:
+                _, _, _, ca = parse_rgba(ld["color"], label=f"{label}.color")
+                if 0 < ca < 255:
+                    raise SpecError(
+                        f"{label}.color: partial alpha {ca} is forbidden in indexed mode",
+                        code="alpha-loss-in-indexed-mode",
+                    )
+            if isinstance(ld.get("stops"), list):
+                for si, st in enumerate(ld["stops"]):
+                    sc = st["color"] if isinstance(st, dict) and "color" in st else st
+                    _, _, _, sa = parse_rgba(sc, label=f"{label}.stops[{si}]")
+                    if 0 < sa < 255:
+                        raise SpecError(
+                            f"{label}.stops[{si}]: partial alpha {sa} is forbidden in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+
+        if bdir is not None:
             if isinstance(ld.get("source"), str) and ld["source"].strip():
                 resolve_contained_file(bdir, ld["source"], bdir, bdir, max_leading_up=0)
             if isinstance(ld.get("sources"), list):
@@ -290,17 +927,323 @@ def validate_scene_spec(
                         raise SpecError(f"{label}.sources[{si}] must be a non-empty path", code="invalid-field-type")
                     resolve_contained_file(bdir, sp, bdir, bdir, max_leading_up=0)
 
-        ops = ld.get("operators") or []
-        if not isinstance(ops, list):
-            raise SpecError(f"{label}.operators must be a list", code="invalid-field-type")
-        for oi, op in enumerate(ops):
-            if not isinstance(op, dict) or op.get("kind") not in _OP_KINDS:
-                raise SpecError(
-                    f"{label}.operators[{oi}].kind must be one of {_OP_KINDS}",
-                    code="invalid-spec-field",
-                )
-        ld["operators"] = ops
+        ld["operators"] = _validate_operator_list(ld.get("operators"), label=label, color_mode=color_mode)
+
+        # Normalize optional sub-layer `details[]`
+        raw_details = ld.get("details")
+        norm_details: List[Dict[str, Any]] = []
+        if raw_details is not None:
+            if not isinstance(raw_details, list):
+                raise SpecError(f"{label}.details must be a list", code="invalid-field-type")
+            for di, raw_d in enumerate(raw_details):
+                dlabel = f"{label}.details[{di}]"
+                check_no_approval_keys(raw_d, err_cls=SpecError)
+                dd = copy.deepcopy(check_closed_keys(raw_d, _DETAIL_REQ, _DETAIL_OPT, dlabel, err_cls=SpecError))
+                did = dd["id"]
+                if not isinstance(did, str) or not did.strip():
+                    raise SpecError(f"{dlabel}.id must be a non-empty string", code="invalid-field-type")
+                if did in seen_ids:
+                    raise SpecError(f"duplicate scene layer/detail id {did!r}", code="invalid-spec-field")
+                seen_ids.add(did)
+                id_to_owner_layer[did] = lid
+
+                dd.setdefault("name", did)
+                if dd.get("parent_id") is None:
+                    dd["parent_id"] = lid
+                if not isinstance(dd["parent_id"], str) or not dd["parent_id"].strip():
+                    raise SpecError(f"{dlabel}.parent_id must be a non-empty string", code="invalid-field-type")
+
+                if dd.get("scale") is not None and dd["scale"] not in _DETAIL_SCALES:
+                    raise SpecError(f"{dlabel}.scale must be one of {_DETAIL_SCALES}", code="invalid-spec-field")
+                if dd.get("motion_role") is not None and dd["motion_role"] not in _DETAIL_MOTION_ROLES:
+                    raise SpecError(f"{dlabel}.motion_role must be one of {_DETAIL_MOTION_ROLES}", code="invalid-spec-field")
+                if dd.get("motion_kind") is not None:
+                    mk = dd["motion_kind"]
+                    if mk not in _DETAIL_MOTION_KINDS:
+                        raise SpecError(f"{dlabel}.motion_kind must be one of {_DETAIL_MOTION_KINDS}", code="invalid-spec-field")
+                    dd["motion_kind"] = mk
+                else:
+                    dd["motion_kind"] = None
+                if dd.get("condition") is not None and (not isinstance(dd["condition"], str) or not dd["condition"].strip()):
+                    raise SpecError(f"{dlabel}.condition must be a non-empty string", code="invalid-field-type")
+                if dd.get("condition_active") is not None and not isinstance(dd["condition_active"], bool):
+                    raise SpecError(f"{dlabel}.condition_active must be bool", code="invalid-field-type")
+
+                dd["promote_to_layer"] = bool(dd.get("promote_to_layer", False))
+                dd["synchronized"] = bool(dd.get("synchronized", False))
+                z_sub = dd.get("z_sub", di)
+                if not is_int_strict(z_sub):
+                    raise SpecError(f"{dlabel}.z_sub must be an integer", code="invalid-field-type")
+                dd["z_sub"] = int(z_sub)
+                dd["visible"] = bool(dd.get("visible", True))
+
+                dop = dd.get("opacity", 255)
+                if not is_int_strict(dop) or not (0 <= int(dop) <= 255):
+                    raise SpecError(f"{dlabel}.opacity must be int 0..255", code="invalid-spec-field")
+                dd["opacity"] = int(dop)
+
+                dbm, _ = normalize_blend_mode(str(dd.get("blend_mode", "normal")))
+                dd["blend_mode"] = dbm
+
+                # Standalone vs extracted selector validation (Contract C, Rev 4 P1-6)
+                has_source = dd.get("source") is not None
+                has_color = dd.get("color") is not None
+                has_mask = dd.get("mask") is not None
+                has_pixels = dd.get("pixels") is not None
+                has_colors = dd.get("colors") is not None
+
+                if has_source and has_color:
+                    raise SpecError(
+                        f"{dlabel}: cannot specify both 'source' and 'color' on the same detail",
+                        code="invalid-spec-field",
+                    )
+                if has_color and has_colors:
+                    raise SpecError(
+                        f"{dlabel}: standalone 'color' detail cannot also declare 'colors' selector",
+                        code="invalid-spec-field",
+                    )
+                if has_color and not (has_mask or has_pixels):
+                    raise SpecError(
+                        f"{dlabel}: standalone 'color' detail requires 'mask' and/or 'pixels'",
+                        code="invalid-spec-field",
+                    )
+                if not has_source and not has_color and not (has_mask or has_pixels or has_colors):
+                    raise SpecError(
+                        f"{dlabel}: extracted detail requires at least one selector ('mask', 'pixels', or 'colors')",
+                        code="invalid-spec-field",
+                    )
+
+                if has_source:
+                    if not isinstance(dd["source"], str) or not dd["source"].strip():
+                        raise SpecError(f"{dlabel}.source must be a non-empty path", code="invalid-field-type")
+                    if bdir is not None:
+                        resolve_contained_file(bdir, dd["source"], bdir, bdir, max_leading_up=0)
+                if dd.get("offset") is not None:
+                    doff = dd["offset"]
+                    if not isinstance(doff, list) or len(doff) != 2 or not all(is_int_strict(v) for v in doff):
+                        raise SpecError(f"{dlabel}.offset must be [x, y] integers", code="invalid-spec-field")
+                    dd["offset"] = [int(doff[0]), int(doff[1])]
+                if has_color:
+                    _, _, _, dca = parse_rgba(dd["color"], label=f"{dlabel}.color")
+                    if color_mode == "indexed" and 0 < dca < 255:
+                        raise SpecError(
+                            f"{dlabel}.color: partial alpha {dca} is forbidden in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                if has_mask:
+                    validate_mask_spec_structure(dd["mask"], label=f"{dlabel}.mask", base_dir=bdir, err_cls=SpecError)
+                if has_pixels:
+                    if not isinstance(dd["pixels"], list) or not dd["pixels"]:
+                        raise SpecError(f"{dlabel}.pixels must be a non-empty list of [x, y]", code="invalid-field-type")
+                    for pt in dd["pixels"]:
+                        if not isinstance(pt, list) or len(pt) != 2 or not all(is_int_strict(v) for v in pt):
+                            raise SpecError(f"{dlabel}.pixels entries must be [x, y] integers", code="invalid-field-type")
+                        if int(pt[0]) < 0 or int(pt[1]) < 0:
+                            raise SpecError(f"{dlabel}.pixels coordinate {pt!r} is out of bounds", code="coord-out-of-bounds")
+                if has_colors:
+                    if not isinstance(dd["colors"], list) or not dd["colors"]:
+                        raise SpecError(f"{dlabel}.colors must be a non-empty list of colors", code="invalid-field-type")
+                    for ci, col in enumerate(dd["colors"]):
+                        parse_rgba(col, label=f"{dlabel}.colors[{ci}]")
+                ctol = dd.get("color_tolerance", 0)
+                if not is_int_strict(ctol) or int(ctol) < 0:
+                    raise SpecError(f"{dlabel}.color_tolerance must be int >= 0", code="invalid-spec-field")
+                dd["color_tolerance"] = int(ctol)
+
+                if dd.get("backfill") is not None:
+                    if dd["backfill"] not in _BACKFILL_MODES:
+                        raise SpecError(f"{dlabel}.backfill must be one of {_BACKFILL_MODES}", code="invalid-spec-field")
+                    if dd["backfill"] == "solid":
+                        if dd.get("backfill_color") is None:
+                            raise SpecError(f"{dlabel}: backfill='solid' requires 'backfill_color'", code="invalid-spec-field")
+                        _, _, _, ba = parse_rgba(dd["backfill_color"], label=f"{dlabel}.backfill_color")
+                        if color_mode == "indexed" and 0 < ba < 255:
+                            raise SpecError(
+                                f"{dlabel}.backfill_color: partial alpha {ba} is forbidden in indexed mode",
+                                code="alpha-loss-in-indexed-mode",
+                            )
+                    elif dd["backfill"] == "underpaint":
+                        ups = dd.get("underpaint_source")
+                        if not isinstance(ups, str) or not ups.strip():
+                            raise SpecError(f"{dlabel}: backfill='underpaint' requires 'underpaint_source'", code="invalid-spec-field")
+                        if bdir is not None:
+                            resolve_contained_file(bdir, ups, bdir, bdir, max_leading_up=0)
+                elif dd.get("backfill_color") is not None:
+                    _, _, _, ba = parse_rgba(dd["backfill_color"], label=f"{dlabel}.backfill_color")
+                    if color_mode == "indexed" and 0 < ba < 255:
+                        raise SpecError(
+                            f"{dlabel}.backfill_color: partial alpha {ba} is forbidden in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                if dd.get("underpaint_source") is not None:
+                    if not isinstance(dd["underpaint_source"], str) or not dd["underpaint_source"].strip():
+                        raise SpecError(f"{dlabel}.underpaint_source must be non-empty path", code="invalid-field-type")
+                    if bdir is not None:
+                        resolve_contained_file(bdir, dd["underpaint_source"], bdir, bdir, max_leading_up=0)
+
+                if color_mode == "indexed":
+                    if dbm != "normal":
+                        raise SpecError(
+                            f"{dlabel}: blend_mode={dbm!r} is forbidden in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                    if 0 < dd["opacity"] < 255:
+                        raise SpecError(
+                            f"{dlabel}: partial opacity {dd['opacity']} (1..254) is forbidden in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+
+                dd["operators"] = _validate_operator_list(dd.get("operators"), label=dlabel, color_mode=color_mode)
+                norm_details.append(dd)
+
+        if raw_details is not None:
+            ld["details"] = norm_details
         norm_layers.append(ld)
+
+    # Pass 2: Cross-node detail hierarchy, inheritance, promotion, wrap+rot & indexed opacity validation
+    for ld in norm_layers:
+        lid = ld["id"]
+        details = ld.get("details") or []
+        by_id: Dict[str, Dict[str, Any]] = {d["id"]: d for d in details}
+
+        # Same-layer parenting & cycle detection (Contract A)
+        for d in details:
+            did = d["id"]
+            pid = d["parent_id"]
+            if pid == lid:
+                continue
+            if pid not in by_id:
+                if pid in id_to_owner_layer:
+                    other_layer = id_to_owner_layer[pid]
+                    raise SpecError(
+                        f"cross-layer-parent-unsupported: detail {did!r} on layer {lid!r} cannot parent to {pid!r} on layer {other_layer!r}; "
+                        "keep parent/child on one layer or promote parent within the same layer",
+                        code="cross-layer-parent-unsupported",
+                    )
+                raise SpecError(
+                    f"unknown-reference-id: detail {did!r} on layer {lid!r} references unknown parent_id {pid!r}",
+                    code="unknown-reference-id",
+                )
+
+        # Cycle detection
+        for d in details:
+            visited: Set[str] = set()
+            cur: Optional[str] = d["id"]
+            while cur is not None and cur != lid:
+                if cur in visited:
+                    raise SpecError(
+                        f"cycle-in-detail-hierarchy: cycle detected on layer {lid!r} involving detail {cur!r}",
+                        code="cycle-in-detail-hierarchy",
+                    )
+                visited.add(cur)
+                cur = by_id[cur]["parent_id"]
+
+        # Build ancestor chain helper: returns [ld, A_1, ..., A_{k-1}, d]
+        def _chain(d_item: Dict[str, Any]) -> List[Dict[str, Any]]:
+            seq: List[Dict[str, Any]] = []
+            cur_id = d_item["id"]
+            while cur_id != lid:
+                seq.append(by_id[cur_id])
+                cur_id = by_id[cur_id]["parent_id"]
+            seq.append(ld)
+            seq.reverse()
+            return seq
+
+        # Check layer-level indexed opacity_pulse
+        if color_mode == "indexed":
+            l_pulse = _sample_opacity_pulse_series(ld["operators"], n_frames)
+            if l_pulse is not None:
+                for fi, cop in enumerate(l_pulse):
+                    if 0 < cop < 255:
+                        raise SpecError(
+                            f"layer {lid!r}: opacity_pulse samples partial cel opacity {cop} at frame {fi} in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                    eff = int(_mul_un8(np.int32(ld["opacity"]), np.int32(cop)))
+                    if 0 < eff < 255:
+                        raise SpecError(
+                            f"layer {lid!r}: effective opacity {eff} at frame {fi} is partial in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+
+        for d in details:
+            did = d["id"]
+            chain = _chain(d)
+            strict_ancs = chain[:-1]
+
+            # 1. Non-rigid ancestor rejection (Rev 4 P0-2)
+            for anc in strict_ancs:
+                for aop in anc["operators"]:
+                    if _is_non_rigid_geom_op(aop):
+                        raise SpecError(
+                            f"non-rigid-ancestor-unsupported: detail {did!r} cannot inherit from ancestor {anc['id']!r} "
+                            f"using non-rigid operator {aop['kind']!r}",
+                            code="non-rigid-ancestor-unsupported",
+                        )
+
+            # 2. Wrap + rotation exclusion across ancestor/descendant chains (Contract B)
+            chain_has_wrap = any(_is_wrap_op(op) for node in chain for op in node["operators"])
+            chain_has_rot = any(op["kind"] == "pivot_rotate" for node in chain for op in node["operators"])
+            if chain_has_wrap and chain_has_rot:
+                raise SpecError(
+                    f"wrap-with-rotation-unsupported: detail chain ending at {did!r} combines wrap_drift/oscillate(wrap=true) with pivot_rotate",
+                    code="wrap-with-rotation-unsupported",
+                )
+
+            # 3. Promotion under non-normal strict ancestor rejection (Contract D, Rev 4 P0-3)
+            if d["promote_to_layer"]:
+                for anc in strict_ancs:
+                    if anc["blend_mode"] != "normal":
+                        raise SpecError(
+                            f"promote-under-non-normal-blend: cannot promote detail {did!r} under ancestor {anc['id']!r} "
+                            f"with blend_mode={anc['blend_mode']!r}",
+                            code="promote-under-non-normal-blend",
+                        )
+
+            # 4. Indexed mode per-frame opacity validation (node-local/relative AND ancestor-folded, Rev 4 P0-5/B4)
+            if color_mode == "indexed":
+                # Find nearest promoted-or-layer ancestor index `r`
+                r_idx = 0
+                for ci in range(len(strict_ancs) - 1, -1, -1):
+                    if ci == 0 or strict_ancs[ci].get("promote_to_layer"):
+                        r_idx = ci
+                        break
+                node_pulses = [
+                    _sample_opacity_pulse_series(node["operators"], n_frames) or ([255] * n_frames)
+                    for node in chain
+                ]
+                for fi in range(n_frames):
+                    # (a) Node's own sampled cel & local opacity
+                    own_cop = node_pulses[-1][fi]
+                    if 0 < own_cop < 255:
+                        raise SpecError(
+                            f"detail {did!r}: opacity_pulse samples partial cel opacity {own_cop} at frame {fi} in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                    own_eff = int(_mul_un8(np.int32(d["opacity"]), np.int32(own_cop)))
+                    if 0 < own_eff < 255:
+                        raise SpecError(
+                            f"detail {did!r}: local effective opacity {own_eff} at frame {fi} is partial in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                    # (b) Relative opacity from nearest promoted-or-layer ancestor R (so opacity=0 ancestor can't hide partial child!)
+                    rel_op = _fold_mul_un8([node["opacity"] for node in chain[r_idx + 1 :]])
+                    rel_cop = _fold_mul_un8([node_pulses[ci][fi] for ci in range(r_idx + 1, len(chain))])
+                    rel_eff = int(_mul_un8(np.int32(rel_op), np.int32(rel_cop)))
+                    if 0 < rel_eff < 255:
+                        raise SpecError(
+                            f"detail {did!r}: relative effective opacity {rel_eff} at frame {fi} is partial in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                    # (c) Full ancestor-folded effective opacity
+                    full_op = _fold_mul_un8([node["opacity"] for node in chain])
+                    full_cop = _fold_mul_un8([node_pulses[ci][fi] for ci in range(len(chain))])
+                    full_eff = int(_mul_un8(np.int32(full_op), np.int32(full_cop)))
+                    if 0 < full_eff < 255:
+                        raise SpecError(
+                            f"detail {did!r}: ancestor-folded effective opacity {full_eff} at frame {fi} is partial in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
 
     obj["layers"] = norm_layers
     return obj
@@ -388,18 +1331,15 @@ def _render_fog_base(ld: Dict[str, Any], width: int, height: int) -> np.ndarray:
     wisp_scale = max(1, int(ld.get("wisp_scale", 2)))
 
     yy, xx = np.mgrid[0:height, 0:width]
-    # Strictly integer horizontal wave frequencies so `np.roll` wraps with 0 seam!
     theta_x = 2.0 * math.pi * (xx.astype(np.float64) / float(max(1, width)))
     p1 = (seed * 0.73) % (2.0 * math.pi)
     p2 = (seed * 1.91 + 0.8) % (2.0 * math.pi)
     p3 = (seed * 3.17 + 1.4) % (2.0 * math.pi)
 
     y_norm = (yy.astype(np.float64) - band_y) / band_h
-    # Smooth vertical bell envelope concentrated inside [band_y, band_y + band_h]
     in_band = np.clip(1.0 - np.abs(y_norm - 0.5) * 2.0, 0.0, 1.0)
     vert_env = in_band * in_band * (3.0 - 2.0 * in_band)
 
-    # Layered horizontal periodic wisps
     w1 = 0.5 + 0.5 * np.sin(wisp_scale * theta_x + 0.14 * yy + p1)
     w2 = 0.5 + 0.5 * np.sin((wisp_scale * 2) * theta_x - 0.23 * yy + p2)
     w3 = 0.5 + 0.5 * np.cos((wisp_scale * 3) * theta_x + 0.31 * yy + p3)
@@ -479,7 +1419,6 @@ def _render_particles_frames(ld: Dict[str, Any], width: int, height: int, n_fram
     y0 = rng.integers(0, max(1, height), size=count)
     phases = rng.uniform(0.0, 2.0 * math.pi, size=count)
     wobble_amp = rng.integers(0, 3, size=count)
-    # Integer loop-exact displacements per particle (so t=1 wraps cleanly to t=0!)
     vx = np.where(drift_x != 0, drift_x, 0)
     vy = np.where(drift_y != 0, drift_y, 0)
 
@@ -518,12 +1457,60 @@ def _apply_wave_sway_rgba(
     wavelength_px: float = 24.0,
     cycles_per_loop: int = 1,
     phase_rad: float = 0.0,
+    bbox_normalize: bool = False,
 ) -> np.ndarray:
-    """Harmonic scanline sway on an `(H, W, 4)` RGBA layer with exact loop closure."""
+    """Harmonic scanline sway on an `(H, W, 4)` RGBA layer/detail with exact loop closure."""
     h, w = arr.shape[:2]
     out = np.zeros_like(arr)
     u_t = float(frame_idx) / float(max(1, n_frames))
     lock_n = max(1, int(anchor_lock_lines))
+
+    if bbox_normalize:
+        ys, xs = np.nonzero(arr[..., 3] > 0)
+        if not len(ys):
+            return out
+        x0, x1 = int(xs.min()), int(xs.max())
+        y0, y1 = int(ys.min()), int(ys.max())
+        if axis == "x":
+            span = float(max(1, (y1 - y0 + 1) - lock_n))
+            for y in range(h):
+                if y < y0 or y > y1:
+                    continue
+                if anchor_edge == "bottom":
+                    u = max(0.0, float((y1 - lock_n + 1) - y) / span)
+                else:
+                    u = max(0.0, float(y - (y0 + lock_n - 1)) / span)
+                local_pos = float(y - y0)
+                sh = _r_half_away(
+                    amplitude_px * u * math.sin(2.0 * math.pi * (local_pos / max(1.0, wavelength_px) - cycles_per_loop * u_t) + phase_rad)
+                )
+                if sh == 0:
+                    out[y] = arr[y]
+                elif sh > 0 and sh < w:
+                    out[y, sh:] = arr[y, : w - sh]
+                elif sh < 0 and (-sh) < w:
+                    out[y, : w + sh] = arr[y, -sh:]
+        else:
+            span = float(max(1, (x1 - x0 + 1) - lock_n))
+            for x in range(w):
+                if x < x0 or x > x1:
+                    continue
+                if anchor_edge == "right":
+                    u = max(0.0, float((x1 - lock_n + 1) - x) / span)
+                else:
+                    u = max(0.0, float(x - (x0 + lock_n - 1)) / span)
+                local_pos = float(x - x0)
+                sh = _r_half_away(
+                    amplitude_px * u * math.sin(2.0 * math.pi * (local_pos / max(1.0, wavelength_px) - cycles_per_loop * u_t) + phase_rad)
+                )
+                if sh == 0:
+                    out[:, x] = arr[:, x]
+                elif sh > 0 and sh < h:
+                    out[sh:, x] = arr[: h - sh, x]
+                elif sh < 0 and (-sh) < h:
+                    out[: h + sh, x] = arr[-sh:, x]
+        return out
+
     if axis == "x":
         for y in range(h):
             if anchor_edge == "bottom":
@@ -553,30 +1540,576 @@ def _apply_wave_sway_rgba(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Sub-Layer Detail Extraction, Deterministic Backfill, Timing & Indexing
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _DetailNode:
+    spec: Dict[str, Any]
+    id: str
+    parent_id: str
+    z_sub: int
+    decl_idx: int
+    is_standalone: bool
+    promote_to_layer: bool
+    has_local_visual_effect: bool = False
+    has_vacating_extracted_descendant: bool = False
+    vacates_parent: bool = False
+    is_stationary_passthrough: bool = False
+    raw_rest_frames: List[np.ndarray] = field(default_factory=list)
+    owned_masks: List[np.ndarray] = field(default_factory=list)
+
+
+def _compute_claim_mask(
+    d: Dict[str, Any],
+    src_buf: np.ndarray,
+    *,
+    bdir: Optional[Path],
+) -> np.ndarray:
+    """Compute Contract C pixel claim mask on `src_buf`; transparent pixels are NEVER extracted."""
+    lh, lw = src_buf.shape[:2]
+    mask_bool: Optional[np.ndarray] = None
+    if d.get("mask") is not None:
+        mask_bool = build_mask_from_spec(d["mask"], lw, lh, base_dir=bdir) > 0
+
+    pixels_bool: Optional[np.ndarray] = None
+    if d.get("pixels") is not None:
+        pixels_bool = np.zeros((lh, lw), dtype=bool)
+        for px, py in d["pixels"]:
+            ix, iy = int(px), int(py)
+            if not (0 <= ix < lw and 0 <= iy < lh):
+                raise SpecError(
+                    f"coord-out-of-bounds: detail {d['id']!r} pixel ({ix}, {iy}) outside layer bounds {lw}x{lh}",
+                    code="coord-out-of-bounds",
+                )
+            pixels_bool[iy, ix] = True
+
+    if mask_bool is not None and pixels_bool is not None:
+        spatial_bool = mask_bool | pixels_bool
+    elif mask_bool is not None:
+        spatial_bool = mask_bool
+    elif pixels_bool is not None:
+        spatial_bool = pixels_bool
+    else:
+        spatial_bool = np.ones((lh, lw), dtype=bool)
+
+    if d.get("colors") is not None:
+        tol = int(d.get("color_tolerance", 0))
+        rgb = src_buf[..., :3].astype(np.int16)
+        color_bool = np.zeros((lh, lw), dtype=bool)
+        for col in d["colors"]:
+            cr, cg, cb, _ = parse_rgba(col, label=f"{d['id']}.colors")
+            diff = np.maximum(
+                np.maximum(np.abs(rgb[..., 0] - cr), np.abs(rgb[..., 1] - cg)),
+                np.abs(rgb[..., 2] - cb),
+            )
+            color_bool |= diff <= tol
+    else:
+        color_bool = np.ones((lh, lw), dtype=bool)
+
+    return spatial_bool & color_bool & (src_buf[..., 3] > 0)
+
+
+def _render_standalone_detail_frames(
+    d: Dict[str, Any],
+    lw: int,
+    lh: int,
+    raw_count: int,
+    *,
+    bdir: Optional[Path],
+) -> List[np.ndarray]:
+    """Render standalone `source` or `color` detail into `(lh, lw, 4)` clipped rest buffer(s) (Contract C)."""
+    did = d["id"]
+    if d.get("source") is not None:
+        src_rel = str(d["source"])
+        p = resolve_contained_file(bdir, src_rel, bdir, bdir, max_leading_up=0) if bdir is not None else Path(src_rel)
+        if p.suffix.lower() == ".pgrid":
+            loaded_list = [_load_pgrid_rgba(p)[0]]
+        else:
+            loaded_list = [_load_rgba_image(p, lw, lh, resize_mode="none")]
+        out_frames: List[np.ndarray] = []
+        off = d.get("offset")
+        ox, oy = (int(off[0]), int(off[1])) if off is not None else (0, 0)
+        for ri in range(raw_count):
+            src_arr = loaded_list[ri % len(loaded_list)]
+            sh, sw = src_arr.shape[:2]
+            if off is None and (sw, sh) != (lw, lh):
+                raise SpecError(
+                    f"detail {did!r}: standalone source {p.name!r} is {sw}x{sh}, expected {lw}x{lh} (or specify 'offset')",
+                    code="invalid-spec-field",
+                )
+            buf = np.zeros((lh, lw, 4), dtype=np.uint8)
+            sx0, sy0 = max(0, -ox), max(0, -oy)
+            dx0, dy0 = max(0, ox), max(0, oy)
+            cw, ch = min(sw - sx0, lw - dx0), min(sh - sy0, lh - dy0)
+            if cw > 0 and ch > 0:
+                buf[dy0 : dy0 + ch, dx0 : dx0 + cw] = src_arr[sy0 : sy0 + ch, sx0 : sx0 + cw]
+
+            # Optional clipping by mask / pixels / colors
+            if d.get("mask") is not None or d.get("pixels") is not None:
+                clip_u8 = (
+                    build_mask_from_spec(d["mask"], lw, lh, base_dir=bdir).copy()
+                    if d.get("mask") is not None
+                    else np.zeros((lh, lw), dtype=np.uint8)
+                )
+                if d.get("pixels") is not None:
+                    for px, py in d["pixels"]:
+                        ix, iy = int(px), int(py)
+                        if not (0 <= ix < lw and 0 <= iy < lh):
+                            raise SpecError(
+                                f"coord-out-of-bounds: detail {did!r} pixel ({ix}, {iy}) outside {lw}x{lh}",
+                                code="coord-out-of-bounds",
+                            )
+                        clip_u8[iy, ix] = 255
+                buf = apply_mask_to_rgba(buf, clip_u8)
+            if d.get("colors") is not None:
+                tol = int(d.get("color_tolerance", 0))
+                rgb = buf[..., :3].astype(np.int16)
+                c_keep = np.zeros((lh, lw), dtype=bool)
+                for col in d["colors"]:
+                    cr, cg, cb, _ = parse_rgba(col, label=f"{did}.colors")
+                    diff = np.maximum(
+                        np.maximum(np.abs(rgb[..., 0] - cr), np.abs(rgb[..., 1] - cg)),
+                        np.abs(rgb[..., 2] - cb),
+                    )
+                    c_keep |= diff <= tol
+                buf[~c_keep] = 0
+            out_frames.append(buf)
+        return out_frames
+
+    # Standalone solid `color` fill
+    rgba_c = parse_rgba(d["color"], label=f"{did}.color")
+    clip_u8 = (
+        build_mask_from_spec(d["mask"], lw, lh, base_dir=bdir).copy()
+        if d.get("mask") is not None
+        else np.zeros((lh, lw), dtype=np.uint8)
+    )
+    if d.get("pixels") is not None:
+        for px, py in d["pixels"]:
+            ix, iy = int(px), int(py)
+            if not (0 <= ix < lw and 0 <= iy < lh):
+                raise SpecError(
+                    f"coord-out-of-bounds: detail {did!r} pixel ({ix}, {iy}) outside {lw}x{lh}",
+                    code="coord-out-of-bounds",
+                )
+            clip_u8[iy, ix] = 255
+    buf = np.zeros((lh, lw, 4), dtype=np.uint8)
+    sel = clip_u8 > 0
+    buf[sel] = rgba_c
+    buf = apply_mask_to_rgba(buf, clip_u8)
+    return [buf.copy() for _ in range(raw_count)]
+
+
+def _compute_neighbor_backfill(
+    vmask: np.ndarray,
+    seed_buf: np.ndarray,
+    *,
+    max_passes: int = 16,
+) -> np.ndarray:
+    """Synchronous multi-pass 8-neighbor cardinal-first mode dilation backfill (Contract C)."""
+    lh, lw = seed_buf.shape[:2]
+    work = seed_buf.copy()
+    remaining = vmask.copy()
+    for _ in range(max_passes):
+        ys, xs = np.nonzero(remaining)
+        if not len(ys):
+            break
+        updates: List[Tuple[int, int, Tuple[int, int, int, int]]] = []
+        for py, px in zip(ys.tolist(), xs.tolist()):
+            counts: Dict[Tuple[int, int, int, int], int] = {}
+            first_idx: Dict[Tuple[int, int, int, int], int] = {}
+            for ni, (dx, dy) in enumerate(_NEIGHBORS_8):
+                nx, ny = px + dx, py + dy
+                if 0 <= nx < lw and 0 <= ny < lh:
+                    if int(work[ny, nx, 3]) > 0:
+                        col = (int(work[ny, nx, 0]), int(work[ny, nx, 1]), int(work[ny, nx, 2]), int(work[ny, nx, 3]))
+                        counts[col] = counts.get(col, 0) + 1
+                        if col not in first_idx:
+                            first_idx[col] = ni
+            if counts:
+                best_col = min(counts.keys(), key=lambda c: (-counts[c], first_idx[c]))
+                updates.append((py, px, best_col))
+        if not updates:
+            break
+        for py, px, col in updates:
+            work[py, px] = col
+            remaining[py, px] = False
+    return work[vmask]
+
+
+def _compute_backfill(
+    d: Dict[str, Any],
+    vmask: np.ndarray,
+    seed_buf: np.ndarray,
+    *,
+    bdir: Optional[Path],
+) -> np.ndarray:
+    """Compute deterministic backfill RGBA values at `vmask` coordinates."""
+    mode = d.get("backfill")
+    if mode is None:
+        mode = "neighbor" if (bool(d.get("operators")) or bool(d.get("promote_to_layer"))) else "transparent"
+    count = int(vmask.sum())
+    if count == 0:
+        return np.zeros((0, 4), dtype=np.uint8)
+    if mode == "transparent":
+        return np.zeros((count, 4), dtype=np.uint8)
+    if mode == "solid":
+        col = parse_rgba(d["backfill_color"], label=f"{d['id']}.backfill_color")
+        out = np.empty((count, 4), dtype=np.uint8)
+        out[...] = col
+        return out
+    if mode == "underpaint":
+        lh, lw = seed_buf.shape[:2]
+        src_rel = str(d["underpaint_source"])
+        p = resolve_contained_file(bdir, src_rel, bdir, bdir, max_leading_up=0) if bdir is not None else Path(src_rel)
+        up_arr = _load_pgrid_rgba(p)[0] if p.suffix.lower() == ".pgrid" else _load_rgba_image(p, lw, lh, resize_mode="none")
+        if up_arr.shape[:2] != (lh, lw):
+            raise SpecError(
+                f"detail {d['id']!r}: underpaint_source {p.name!r} is {up_arr.shape[1]}x{up_arr.shape[0]}, expected {lw}x{lh}",
+                code="invalid-spec-field",
+            )
+        return up_arr[vmask].copy()
+    if mode == "neighbor":
+        return _compute_neighbor_backfill(vmask, seed_buf, max_passes=16)
+    raise SpecError(f"unsupported backfill mode {mode!r}", code="invalid-spec-field")
+
+
+def _rgba_to_indexed_strict(
+    rgba: np.ndarray,
+    palette: Sequence[RGB],
+    *,
+    label: str,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Quantize RGBA frame to locked palette strictly preserving transparent slot `0` (`-1`) and rejecting `1..254` alpha."""
+    arr = np.asarray(rgba, dtype=np.uint8)
+    a = arr[..., 3]
+    if bool(((a > 0) & (a < 255)).any()):
+        raise SpecError(
+            f"{label}: partial alpha (1..254) cannot be silently quantized in 'indexed' mode; use color_mode='rgba'",
+            code="alpha-loss-in-indexed-mode",
+        )
+    idx = np.full(arr.shape[:2], -1, dtype=np.int16)
+    opaque = a == 255
+    if opaque.any():
+        idx[opaque] = nearest_indices(arr[..., :3][opaque], palette)
+    snapped_rgba = indexed_to_rgba(idx, palette)
+    return snapped_rgba, idx
+
+
+def _finalize_emitted_layer_timing(
+    *,
+    asset_kind: str,
+    layer_id: str,
+    emitted_opacity: int,
+    final_frames_rgba: Sequence[np.ndarray],
+    final_frames_indexed: Optional[Sequence[np.ndarray]],
+    eff_cel_opacities: Optional[Sequence[int]],
+    explicit_static_false: bool = False,
+) -> Tuple[bool, List[np.ndarray], Optional[List[np.ndarray]], int, Optional[List[int]], Optional[str]]:
+    """Return `(is_static, out_rgba, out_idx, out_opacity, out_cel_opacities, warning)` (Rev 4.1 Fix A Option B).
+
+    Authoritative Option-B contract:
+    - `is_static=True` ALWAYS collapses to `len(out_rgba) == 1` (`len(out_idx) == 1` if indexed) and `out_cel_opacities=None`.
+    - `is_static=False` ALWAYS retains all `n_frames` buffers.
+    """
+    n = len(final_frames_rgba)
+    if asset_kind == "static" or n <= 1:
+        warn = (
+            f"static-override-ignored-single-frame: layer {layer_id!r} declared static=false on a 1-frame static scene; exported as static=True."
+            if explicit_static_false
+            else None
+        )
+        if eff_cel_opacities is not None and len(eff_cel_opacities) >= 1:
+            emitted_opacity = int(_mul_un8(np.int32(emitted_opacity), np.int32(eff_cel_opacities[0])))
+        out_rgba = [final_frames_rgba[0]]
+        out_idx = [final_frames_indexed[0]] if final_frames_indexed is not None else None
+        return True, out_rgba, out_idx, int(emitted_opacity), None, warn
+
+    if explicit_static_false:
+        return (
+            False,
+            list(final_frames_rgba),
+            list(final_frames_indexed) if final_frames_indexed is not None else None,
+            int(emitted_opacity),
+            list(eff_cel_opacities) if eff_cel_opacities is not None else None,
+            None,
+        )
+
+    if eff_cel_opacities is not None and any(int(c) != 255 for c in eff_cel_opacities):
+        return (
+            False,
+            list(final_frames_rgba),
+            list(final_frames_indexed) if final_frames_indexed is not None else None,
+            int(emitted_opacity),
+            list(eff_cel_opacities),
+            None,
+        )
+
+    f0 = final_frames_rgba[0]
+    if all(np.array_equal(fk, f0) for fk in final_frames_rgba[1:]):
+        out_idx = [final_frames_indexed[0]] if final_frames_indexed is not None else None
+        return True, [f0], out_idx, int(emitted_opacity), None, None
+
+    return (
+        False,
+        list(final_frames_rgba),
+        list(final_frames_indexed) if final_frames_indexed is not None else None,
+        int(emitted_opacity),
+        list(eff_cel_opacities) if eff_cel_opacities is not None else None,
+        None,
+    )
+
+
+def _apply_dither_cfg_to_frames(
+    frames: Sequence[np.ndarray],
+    dither_cfg: Dict[str, Any],
+    uv_shifts: Sequence[Tuple[int, int]],
+) -> List[np.ndarray]:
+    from .dither import apply_ordered_dither_rgba
+
+    matrix_size = int(dither_cfg.get("matrix", 4))
+    levels = int(dither_cfg.get("levels", 4))
+    strength = float(dither_cfg.get("strength", 1.0))
+    dither_alpha = bool(dither_cfg.get("dither_alpha", False))
+    anchor_uv = bool(dither_cfg.get("anchor_uv", True))
+    pal_d = _resolve_scene_palette(dither_cfg.get("palette"))
+    return [
+        apply_ordered_dither_rgba(
+            fa,
+            matrix_size=matrix_size,
+            levels=levels,
+            strength=strength,
+            palette=pal_d,
+            dither_alpha=dither_alpha,
+            uv_offset=uv_shifts[fi] if anchor_uv else (0, 0),
+        )
+        for fi, fa in enumerate(frames)
+    ]
+
+
+def _run_node_rest_and_rigid(
+    *,
+    raw_frames_n: List[np.ndarray],
+    ops: Sequence[Dict[str, Any]],
+    dither_cfg: Optional[Dict[str, Any]],
+    is_detail: bool,
+    synchronized: bool = False,
+    explicit_pixels: Optional[Sequence[Tuple[int, int]]] = None,
+) -> Dict[str, Any]:
+    """Execute Contract B 4-phase local operator pipeline identically on whole layers and sub-details."""
+    n_frames = len(raw_frames_n)
+    lh, lw = raw_frames_n[0].shape[:2]
+
+    # Separate operator subsets while preserving declared order within each phase
+    appear_ops = [op for op in ops if _is_appear_op(op)]
+    non_rigid_ops = [op for op in ops if _is_non_rigid_geom_op(op)]
+    rigid_ops = [op for op in ops if op["kind"] in _RIGID_OP_KINDS]
+
+    # Phase 3: Local cel opacities
+    local_cel_opacities = _sample_opacity_pulse_series(ops, n_frames)
+
+    # Phase 4: Local rigid transforms composed in declared order (M_local = M_m ∘ ... ∘ M_1)
+    # Pivot resolves from frame 0's rest pose for named pivots (stable rest-pose bounds!)
+    m_local_list: List[_Rigid2D] = []
+    has_any_rotation = False
+    for fi in range(n_frames):
+        m_loc = _Rigid2D()
+        for rop in rigid_ops:
+            m_op = _op_to_rigid_2d(rop, fi, n_frames, raw_frames_n[0])
+            m_loc = m_op.compose(m_loc)
+        if abs(math.remainder(m_loc.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL:
+            has_any_rotation = True
+        m_local_list.append(m_loc)
+
+    uv_shifts: List[Tuple[int, int]] = [
+        (0, 0) if abs(math.remainder(m.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL else (_r_half_away(m.tx), _r_half_away(m.ty))
+        for m in m_local_list
+    ]
+
+    # Determine whole-layer anchor_uv=False screen-space dithering compatibility (tests/test_scene.py:194-205)
+    defer_screen_dither = (
+        (not is_detail)
+        and (not has_any_rotation)
+        and (
+            (dither_cfg is not None and dither_cfg.get("anchor_uv") is False)
+            or any(op["kind"] == "dither_pulse" and op.get("anchor_uv") is False for op in appear_ops)
+        )
+    )
+
+    # Phase 1: Rest-pose appearance ops (`rest_appear_buf[fi]`)
+    rest_appear = [fa.copy() for fa in raw_frames_n]
+    from .dither import apply_scene_ambient_operator
+
+    for aop in appear_ops:
+        akind = aop["kind"]
+        if akind == "dither_pulse" and defer_screen_dither and aop.get("anchor_uv") is False:
+            continue  # deferred to post-shift screen space on whole layer
+        if akind in ("dither_pulse", "palette_cycle", "ramp_shift"):
+            # In rest space, Bayer UVs are naturally anchored at (0, 0)
+            rest_appear = apply_scene_ambient_operator(rest_appear, aop, uv_shifts=[(0, 0)] * n_frames)
+        elif akind == "brightness_pulse":
+            rest_appear = [
+                _apply_brightness_pulse_rgba(rest_appear[fi], frame_idx=fi, n_frames=n_frames, op=aop)
+                for fi in range(n_frames)
+            ]
+        elif akind == "pixel_pulse":
+            rest_appear = [
+                _apply_pixel_pulse_rgba(
+                    rest_appear[fi],
+                    frame_idx=fi,
+                    n_frames=n_frames,
+                    op=aop,
+                    synchronized=synchronized,
+                    explicit_pixels=explicit_pixels,
+                )
+                for fi in range(n_frames)
+            ]
+
+    if dither_cfg is not None and not defer_screen_dither:
+        # Applied in rest pose so Bayer pattern stays locked across both translation and rotation!
+        rest_appear = _apply_dither_cfg_to_frames(rest_appear, dither_cfg, [(0, 0)] * n_frames)
+
+    # Phase 2: Rest-pose non-rigid geometric ops (`rest_post_buf[fi]` AND un-pulsed `geom_rest_buf[fi]`)
+    rest_post = [fa.copy() for fa in rest_appear]
+    geom_rest = [fa.copy() for fa in raw_frames_n]
+    for nop in non_rigid_ops:
+        nkind = nop["kind"]
+        if nkind == "wave_sway":
+            bbox_norm = bool(nop.get("bbox_normalize", True if is_detail else False))
+            rest_post = [
+                _apply_wave_sway_rgba(
+                    rest_post[fi],
+                    frame_idx=fi,
+                    n_frames=n_frames,
+                    axis=str(nop.get("axis", "x")),
+                    anchor_edge=str(nop.get("anchor_edge", "bottom")),
+                    anchor_lock_lines=int(nop.get("anchor_lock_lines", 2)),
+                    amplitude_px=float(nop.get("amplitude_px", 2.0)),
+                    wavelength_px=float(nop.get("wavelength_px", 24.0)),
+                    cycles_per_loop=max(1, int(nop.get("cycles_per_loop", 1))),
+                    phase_rad=float(nop.get("phase_rad", 0.0)),
+                    bbox_normalize=bbox_norm,
+                )
+                for fi in range(n_frames)
+            ]
+            if is_detail:
+                geom_rest = [
+                    _apply_wave_sway_rgba(
+                        geom_rest[fi],
+                        frame_idx=fi,
+                        n_frames=n_frames,
+                        axis=str(nop.get("axis", "x")),
+                        anchor_edge=str(nop.get("anchor_edge", "bottom")),
+                        anchor_lock_lines=int(nop.get("anchor_lock_lines", 2)),
+                        amplitude_px=float(nop.get("amplitude_px", 2.0)),
+                        wavelength_px=float(nop.get("wavelength_px", 24.0)),
+                        cycles_per_loop=max(1, int(nop.get("cycles_per_loop", 1))),
+                        phase_rad=float(nop.get("phase_rad", 0.0)),
+                        bbox_normalize=bbox_norm,
+                    )
+                    for fi in range(n_frames)
+                ]
+        elif nkind == "pixel_pulse":
+            rest_post = [
+                _apply_pixel_pulse_rgba(
+                    rest_post[fi],
+                    frame_idx=fi,
+                    n_frames=n_frames,
+                    op=nop,
+                    synchronized=synchronized,
+                    explicit_pixels=explicit_pixels,
+                )
+                for fi in range(n_frames)
+            ]
+            if is_detail:
+                geom_rest = [
+                    _apply_pixel_pulse_rgba(
+                        geom_rest[fi],
+                        frame_idx=fi,
+                        n_frames=n_frames,
+                        op=nop,
+                        synchronized=synchronized,
+                        explicit_pixels=explicit_pixels,
+                    )
+                    for fi in range(n_frames)
+                ]
+
+    # Single-pass local rasterization
+    local_frames = [_rasterize_rigid_2d(rest_post[fi], m_local_list[fi], lw, lh) for fi in range(n_frames)]
+
+    # Post-shift screen-space dithering ONLY when whole layer opted into anchor_uv=False without rotation
+    if defer_screen_dither:
+        for aop in appear_ops:
+            if aop["kind"] == "dither_pulse" and aop.get("anchor_uv") is False:
+                local_frames = apply_scene_ambient_operator(local_frames, aop, uv_shifts=uv_shifts)
+        if dither_cfg is not None:
+            local_frames = _apply_dither_cfg_to_frames(local_frames, dither_cfg, uv_shifts)
+
+    # Geometry-only rasterized local motion flag (Rev 4.1 Fix B)
+    has_geom_local = False
+    if is_detail and n_frames >= 2:
+        geom_local_frames = [_rasterize_rigid_2d(geom_rest[fi], m_local_list[fi], lw, lh) for fi in range(n_frames)]
+        g0 = geom_local_frames[0]
+        has_geom_local = any(not np.array_equal(geom_local_frames[fi], g0) for fi in range(1, n_frames))
+
+    return {
+        "rest_appear": rest_appear,
+        "rest_post": rest_post,
+        "local_frames": local_frames,
+        "local_cel_opacities": local_cel_opacities,
+        "m_local": m_local_list,
+        "uv_shifts": uv_shifts,
+        "has_geom_local_motion": has_geom_local,
+    }
+
+
+def _bbox_of_rgba(arr: np.ndarray) -> List[int]:
+    ys, xs = np.nonzero(arr[..., 3] > 0)
+    if not len(ys):
+        return [0, 0, 0, 0]
+    x0, x1 = int(xs.min()), int(xs.max())
+    y0, y1 = int(ys.min()), int(ys.max())
+    return [x0, y0, x1 - x0 + 1, y1 - y0 + 1]
+
+
 def render_scene_layers(
     spec: Dict[str, Any],
     *,
     base_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
-    """Render all layers in a validated `pixelsmith-scene/1` spec into `PackageLayerSpec`s."""
+    """Render all layers (and sub-layer details) in a validated `pixelsmith-scene/1` spec into `PackageLayerSpec`s."""
     width = int(spec["canvas"]["width"])
     height = int(spec["canvas"]["height"])
     n_frames = int(spec["frames"])
     asset_kind = str(spec["asset_kind"])
+    color_mode = str(spec["color_mode"])
+    palette = spec.get("_resolved_palette")
     bdir = Path(base_dir).resolve() if base_dir is not None else None
 
     pkg_layers: List[PackageLayerSpec] = []
-    # Keep per-layer motion metadata for scene temporal QA (dither-shimmer / loop-seam)
     layer_meta: List[Dict[str, Any]] = []
+    scene_warnings: List[str] = []
+
+    # Telemetry dicts for Stage 4 QA (Contracts B, D, F)
+    rest_appear_detail_frames: Dict[str, List[np.ndarray]] = {}
+    has_geom_local_motion: Dict[str, bool] = {}
+    local_detail_frames: Dict[str, List[np.ndarray]] = {}
+    world_detail_frames: Dict[str, List[np.ndarray]] = {}
+    detail_cel_opacities: Dict[str, Optional[List[int]]] = {}
+    detail_meta: Dict[str, Dict[str, Any]] = {}
+    parent_pre_detail_frames: Dict[str, List[np.ndarray]] = {}
+
+    any_promoted_in_scene = False
 
     for ld in sorted(spec["layers"], key=lambda it: int(it["z"])):
         kind = ld["kind"]
         lid = ld["id"]
         ops: List[Dict[str, Any]] = list(ld.get("operators") or [])
-        has_temporal_ops = bool(ops) and n_frames > 1
         dither_cfg = ld.get("dither")
+        details_spec: List[Dict[str, Any]] = list(ld.get("details") or [])
 
-        frames_idx: Optional[List[np.ndarray]] = None
         if kind == "solid":
             rgba_c = parse_rgba(ld.get("color", [0, 0, 0, 255]), label=f"{lid}.color")
             base = np.empty((height, width, 4), dtype=np.uint8)
@@ -595,13 +2128,12 @@ def render_scene_layers(
             if not isinstance(src, str) or not src.strip():
                 raise SpecError(f"pgrid layer {lid!r} requires 'source'", code="invalid-spec-field")
             p = resolve_contained_file(bdir, src, bdir, bdir, max_leading_up=0) if bdir is not None else Path(src)
-            rgba_g, idx_g = _load_pgrid_rgba(p)
+            rgba_g, _ = _load_pgrid_rgba(p)
             raw_frames = [rgba_g]
-            frames_idx = [idx_g]
         elif kind == "sprite":
             if isinstance(ld.get("sources"), list) and ld["sources"]:
                 raw_frames = []
-                for si, sp in enumerate(ld["sources"]):
+                for sp in ld["sources"]:
                     p = resolve_contained_file(bdir, sp, bdir, bdir, max_leading_up=0) if bdir is not None else Path(sp)
                     if p.suffix.lower() == ".pgrid":
                         ra, _ = _load_pgrid_rgba(p)
@@ -649,163 +2181,614 @@ def render_scene_layers(
         else:
             raise SpecError(f"unsupported scene layer kind {kind!r}", code="invalid-spec-field")
 
-        # Determine whether this layer is static across frames or animated
-        is_animated_layer = (
-            asset_kind == "animated"
-            and (
-                len(raw_frames) > 1
-                or has_temporal_ops
-                or ld.get("static") is False
-            )
-        )
-        if ld.get("static") is True and len(raw_frames) == 1 and not has_temporal_ops:
-            is_animated_layer = False
-
-        # Expand to full frame list when animated
-        if is_animated_layer:
-            frames_rgba = [raw_frames[fi % len(raw_frames)].copy() for fi in range(n_frames)]
-            if frames_idx is not None:
-                frames_idx = [frames_idx[fi % len(frames_idx)].copy() for fi in range(n_frames)]
-        else:
-            frames_rgba = [raw_frames[0].copy()]
-            if frames_idx is not None:
-                frames_idx = [frames_idx[0].copy()]
-
-        # Optional static mask (applied on full-canvas size before/after ops depending on frame dims)
+        lh, lw = raw_frames[0].shape[:2]
         mask_arr: Optional[np.ndarray] = None
         if ld.get("mask") is not None:
-            mh, mw = frames_rgba[0].shape[:2]
-            mask_arr = build_mask_from_spec(ld["mask"], mw, mh, base_dir=bdir)
+            mask_arr = build_mask_from_spec(ld["mask"], lw, lh, base_dir=bdir)
 
-        cel_opacities: Optional[List[int]] = None
-        per_frame_uv_shift: List[Tuple[int, int]] = [(0, 0) for _ in range(len(frames_rgba))]
+        raw_count = len(raw_frames)
+        parent_post_extract = [rf.copy() for rf in raw_frames]
 
-        # Execute layer temporal operators
-        for op in ops:
-            okind = op["kind"]
-            if okind == "wrap_drift":
-                dx_tot = int(op.get("dx_per_loop", op.get("dx", 0)))
-                dy_tot = int(op.get("dy_per_loop", op.get("dy", 0)))
-                for fi in range(len(frames_rgba)):
-                    u = float(fi) / float(max(1, len(frames_rgba)))
-                    sx = int(round(u * dx_tot))
-                    sy = int(round(u * dy_tot))
-                    if sx != 0:
-                        frames_rgba[fi] = np.roll(frames_rgba[fi], sx, axis=1)
-                    if sy != 0:
-                        frames_rgba[fi] = np.roll(frames_rgba[fi], sy, axis=0)
-                    ox_u, oy_u = per_frame_uv_shift[fi]
-                    per_frame_uv_shift[fi] = (ox_u + sx, oy_u + sy)
-            elif okind == "opacity_pulse":
-                lo = int(max(0, min(255, int(op.get("min_opacity", 140)))))
-                hi = int(max(0, min(255, int(op.get("max_opacity", 255)))))
-                cyc = max(1, int(op.get("cycles_per_loop", 1)))
-                ph = float(op.get("phase_rad", 0.0))
-                cel_opacities = []
-                for fi in range(n_frames):
-                    u = float(fi) / float(max(1, n_frames))
-                    w_val = 0.5 + 0.5 * math.cos(2.0 * math.pi * cyc * u + ph)
-                    cel_opacities.append(int(round(lo + (hi - lo) * w_val)))
-            elif okind == "wave_sway":
-                for fi in range(len(frames_rgba)):
-                    frames_rgba[fi] = _apply_wave_sway_rgba(
-                        frames_rgba[fi],
-                        frame_idx=fi,
-                        n_frames=len(frames_rgba),
-                        axis=str(op.get("axis", "x")),
-                        anchor_edge=str(op.get("anchor_edge", "bottom")),
-                        anchor_lock_lines=int(op.get("anchor_lock_lines", 2)),
-                        amplitude_px=float(op.get("amplitude_px", 2.0)),
-                        wavelength_px=float(op.get("wavelength_px", 24.0)),
-                        cycles_per_loop=max(1, int(op.get("cycles_per_loop", 1))),
-                        phase_rad=float(op.get("phase_rad", 0.0)),
-                    )
-            elif okind == "offset_frames":
-                offs = op.get("offsets") or []
-                for fi in range(len(frames_rgba)):
-                    dx, dy = (int(offs[fi][0]), int(offs[fi][1])) if fi < len(offs) else (0, 0)
-                    if dx != 0 or dy != 0:
-                        fh, fw = frames_rgba[fi].shape[:2]
-                        shifted = np.zeros_like(frames_rgba[fi])
-                        sx0, sy0 = max(0, -dx), max(0, -dy)
-                        dx0, dy0 = max(0, dx), max(0, dy)
-                        cw, ch = min(fw - sx0, fw - dx0), min(fh - sy0, fh - dy0)
-                        if cw > 0 and ch > 0:
-                            shifted[dy0 : dy0 + ch, dx0 : dx0 + cw] = frames_rgba[fi][sy0 : sy0 + ch, sx0 : sx0 + cw]
-                        frames_rgba[fi] = shifted
-                        ox_u, oy_u = per_frame_uv_shift[fi]
-                        per_frame_uv_shift[fi] = (ox_u + dx, oy_u + dy)
-            elif okind in ("dither_pulse", "palette_cycle", "ramp_shift"):
-                # Handled by dither/palette post-pass (extended in R3)
-                try:
-                    from .dither import apply_scene_ambient_operator
-                except ImportError as exc:  # pragma: no cover
-                    raise SpecError(f"operator {okind!r} requires pixelsmith.dither", code="invalid-spec-field") from exc
-                frames_rgba = apply_scene_ambient_operator(
-                    frames_rgba,
-                    op,
-                    uv_shifts=per_frame_uv_shift,
+        # Build detail tree for this layer (Contracts A, C)
+        nodes_by_id: Dict[str, _DetailNode] = {}
+        children_map: Dict[str, List[_DetailNode]] = {lid: []}
+        for di, d in enumerate(details_spec):
+            is_standalone = (d.get("source") is not None) or (d.get("color") is not None)
+            node = _DetailNode(
+                spec=d,
+                id=d["id"],
+                parent_id=d["parent_id"],
+                z_sub=int(d["z_sub"]),
+                decl_idx=di,
+                is_standalone=is_standalone,
+                promote_to_layer=bool(d["promote_to_layer"]),
+            )
+            nodes_by_id[node.id] = node
+            children_map.setdefault(node.id, [])
+        for node in nodes_by_id.values():
+            children_map.setdefault(node.parent_id, []).append(node)
+        for pid_k in children_map:
+            children_map[pid_k].sort(key=lambda nd: (nd.z_sub, nd.decl_idx))
+
+        # Preorder and postorder listings of details
+        preorder_nodes: List[_DetailNode] = []
+
+        def _collect_pre(pid_cur: str) -> None:
+            for ch in children_map.get(pid_cur, []):
+                preorder_nodes.append(ch)
+                _collect_pre(ch.id)
+
+        _collect_pre(lid)
+        postorder_nodes = list(reversed(preorder_nodes))
+
+        # Contract C Step 1: Bottom-up vacates_parent pre-pass
+        for nd in postorder_nodes:
+            ds = nd.spec
+            nd.has_local_visual_effect = (
+                bool(ds.get("operators"))
+                or (not bool(ds["visible"]))
+                or (int(ds["opacity"]) < 255)
+                or (str(ds["blend_mode"]) != "normal")
+                or (ds.get("dither") is not None)
+            )
+            nd.has_vacating_extracted_descendant = any(
+                (not ch.is_standalone) and ch.vacates_parent for ch in children_map.get(nd.id, [])
+            )
+            if nd.is_standalone:
+                nd.vacates_parent = False
+                nd.is_stationary_passthrough = False
+            else:
+                nd.vacates_parent = (
+                    nd.has_local_visual_effect
+                    or nd.promote_to_layer
+                    or nd.has_vacating_extracted_descendant
+                )
+                nd.is_stationary_passthrough = (
+                    nd.vacates_parent and (not nd.has_local_visual_effect) and (not nd.promote_to_layer)
                 )
 
-        # Apply optional declarative Bayer ordered dithering (anchored to per-frame UV shifts!)
-        if dither_cfg is not None:
-            try:
-                from .dither import apply_ordered_dither_rgba
-            except ImportError as exc:  # pragma: no cover
-                raise SpecError("layer.dither requires pixelsmith.dither", code="invalid-spec-field") from exc
-            matrix_size = int(dither_cfg.get("matrix", 4))
-            levels = int(dither_cfg.get("levels", 4))
-            strength = float(dither_cfg.get("strength", 1.0))
-            dither_alpha = bool(dither_cfg.get("dither_alpha", False))
-            anchor_uv = bool(dither_cfg.get("anchor_uv", True))
-            pal_d = _resolve_scene_palette(dither_cfg.get("palette"))
-            frames_rgba = [
-                apply_ordered_dither_rgba(
-                    fa,
-                    matrix_size=matrix_size,
-                    levels=levels,
-                    strength=strength,
-                    palette=pal_d,
-                    dither_alpha=dither_alpha,
-                    uv_offset=per_frame_uv_shift[fi] if anchor_uv else (0, 0),
+        # Prepare standalone buffers up front
+        for nd in preorder_nodes:
+            if nd.is_standalone:
+                nd.raw_rest_frames = _render_standalone_detail_frames(nd.spec, lw, lh, raw_count, bdir=bdir)
+                nd.owned_masks = [(buf[..., 3] > 0) for buf in nd.raw_rest_frames]
+            else:
+                nd.raw_rest_frames = [np.zeros((lh, lw, 4), dtype=np.uint8) for _ in range(raw_count)]
+                nd.owned_masks = [np.zeros((lh, lw), dtype=bool) for _ in range(raw_count)]
+
+        # Contract C Step 2: Top-down disjoint extraction & backfill per raw frame
+        if preorder_nodes:
+            def _extract_tree_frame(pid_cur: str, parent_buf: np.ndarray, ri: int) -> None:
+                all_ch = children_map.get(pid_cur, [])
+                ext_ch = [c for c in all_ch if not c.is_standalone]
+                stand_ch = [c for c in all_ch if c.is_standalone]
+
+                owner = np.full((lh, lw), -1, dtype=np.int32)
+                for ch in ext_ch:
+                    claim = _compute_claim_mask(ch.spec, parent_buf, bdir=bdir)
+                    owner[claim] = ch.decl_idx
+
+                vacate_masks: Dict[int, np.ndarray] = {}
+                vacated_union = np.zeros((lh, lw), dtype=bool)
+                for ch in ext_ch:
+                    owned = owner == ch.decl_idx
+                    ch.owned_masks[ri] = owned
+                    buf = np.zeros((lh, lw, 4), dtype=np.uint8)
+                    buf[owned] = parent_buf[owned]
+                    ch.raw_rest_frames[ri] = buf
+                    if ch.vacates_parent and owned.any():
+                        vacate_masks[ch.decl_idx] = owned
+                        vacated_union |= owned
+
+                if vacated_union.any():
+                    seed_buf = parent_buf.copy()
+                    seed_buf[vacated_union] = 0
+                    for ch in ext_ch:
+                        vmask = vacate_masks.get(ch.decl_idx)
+                        if vmask is None:
+                            continue
+                        if ch.is_stationary_passthrough:
+                            parent_buf[vmask] = 0
+                        else:
+                            parent_buf[vmask] = _compute_backfill(ch.spec, vmask, seed_buf, bdir=bdir)
+
+                for ch in ext_ch:
+                    _extract_tree_frame(ch.id, ch.raw_rest_frames[ri], ri)
+                for sd in stand_ch:
+                    _extract_tree_frame(sd.id, sd.raw_rest_frames[ri], ri)
+
+            for ri in range(raw_count):
+                _extract_tree_frame(lid, parent_post_extract[ri], ri)
+
+        # Contract B Step 3: Evaluate owning layer A_0 rest/rigid transforms
+        layer_raw_n = [parent_post_extract[fi % raw_count].copy() for fi in range(n_frames)]
+        layer_res = _run_node_rest_and_rigid(
+            raw_frames_n=layer_raw_n,
+            ops=ops,
+            dither_cfg=dither_cfg,
+            is_detail=False,
+        )
+        parent_pre_detail_frames[lid] = [f.copy() for f in layer_res["local_frames"]]
+
+        # Track per-node transform/state maps for ancestor inheritance
+        node_m_total: Dict[str, List[_Rigid2D]] = {lid: layer_res["m_local"]}
+        node_world_frames: Dict[str, List[np.ndarray]] = {lid: [f.copy() for f in layer_res["local_frames"]]}
+        node_local_cel_ops: Dict[str, List[int]] = {
+            lid: layer_res["local_cel_opacities"] if layer_res["local_cel_opacities"] is not None else [255] * n_frames
+        }
+        node_local_is_static: Dict[str, bool] = {
+            lid: (
+                all(np.array_equal(layer_res["local_frames"][fi], layer_res["local_frames"][0]) for fi in range(1, n_frames))
+                and all(
+                    m.tx == layer_res["m_local"][0].tx
+                    and m.ty == layer_res["m_local"][0].ty
+                    and m.theta_rad == layer_res["m_local"][0].theta_rad
+                    for m in layer_res["m_local"][1:]
                 )
-                for fi, fa in enumerate(frames_rgba)
+                and all(c == node_local_cel_ops[lid][0] for c in node_local_cel_ops[lid][1:])
+            )
+        }
+        node_anc_chain_static: Dict[str, bool] = {lid: True}
+
+        # Evaluate every detail top-down (pre-order)
+        detail_res_map: Dict[str, Dict[str, Any]] = {}
+        for nd in preorder_nodes:
+            ds = nd.spec
+            d_raw_n = [nd.raw_rest_frames[fi % raw_count].copy() for fi in range(n_frames)]
+            exp_px = [(int(p[0]), int(p[1])) for p in ds["pixels"]] if ds.get("pixels") else None
+            dres = _run_node_rest_and_rigid(
+                raw_frames_n=d_raw_n,
+                ops=ds.get("operators") or [],
+                dither_cfg=ds.get("dither"),
+                is_detail=True,
+                synchronized=bool(ds["synchronized"]),
+                explicit_pixels=exp_px,
+            )
+            detail_res_map[nd.id] = dres
+
+            m_anc = node_m_total[nd.parent_id]
+            m_tot = [m_anc[fi].compose(dres["m_local"][fi]) for fi in range(n_frames)]
+            node_m_total[nd.id] = m_tot
+
+            # Single-pass world rasterization directly from rest_post (NEVER from local_frames!)
+            w_frames = [_rasterize_rigid_2d(dres["rest_post"][fi], m_tot[fi], lw, lh) for fi in range(n_frames)]
+
+            # Contract E pre-composite indexed binary-alpha gate (Rev 4 B4)
+            if color_mode == "indexed":
+                for fi, wf in enumerate(w_frames):
+                    a_ch = wf[..., 3]
+                    if bool(((a_ch > 0) & (a_ch < 255)).any()):
+                        raise SpecError(
+                            f"detail {nd.id!r}: frame {fi} contains partial alpha (1..254) before compositing in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+
+            node_world_frames[nd.id] = w_frames
+            d_cops = dres["local_cel_opacities"]
+            node_local_cel_ops[nd.id] = d_cops if d_cops is not None else [255] * n_frames
+
+            d_loc_static = (
+                all(np.array_equal(dres["local_frames"][fi], dres["local_frames"][0]) for fi in range(1, n_frames))
+                and all(
+                    m.tx == dres["m_local"][0].tx
+                    and m.ty == dres["m_local"][0].ty
+                    and m.theta_rad == dres["m_local"][0].theta_rad
+                    for m in dres["m_local"][1:]
+                )
+                and all(c == node_local_cel_ops[nd.id][0] for c in node_local_cel_ops[nd.id][1:])
+            )
+            node_local_is_static[nd.id] = d_loc_static
+            node_anc_chain_static[nd.id] = node_anc_chain_static[nd.parent_id] and node_local_is_static[nd.parent_id]
+
+            # Record QA telemetry (Contracts B & F)
+            rest_appear_detail_frames[nd.id] = dres["rest_appear"]
+            has_geom_local_motion[nd.id] = bool(dres["has_geom_local_motion"])
+            local_detail_frames[nd.id] = dres["local_frames"]
+            world_detail_frames[nd.id] = w_frames
+            detail_cel_opacities[nd.id] = d_cops
+            detail_meta[nd.id] = {
+                "id": nd.id,
+                "layer_id": lid,
+                "parent_id": nd.parent_id,
+                "scale": ds.get("scale"),
+                "motion_role": ds.get("motion_role"),
+                "motion_kind": ds.get("motion_kind", "any"),
+                "condition": ds.get("condition"),
+                "condition_active": ds.get("condition_active"),
+                "promote_to_layer": nd.promote_to_layer,
+                "synchronized": bool(ds["synchronized"]),
+                "z_sub": nd.z_sub,
+                "decl_idx": nd.decl_idx,
+                "bbox": _bbox_of_rgba(nd.raw_rest_frames[0]),
+                "operators": copy.deepcopy(ds.get("operators") or []),
+                "ancestor_chain_is_static": node_anc_chain_static[nd.id],
+            }
+
+        # Helper to walk chain [ld, A_1, ..., node]
+        def _node_chain_specs(target_id: str) -> List[Dict[str, Any]]:
+            if target_id == lid:
+                return [ld]
+            seq: List[Dict[str, Any]] = []
+            cur = target_id
+            while cur != lid:
+                seq.append(nodes_by_id[cur].spec)
+                cur = nodes_by_id[cur].parent_id
+            seq.append(ld)
+            seq.reverse()
+            return seq
+
+        # Identify emission roots: owning layer `lid` + every promoted detail in depth-first pre-order
+        promoted_nodes = [nd for nd in preorder_nodes if nd.promote_to_layer]
+        if promoted_nodes:
+            any_promoted_in_scene = True
+        emission_roots: List[str] = [lid] + [nd.id for nd in promoted_nodes]
+        emission_root_set: Set[str] = set(emission_roots)
+
+        # Map each non-promoted detail to its nearest promoted-or-layer ancestor
+        nearest_root: Dict[str, str] = {lid: lid}
+        for nd in preorder_nodes:
+            if nd.promote_to_layer:
+                nearest_root[nd.id] = nd.id
+            else:
+                nearest_root[nd.id] = nearest_root[nd.parent_id]
+
+        # Composite non-promoted descendants onto each emission root in depth-first pre-order (Contract D)
+        root_final_frames: Dict[str, List[np.ndarray]] = {}
+        root_eff_vis: Dict[str, bool] = {}
+        root_eff_op: Dict[str, int] = {}
+        root_eff_cel_ops: Dict[str, Optional[List[int]]] = {}
+        root_blend_mode: Dict[str, str] = {}
+
+        for rid in emission_roots:
+            chain_r = _node_chain_specs(rid)
+            root_eff_vis[rid] = all(bool(n["visible"]) for n in chain_r)
+            root_eff_op[rid] = _fold_mul_un8([int(n["opacity"]) for n in chain_r])
+            has_any_cel_pulse = any(
+                any(op["kind"] == "opacity_pulse" for op in (n.get("operators") or []))
+                for n in chain_r
+            )
+            if has_any_cel_pulse:
+                root_eff_cel_ops[rid] = [
+                    _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in chain_r])
+                    for fi in range(n_frames)
+                ]
+            else:
+                root_eff_cel_ops[rid] = None
+            root_blend_mode[rid] = str(chain_r[-1]["blend_mode"])
+
+            # Non-promoted descendants belonging to this emission root in depth-first pre-order
+            members = [
+                nd
+                for nd in preorder_nodes
+                if (not nd.promote_to_layer)
+                and nearest_root[nd.id] == rid
+                and (nd.is_standalone or nd.vacates_parent)
             ]
 
-        if mask_arr is not None:
-            frames_rgba = [apply_mask_to_rgba(fa, mask_arr) for fa in frames_rgba]
+            base_list = node_world_frames[rid]
+            if not members:
+                root_final_frames[rid] = [f.copy() for f in base_list]
+            else:
+                comped_frames: List[np.ndarray] = []
+                for fi in range(n_frames):
+                    stack = [
+                        CompositeLayerInput(
+                            id=rid,
+                            rgba=base_list[fi],
+                            z=0,
+                            visible=True,
+                            opacity=255,
+                            cel_opacity=255,
+                            blend_mode="normal",
+                        )
+                    ]
+                    for mi, mnode in enumerate(members, start=1):
+                        # Relative chain strictly below rid up to mnode
+                        mchain = _node_chain_specs(mnode.id)
+                        r_pos = next(idx for idx, it in enumerate(mchain) if it["id"] == rid)
+                        rel_nodes = mchain[r_pos + 1 :]
+                        rel_vis = all(bool(n["visible"]) for n in rel_nodes)
+                        rel_op = _fold_mul_un8([int(n["opacity"]) for n in rel_nodes])
+                        rel_cop = _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in rel_nodes])
+                        stack.append(
+                            CompositeLayerInput(
+                                id=mnode.id,
+                                rgba=node_world_frames[mnode.id][fi],
+                                z=mi,
+                                visible=rel_vis,
+                                opacity=rel_op,
+                                cel_opacity=rel_cop,
+                                blend_mode=str(mnode.spec["blend_mode"]),
+                            )
+                        )
+                    comped_frames.append(composite_rgba_stack(lw, lh, stack))
+                root_final_frames[rid] = comped_frames
 
-        pkg_layers.append(
-            PackageLayerSpec(
-                id=lid,
-                frames_rgba=frames_rgba,
-                name=str(ld.get("name") or lid),
-                z=int(ld["z"]),
-                visible=bool(ld["visible"]),
-                opacity=int(ld["opacity"]),
-                blend_mode=str(ld["blend_mode"]),
-                static=not is_animated_layer,
-                offset=(int(ld["offset"][0]), int(ld["offset"][1])),
-                separability=str(ld["separability"]),
-                frames_indexed=frames_idx if not has_temporal_ops else None,
-                cel_opacities=cel_opacities,
+        # Contract D §3.C — Deterministic promotion visual-difference warnings (Rev 4.1 Fix C; H-1 & M-2 exact guards)
+        preorder_pos: Dict[str, int] = {nd.id: idx for idx, nd in enumerate(preorder_nodes)}
+        emission_pos: Dict[str, int] = {rid: idx for idx, rid in enumerate(emission_roots)}
+        mask_vis: Optional[np.ndarray] = (mask_arr > 0) if mask_arr is not None else None
+        mask_soft: Optional[np.ndarray] = ((mask_arr > 0) & (mask_arr < 255)) if mask_arr is not None else None
+
+        def _is_descendant_of(node_id: str, anc_id: str) -> bool:
+            cur = node_id
+            while cur in nodes_by_id:
+                p = nodes_by_id[cur].parent_id
+                if p == anc_id:
+                    return True
+                cur = p
+            return False
+
+        for pnode in promoted_nodes:
+            pid_d = pnode.id
+            if not root_eff_vis[pid_d] or root_eff_op[pid_d] == 0:
+                continue
+            p_frames = root_final_frames[pid_d]
+            p_chain = _node_chain_specs(pid_d)
+            strict_ancs = p_chain[:-1]
+            anc_root_id = nearest_root[pnode.parent_id]
+            anc_frames = root_final_frames[anc_root_id]
+            p_pre_idx = preorder_pos[pid_d]
+            p_emit_idx = emission_pos[pid_d]
+
+            # 1. `promoted-z-order-change`: check overlap against ALL active (`is_standalone or vacates_parent`)
+            # non-promoted nodes that appear AFTER `pnode` in depth-first preorder (excluding `pnode`'s own subtree)
+            # and belong to an emission root emitted BEFORE `pnode` (handles nested promoted details & chains!).
+            for mnode in preorder_nodes:
+                if mnode.promote_to_layer:
+                    continue
+                if preorder_pos[mnode.id] <= p_pre_idx:
+                    continue
+                if _is_descendant_of(mnode.id, pid_d):
+                    continue
+                m_root = nearest_root[mnode.id]
+                if emission_pos[m_root] >= p_emit_idx:
+                    continue
+                if not (mnode.is_standalone or mnode.vacates_parent):
+                    continue
+                m_chain = _node_chain_specs(mnode.id)
+                if not all(bool(n["visible"]) for n in m_chain):
+                    continue
+                if _fold_mul_un8([int(n["opacity"]) for n in m_chain]) == 0:
+                    continue
+                overlaps_m = False
+                for fi in range(n_frames):
+                    p_cel_fi = root_eff_cel_ops[pid_d][fi] if root_eff_cel_ops[pid_d] is not None else 255
+                    if p_cel_fi == 0:
+                        continue
+                    m_cel_fi = _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in m_chain])
+                    if m_cel_fi == 0:
+                        continue
+                    pm = p_frames[fi][..., 3] > 0
+                    if mask_vis is not None:
+                        pm = pm & mask_vis
+                    if not pm.any():
+                        continue
+                    sm = node_world_frames[mnode.id][fi][..., 3] > 0
+                    if bool((pm & sm).any()):
+                        overlaps_m = True
+                        break
+                if overlaps_m:
+                    scene_warnings.append(
+                        f"promoted-z-order-change: promoted detail {pid_d!r} overlaps higher-z_sub non-promoted sibling "
+                        f"{mnode.id!r} on ancestor {m_root!r}; promoted layers stack above non-promoted sibling cels."
+                    )
+
+            # 2. Ancestor opacity/mask state checks for blend-backdrop & translucent-overlap (frame-aware, post-mask_vis, skipping binary cel_op==0)
+            anc_eff_op = _fold_mul_un8([int(n["opacity"]) for n in strict_ancs])
+            dbm = root_blend_mode[pid_d]
+            if dbm != "normal":
+                emit_blend_warn = False
+                for fi in range(n_frames):
+                    p_cel_fi = root_eff_cel_ops[pid_d][fi] if root_eff_cel_ops[pid_d] is not None else 255
+                    anc_cel_fi = _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in strict_ancs])
+                    if p_cel_fi == 0 or anc_cel_fi == 0:
+                        continue
+                    pm = p_frames[fi][..., 3] > 0
+                    if mask_vis is not None:
+                        pm = pm & mask_vis
+                    if not pm.any():
+                        continue
+                    over_non_opaque_anc = bool((pm & (anc_frames[fi][..., 3] < 255)).any())
+                    mask_soft_on_p = bool(mask_soft is not None and (pm & mask_soft).any())
+                    if over_non_opaque_anc or (0 < anc_eff_op < 255) or (0 < anc_cel_fi < 255) or mask_soft_on_p:
+                        emit_blend_warn = True
+                        break
+                if emit_blend_warn:
+                    scene_warnings.append(
+                        f"promoted-blend-backdrop-change: promoted detail {pid_d!r} (blend_mode={dbm!r}) "
+                        f"on ancestor {anc_root_id!r} does not guarantee 0px non-promoted equivalence across backdrop/opacity/mask boundaries."
+                    )
+            else:
+                emit_translucent_warn = False
+                for fi in range(n_frames):
+                    p_cel_fi = root_eff_cel_ops[pid_d][fi] if root_eff_cel_ops[pid_d] is not None else 255
+                    anc_cel_fi = _fold_mul_un8([node_local_cel_ops[n["id"]][fi] for n in strict_ancs])
+                    if p_cel_fi == 0 or anc_cel_fi == 0:
+                        continue
+                    pm = p_frames[fi][..., 3] > 0
+                    if mask_vis is not None:
+                        pm = pm & mask_vis
+                    if not pm.any():
+                        continue
+                    ov = pm & (anc_frames[fi][..., 3] > 0)
+                    if not ov.any():
+                        continue
+                    over_semi_anc_non_opaque_d = bool(
+                        (
+                            ov
+                            & (anc_frames[fi][..., 3] < 255)
+                            & (
+                                (p_frames[fi][..., 3] < 255)
+                                | (root_eff_op[pid_d] < 255)
+                                | (p_cel_fi < 255)
+                            )
+                        ).any()
+                    )
+                    mask_soft_overlap = bool(mask_soft is not None and (ov & mask_soft).any())
+                    if (0 < anc_eff_op < 255) or (0 < anc_cel_fi < 255) or over_semi_anc_non_opaque_d or mask_soft_overlap:
+                        emit_translucent_warn = True
+                        break
+                if emit_translucent_warn:
+                    scene_warnings.append(
+                        f"promoted-translucent-overlap: promoted detail {pid_d!r} overlaps translucent ancestor {anc_root_id!r}; "
+                        "compositing order differs from pre-baked parent cel alpha."
+                    )
+
+        # Apply owning layer's mask identically to owning layer AND every promoted detail (Contract D)
+        if mask_arr is not None:
+            for rid in emission_roots:
+                root_final_frames[rid] = [apply_mask_to_rgba(fa, mask_arr) for fa in root_final_frames[rid]]
+
+        # Build Form B `sub_details` metadata summary for owning layer `lid`
+        layer_sub_details_meta: Optional[List[Dict[str, Any]]] = None
+        if preorder_nodes:
+            layer_sub_details_meta = []
+            for nd in preorder_nodes:
+                dm = detail_meta[nd.id]
+                sd_entry: Dict[str, Any] = {
+                    "id": nd.id,
+                    "parent_id": nd.parent_id,
+                    "scale": dm["scale"] or "secondary",
+                    "motion_role": dm["motion_role"] or "static",
+                    "bbox": dm["bbox"],
+                    "editability": "independent_layer" if nd.promote_to_layer else "composited_in_parent_cels",
+                }
+                if nd.promote_to_layer:
+                    sd_entry["promoted_layer_id"] = nd.id
+                layer_sub_details_meta.append(sd_entry)
+
+        # Emit PackageLayerSpecs for owning layer + promoted layers (Contracts D & E, Rev 4.1 Fix A)
+        has_wrap_op = any(_is_wrap_op(op) for op in ops)
+        for rid in emission_roots:
+            is_owner = rid == lid
+            final_rgba = root_final_frames[rid]
+            final_idx: Optional[List[np.ndarray]] = None
+            eff_op = root_eff_op[rid]
+            eff_cops = root_eff_cel_ops[rid]
+
+            # Contract E pre-export indexed gate + strict quantization
+            if color_mode == "indexed":
+                assert palette is not None
+                for fi in range(n_frames):
+                    cop_fi = eff_cops[fi] if eff_cops is not None else 255
+                    comb_op = int(_mul_un8(np.int32(eff_op), np.int32(cop_fi)))
+                    if 0 < comb_op < 255:
+                        raise SpecError(
+                            f"layer {rid!r}: effective opacity {comb_op} at frame {fi} is partial in indexed mode",
+                            code="alpha-loss-in-indexed-mode",
+                        )
+                snapped_rgba_list: List[np.ndarray] = []
+                idx_list: List[np.ndarray] = []
+                for fi, fa in enumerate(final_rgba):
+                    s_rgba, s_idx = _rgba_to_indexed_strict(fa, palette, label=f"layer {rid!r} frame {fi}")
+                    snapped_rgba_list.append(s_rgba)
+                    idx_list.append(s_idx)
+                final_rgba = snapped_rgba_list
+                final_idx = idx_list
+
+            explicit_static_false = (ld.get("static") is False) if is_owner else False
+            is_stat, out_rgba, out_idx, out_op, out_cops, static_warn = _finalize_emitted_layer_timing(
+                asset_kind=asset_kind,
+                layer_id=rid,
+                emitted_opacity=eff_op,
+                final_frames_rgba=final_rgba,
+                final_frames_indexed=final_idx,
+                eff_cel_opacities=eff_cops,
+                explicit_static_false=explicit_static_false,
             )
-        )
-        layer_meta.append(
-            {
-                "id": lid,
-                "kind": kind,
-                "static": not is_animated_layer,
-                "uv_shifts": per_frame_uv_shift,
-                "dither": dither_cfg,
-                "operators": [op["kind"] for op in ops],
-            }
-        )
+            if static_warn is not None:
+                scene_warnings.append(static_warn)
+
+            if is_owner:
+                pkg_layers.append(
+                    PackageLayerSpec(
+                        id=lid,
+                        frames_rgba=out_rgba,
+                        name=str(ld.get("name") or lid),
+                        z=int(ld["z"]),
+                        visible=bool(ld["visible"]),
+                        opacity=int(out_op),
+                        blend_mode=str(ld["blend_mode"]),
+                        static=is_stat,
+                        offset=(int(ld["offset"][0]), int(ld["offset"][1])),
+                        separability=str(ld["separability"]),
+                        frames_indexed=out_idx,
+                        cel_opacities=out_cops,
+                        sub_details=layer_sub_details_meta,
+                    )
+                )
+                layer_meta.append(
+                    {
+                        "id": lid,
+                        "kind": kind,
+                        "static": is_stat,
+                        "uv_shifts": layer_res["uv_shifts"],
+                        "dither": dither_cfg,
+                        "operators": [op["kind"] for op in ops],
+                        "has_wrap_op": has_wrap_op,
+                    }
+                )
+            else:
+                pnd = nodes_by_id[rid]
+                pds = pnd.spec
+                p_dm = detail_meta[rid]
+                pkg_layers.append(
+                    PackageLayerSpec(
+                        id=rid,
+                        frames_rgba=out_rgba,
+                        name=str(pds.get("name") or rid),
+                        z=int(ld["z"]),  # reindexed densely below
+                        visible=root_eff_vis[rid],
+                        opacity=int(out_op),
+                        blend_mode=root_blend_mode[rid],
+                        static=is_stat,
+                        offset=(int(ld["offset"][0]), int(ld["offset"][1])),
+                        separability="independent_layer",
+                        frames_indexed=out_idx,
+                        cel_opacities=out_cops,
+                        promoted_from_layer=lid,
+                        detail_meta={
+                            "id": rid,
+                            "parent_id": pnd.parent_id,
+                            "scale": p_dm["scale"] or "secondary",
+                            "motion_role": p_dm["motion_role"] or "static",
+                            "bbox": p_dm["bbox"],
+                        },
+                    )
+                )
+                layer_meta.append(
+                    {
+                        "id": rid,
+                        "kind": "promoted_detail",
+                        "promoted_from_layer": lid,
+                        "static": is_stat,
+                        "uv_shifts": detail_res_map[rid]["uv_shifts"],
+                        "dither": pds.get("dither"),
+                        "operators": [op["kind"] for op in (pds.get("operators") or [])],
+                        "has_wrap_op": any(_is_wrap_op(op) for op in (pds.get("operators") or [])),
+                    }
+                )
+
+    # Dense z reindexing when any promoted layer exists (Contract D)
+    if any_promoted_in_scene:
+        for zi, pl in enumerate(pkg_layers):
+            pl.z = zi
+
+    dedup_warnings = list(dict.fromkeys(scene_warnings))
 
     return {
         "spec": spec,
         "layers": pkg_layers,
         "layer_meta": layer_meta,
+        "rest_appear_detail_frames": rest_appear_detail_frames,
+        "has_geom_local_motion": has_geom_local_motion,
+        "local_detail_frames": local_detail_frames,
+        "world_detail_frames": world_detail_frames,
+        "detail_cel_opacities": detail_cel_opacities,
+        "detail_meta": detail_meta,
+        "parent_pre_detail_frames": parent_pre_detail_frames,
+        "scene_warnings": dedup_warnings,
     }
 
 
@@ -814,7 +2797,6 @@ def composite_scene_frames(
     rendered: Dict[str, Any],
 ) -> Tuple[List[np.ndarray], Dict[str, List[np.ndarray]]]:
     """Composite rendered scene layers into full-canvas RGBA frames via shared `compositor.py`."""
-    from .compositor import CompositeLayerInput, composite_rgba_stack
     from .output_package import _expand_to_canvas_rgba
 
     w = int(spec["canvas"]["width"])
@@ -884,6 +2866,7 @@ def build_scene_package(
         emit_sheet=emit_sheet,
         emit_apng=emit_apng,
         preview_scale=preview_scale,
+        extra_warnings=rendered["scene_warnings"],
     )
     verification = (
         verify_output_package(out_dir, aseprite_exe=aseprite_cli)
@@ -894,4 +2877,5 @@ def build_scene_package(
         "package": pkg,
         "verification": verification,
         "layer_meta": rendered["layer_meta"],
+        "scene_warnings": rendered["scene_warnings"],
     }

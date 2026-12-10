@@ -1,0 +1,12 @@
+# distant_city_lights f14 derived from master
+set 160,8 .
+set 192,17 h
+set 191,50 e
+set 192,50 e
+at 189,81
+222
+q3e
+
+at 192,81
+222
+33e
