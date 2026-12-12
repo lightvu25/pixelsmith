@@ -5,7 +5,13 @@ import numpy as np
 import pytest
 
 from pixelsmith.anatomy import SpecError
-from pixelsmith.dither import apply_ordered_dither_rgba, apply_scene_ambient_operator, bayer_matrix
+from pixelsmith.dither import (
+    apply_ordered_dither_rgba,
+    apply_scene_ambient_operator,
+    bayer_matrix,
+    compute_dither_uv_offset,
+    resolve_dither_anchor,
+)
 
 
 def test_bayer_matrices_shape_bounds_and_validation():
@@ -88,3 +94,64 @@ def test_ambient_operators_dither_pulse_palette_cycle_and_ramp_shift():
     )
     assert len(pulsed) == 4
     assert int(pulsed[1][3, 3, 3]) == 180
+
+
+def test_w1_dither_anchor_space_object_plane_screen_and_validation():
+    """Wave 1 (W1-4): object/plane/screen anchoring semantics, cross-layer plane parity, and negative checks."""
+    # Positive: two offset crops of the same scene gradient using anchor_space='plane'
+    # with the same plane_offset must produce bit-identical Bayer output on their shared overlap!
+    full = np.zeros((32, 32, 4), dtype=np.uint8)
+    yy, xx = np.mgrid[0:32, 0:32]
+    full[..., 0] = np.clip(30 + xx * 6, 0, 255).astype(np.uint8)
+    full[..., 1] = np.clip(45 + yy * 5, 0, 255).astype(np.uint8)
+    full[..., 2] = 120
+    full[..., 3] = 220
+
+    crop_a = full[0:24, 0:24].copy()     # layer_offset = (0, 0)
+    crop_b = full[5:29, 7:31].copy()     # layer_offset = (7, 5)
+    plane_off = (3, 1)
+
+    da = apply_ordered_dither_rgba(
+        crop_a, matrix_size=4, levels=4, anchor_space="plane", layer_offset=(0, 0), plane_offset=plane_off
+    )
+    db = apply_ordered_dither_rgba(
+        crop_b, matrix_size=4, levels=4, anchor_space="plane", layer_offset=(7, 5), plane_offset=plane_off
+    )
+    # Overlap region in scene coords is x in [7..24), y in [5..24)
+    assert np.array_equal(da[5:24, 7:24], db[0:19, 0:17])
+
+    # Positive: anchor_space='screen' aligns offset crop identically to full canvas at (0,0)
+    ds_full = apply_ordered_dither_rgba(full, matrix_size=4, levels=4, anchor_space="screen", layer_offset=(0, 0))
+    ds_crop = apply_ordered_dither_rgba(crop_b, matrix_size=4, levels=4, anchor_space="screen", layer_offset=(7, 5))
+    assert np.array_equal(ds_full[5:29, 7:31], ds_crop)
+
+    # Positive: legacy omission matches explicit anchor_space='object' bit-exact
+    d_legacy = apply_ordered_dither_rgba(crop_a, matrix_size=4, levels=4, uv_offset=(2, 1))
+    d_object = apply_ordered_dither_rgba(crop_a, matrix_size=4, levels=4, uv_offset=(2, 1), anchor_space="object")
+    assert np.array_equal(d_legacy, d_object)
+
+    # Positive: resolver backward compatibility
+    assert resolve_dither_anchor({"anchor_uv": True}) == ("object", (0, 0), False)
+    assert resolve_dither_anchor({"anchor_uv": False}) == ("screen", (0, 0), True)
+    assert resolve_dither_anchor({"anchor_space": "plane", "plane_offset": [4, -2]}) == ("plane", (4, -2), False)
+    assert compute_dither_uv_offset("plane", layer_offset=(7, 5), plane_offset=(3, 1)) == (-4, -4)
+
+    # Negative: invalid anchor_space
+    with pytest.raises(SpecError) as exc1:
+        resolve_dither_anchor({"anchor_space": "camera_3d"})
+    assert exc1.value.code == "invalid-spec-field"
+
+    # Negative: contradictory anchor_uv + anchor_space
+    with pytest.raises(SpecError) as exc2:
+        resolve_dither_anchor({"anchor_uv": False, "anchor_space": "object"})
+    assert exc2.value.code == "invalid-spec-field"
+
+    with pytest.raises(SpecError) as exc3:
+        resolve_dither_anchor({"anchor_uv": True, "anchor_space": "screen"})
+    assert exc3.value.code == "invalid-spec-field"
+
+    # Negative: non-integer plane_offset
+    with pytest.raises(SpecError) as exc4:
+        resolve_dither_anchor({"anchor_space": "plane", "plane_offset": [1.5, 0]})
+    assert exc4.value.code == "invalid-spec-field"
+

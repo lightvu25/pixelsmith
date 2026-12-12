@@ -1,0 +1,207 @@
+{
+  "benchmark_scene": "lantern_pier (separate held-out scene, NOT morning_park_sunrise)",
+  "frozen_corpora_integrity": {
+    "evals\\benchmark_v3\\pilot_12_freeze_manifest.json": {
+      "exists": false
+    },
+    "evals\\corpus\\anatomy_held_out\\freeze_manifest.json": {
+      "exists": true,
+      "manifest_sha256": "740d59d39880c2380748cc7ac4f0231f69bedec7ab3159f76529b1ab978fc7df",
+      "checked_entries": 51,
+      "mismatches": 17,
+      "intact": false
+    }
+  },
+  "arms": {
+    "arm_A_baseline": {
+      "odf_verify_passed": true,
+      "qa_tier1": {
+        "state": "PASS",
+        "count": 0
+      },
+      "qa_tier2": {
+        "state": "PASS",
+        "count": 0,
+        "indeterminate_count": 0
+      },
+      "qa_tier3_count": 0,
+      "composite_visible_aba_events": 4486,
+      "mist_visible_aba_events": 7916,
+      "lantern_beam_pillar_interior_bleed_px": 529,
+      "has_dynamic_shadow": false,
+      "has_planar_reflection": false,
+      "motion_coverage_integrity": {}
+    },
+    "arm_B_upgraded": {
+      "odf_verify_passed": true,
+      "qa_tier1": {
+        "state": "PASS",
+        "count": 0
+      },
+      "qa_tier2": {
+        "state": "FAIL",
+        "count": 1,
+        "indeterminate_count": 0
+      },
+      "qa_tier3_count": 0,
+      "composite_visible_aba_events": 160,
+      "mist_visible_aba_events": 48,
+      "lantern_beam_pillar_interior_bleed_px": 0,
+      "has_dynamic_shadow": true,
+      "has_planar_reflection": true,
+      "motion_coverage_integrity": {
+        "banner_assembly": {
+          "oracle_kind": "STATIC_ASSEMBLY_ORACLE",
+          "backing_layers": [
+            "banner_underpaint"
+          ],
+          "worst_unintended_exposure_px": 33,
+          "worst_frame": 6,
+          "status": "TIER2_FAIL",
+          "per_frame": [
+            {
+              "frame": 0,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 1,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 2,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 3,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 4,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 5,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 31,
+              "backed_px": 0,
+              "unintended_exposure_px": 31,
+              "unrelated_backdrop_overlap_px": 31
+            },
+            {
+              "frame": 6,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 48,
+              "backed_px": 15,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 7,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 63,
+              "backed_px": 30,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 8,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 63,
+              "backed_px": 30,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 9,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 63,
+              "backed_px": 30,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 10,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 63,
+              "backed_px": 30,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 11,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 48,
+              "backed_px": 15,
+              "unintended_exposure_px": 33,
+              "unrelated_backdrop_overlap_px": 33
+            },
+            {
+              "frame": 12,
+              "status": "TIER2_FAIL",
+              "layer_missing_px": 31,
+              "backed_px": 0,
+              "unintended_exposure_px": 31,
+              "unrelated_backdrop_overlap_px": 31
+            },
+            {
+              "frame": 13,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 14,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            },
+            {
+              "frame": 15,
+              "status": "PASS",
+              "layer_missing_px": 0,
+              "backed_px": 0,
+              "unintended_exposure_px": 0,
+              "unrelated_backdrop_overlap_px": 0
+            }
+          ]
+        }
+      }
+    },
+    "arm_C_pixelcore": {
+      "status": "NOT_RUN",
+      "reason": "External Pixelcore runtime unavailable in local workspace"
+    }
+  },
+  "independent_human_raters": {
+    "status": "NOT_RUN",
+    "reason": "Requires >=3 independent blind human raters + owner review per Rev 1.4.2 \u00a78.6"
+  },
+  "plates": {
+    "native_1x": "d:\\pixelsmith\\out\\wave3_heldout_benchmark\\lantern_pier\\lantern_pier_armA_vs_armB_native_1x.png",
+    "zoom_3x": "d:\\pixelsmith\\out\\wave3_heldout_benchmark\\lantern_pier\\lantern_pier_armA_vs_armB_3x.png"
+  }
+}

@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -95,6 +96,8 @@ _FIELD_OPT = {
     "wavelength_px",
     "speed_hz",
     "cycles_per_loop",
+    "direction_deg",
+    "origin_xy",
 }
 
 _COMPLIANCE_REQ = {"class"}
@@ -366,29 +369,51 @@ def _validate_event_dict(
     return obj
 
 
-def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any]:
-    label = f"motion_plan.fields[{idx}]"
-    check_no_approval_keys(raw, err_cls=MotionPlanError)
-    obj = copy.deepcopy(check_closed_keys(raw, _FIELD_REQ, _FIELD_OPT, label, err_cls=MotionPlanError))
+def validate_field_definition(
+    raw: Any,
+    idx: int,
+    *,
+    spec: Optional[Any] = None,
+    label_prefix: str = "motion_plan.fields",
+    err_cls: type[SpecError] = MotionPlanError,
+) -> Dict[str, Any]:
+    """Canonical validator for one motion field definition (shared by `motion_plan.py` and `scene.py`)."""
+    label = f"{label_prefix}[{idx}]"
+    check_no_approval_keys(raw, err_cls=err_cls)
+    obj = copy.deepcopy(check_closed_keys(raw, _FIELD_REQ, _FIELD_OPT, label, err_cls=err_cls))
     fid = obj["id"]
     kind = obj["kind"]
     if not isinstance(fid, str) or not fid.strip():
-        raise MotionPlanError(f"{label}.id must be non-empty string", code="invalid-field-type")
+        raise err_cls(f"{label}.id must be non-empty string", code="invalid-field-type")
     if kind not in FIELD_KINDS:
-        raise MotionPlanError(f"{label}.kind must be one of {FIELD_KINDS} (got {kind!r})", code="invalid-spec-field")
+        raise err_cls(f"{label}.kind must be one of {FIELD_KINDS} (got {kind!r})", code="invalid-spec-field")
     axis = obj.get("axis", "y" if kind == "gravity" else "x")
     if axis not in ("x", "y"):
-        raise MotionPlanError(f"{label}.axis must be 'x' or 'y'", code="invalid-spec-field")
+        raise err_cls(f"{label}.axis must be 'x' or 'y'", code="invalid-spec-field")
     obj["axis"] = axis
-    for nk in ("strength", "gust_amp", "gust_freq_hz", "phase_rad", "wavelength_px", "speed_hz"):
-        if nk in obj and obj[nk] is not None and not is_num_strict(obj[nk]):
-            raise MotionPlanError(f"{label}.{nk} must be numeric", code="invalid-field-type")
+    for nk in ("strength", "gust_amp", "gust_freq_hz", "phase_rad", "wavelength_px", "speed_hz", "direction_deg"):
+        if nk in obj and obj[nk] is not None:
+            if not is_num_strict(obj[nk]) or not math.isfinite(float(obj[nk])):
+                raise err_cls(f"{label}.{nk} must be finite numeric", code="invalid-field-type")
+            obj[nk] = float(obj[nk])
+    if "wavelength_px" in obj and obj["wavelength_px"] is not None and float(obj["wavelength_px"]) <= 0.0:
+        raise err_cls(f"{label}.wavelength_px must be > 0", code="invalid-spec-field")
+    if "origin_xy" in obj and obj["origin_xy"] is not None:
+        oxy = obj["origin_xy"]
+        if (
+            not isinstance(oxy, (list, tuple))
+            or len(oxy) != 2
+            or not all(is_num_strict(v) and math.isfinite(float(v)) for v in oxy)
+        ):
+            raise err_cls(f"{label}.origin_xy must be [x, y] finite numbers", code="invalid-field-type")
+        obj["origin_xy"] = [float(oxy[0]), float(oxy[1])]
     if "cycles_per_loop" in obj and obj["cycles_per_loop"] is not None:
         if not is_int_strict(obj["cycles_per_loop"]) or int(obj["cycles_per_loop"]) < 1:
-            raise MotionPlanError(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            raise err_cls(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+        obj["cycles_per_loop"] = int(obj["cycles_per_loop"])
     if kind == "impulse":
         if "tau_s" not in obj or not is_num_strict(obj["tau_s"]) or float(obj["tau_s"]) <= 0.0:
-            raise MotionPlanError(f"{label} (impulse) requires tau_s > 0", code="invalid-spec-field")
+            raise err_cls(f"{label} (impulse) requires tau_s > 0", code="invalid-spec-field")
         ev_stub = {
             k: obj[k]
             for k in ("trigger_event", "offset_ms", "time_ms", "tau_s", "recurrence", "pingpong_event_mode")
@@ -400,10 +425,40 @@ def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any
             ev_stub["amp"] = obj["gust_amp"]
         else:
             ev_stub["amp"] = 0.0
-        ev_checked = _validate_event_dict(ev_stub, label, spec=spec, require_amp=True)
+        try:
+            ev_checked = _validate_event_dict(ev_stub, label, spec=spec, require_amp=True)
+        except MotionPlanError as exc:
+            if err_cls is MotionPlanError:
+                raise
+            raise err_cls(str(exc), code=exc.code) from exc
         obj["recurrence"] = ev_checked["recurrence"]
         obj["pingpong_event_mode"] = ev_checked["pingpong_event_mode"]
     return obj
+
+
+def validate_fields_list(
+    raw_fields: Any,
+    *,
+    spec: Optional[Any] = None,
+    label: str = "motion_plan.fields",
+    err_cls: type[SpecError] = MotionPlanError,
+) -> List[Dict[str, Any]]:
+    """Validate a list of canonical field definitions and enforce unique IDs."""
+    if not isinstance(raw_fields, list):
+        raise err_cls(f"{label} must be a list", code="invalid-field-type")
+    seen: Set[str] = set()
+    checked: List[Dict[str, Any]] = []
+    for idx, fld in enumerate(raw_fields):
+        cf = validate_field_definition(fld, idx, spec=spec, label_prefix=label, err_cls=err_cls)
+        if cf["id"] in seen:
+            raise err_cls(f"duplicate field id {cf['id']!r}", code="invalid-spec-field")
+        seen.add(cf["id"])
+        checked.append(cf)
+    return checked
+
+
+def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any]:
+    return validate_field_definition(raw, idx, spec=spec, label_prefix="motion_plan.fields", err_cls=MotionPlanError)
 
 
 def validate_motion_plan(
@@ -459,15 +514,10 @@ def validate_motion_plan(
 
     field_ids: Set[str] = set()
     if "fields" in obj and obj["fields"] is not None:
-        if not isinstance(obj["fields"], list):
-            raise MotionPlanError("motion_plan.fields must be a list", code="invalid-field-type")
-        checked_fields: List[Dict[str, Any]] = []
-        for idx, fld in enumerate(obj["fields"]):
-            cf = _validate_field(fld, idx, spec=spec)
-            if cf["id"] in field_ids:
-                raise MotionPlanError(f"duplicate field id {cf['id']!r}", code="invalid-spec-field")
-            field_ids.add(cf["id"])
-            checked_fields.append(cf)
+        checked_fields = validate_fields_list(
+            obj["fields"], spec=spec, label="motion_plan.fields", err_cls=MotionPlanError
+        )
+        field_ids = {cf["id"] for cf in checked_fields}
         obj["fields"] = checked_fields
 
     if "skip_primary_ops_on_frames" in obj and obj["skip_primary_ops_on_frames"] is not None:

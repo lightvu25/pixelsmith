@@ -22,6 +22,6 @@ durations, tags, events, pixels-per-unit, pivot) next to each other.
 
 ## Aseprite
 
-- Open `NAME.gif`: frames and durations import as an animation.
-- Or open the files in `frames/` together; Aseprite offers to treat them as a sequence.
+- Preferred: open the native editable `NAME.aseprite` project emitted by `pixelsmith scene build` or `pixelsmith anim build --aseprite` (preserving exact Form C layers, blend modes, opacities, and frame durations; verified by `pixelsmith package verify`).
+- Fallback: open `NAME.gif` or load `frames/` as a sequence if working from flat legacy exports.
 - If an Aseprite MCP is connected, use it to open, save, and export. Do not draw with it.

@@ -216,7 +216,7 @@ def _render_annotated_panel(
         panel = _alpha_checker_image(cw, ch, scale)
         panel.alpha_composite(zoom)
     else:
-        panel = _alpha_checker_image(cw, ch, scale)
+        panel = Image.new("RGBA", (cw * scale, ch * scale), (18, 20, 26, 255))
         panel.alpha_composite(zoom)
 
     if not annotate:

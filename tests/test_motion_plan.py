@@ -229,3 +229,48 @@ def test_wave0_baselines_archived():
         assert data["frames"] == 6
         assert data["qa_summary"]["tier1_invariants"]["state"] == "PASS"
         assert (b_root / cid / "review_pack" / "index.html").is_file()
+
+
+def test_w1_shared_field_validator_spatial_descriptors_positive_and_negative():
+    from pixelsmith.motion_plan import validate_field_definition, validate_fields_list
+
+    # Positive: spatial wind with direction_deg, origin_xy, wavelength_px
+    flds = validate_fields_list(
+        [
+            {
+                "id": "breeze",
+                "kind": "wind",
+                "strength": 4.0,
+                "gust_amp": 12.0,
+                "cycles_per_loop": 1,
+                "wavelength_px": 240.0,
+                "direction_deg": 25.0,
+                "origin_xy": [100.0, 50.0],
+                "phase_rad": 0.5,
+            }
+        ]
+    )
+    assert len(flds) == 1
+    assert flds[0]["direction_deg"] == 25.0
+    assert flds[0]["origin_xy"] == [100.0, 50.0]
+    assert flds[0]["wavelength_px"] == 240.0
+
+    # Negative: duplicate field ids rejected
+    with pytest.raises(MotionPlanError, match="duplicate field id"):
+        validate_fields_list([{"id": "w1", "kind": "wind"}, {"id": "w1", "kind": "gravity"}])
+
+    # Negative: wavelength_px <= 0 rejected
+    with pytest.raises(MotionPlanError, match="wavelength_px"):
+        validate_field_definition({"id": "w_bad", "kind": "wind", "wavelength_px": 0.0}, 0)
+
+    # Negative: malformed origin_xy rejected
+    with pytest.raises(MotionPlanError, match="origin_xy"):
+        validate_field_definition({"id": "w_bad2", "kind": "wind", "origin_xy": [10.0]}, 0)
+
+    # Negative: bool/non-numeric direction_deg rejected
+    with pytest.raises(MotionPlanError, match="direction_deg"):
+        validate_field_definition({"id": "w_bad3", "kind": "wind", "direction_deg": True}, 0)
+
+    # Negative: unknown key still fails closed
+    with pytest.raises(MotionPlanError, match="unknown-schema-field"):
+        validate_field_definition({"id": "w_bad4", "kind": "wind", "bogus": 1}, 0)

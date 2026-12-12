@@ -1,0 +1,828 @@
+{
+  "schema": "pixelsmith-wave0-ref-inventory/1",
+  "visual_zip_path": "skills/pixelsmith/references/visual.zip",
+  "visual_zip_bytes": 4271117,
+  "visual_zip_sha256": "5f9fa398c68c3c496ee1a49649d90b416304aca24c77233e49047ffb1a4b24e3",
+  "visual_raw_dir": "references/visual_raw",
+  "total_zip_files": 102,
+  "total_raw_files": 102,
+  "all_exact_match": true,
+  "entries": [
+    {
+      "zip_path": "visual/Animation Principles/13-Idle_Cycles.gif",
+      "raw_rel_path": "Animation Principles/13-Idle_Cycles.gif",
+      "bytes": 45549,
+      "zip_sha256": "86baef1411c2e1a7830404aa0c7b82fcd38861b1e55c89e9f54de6ccf750405d",
+      "raw_sha256": "86baef1411c2e1a7830404aa0c7b82fcd38861b1e55c89e9f54de6ccf750405d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/15-Run_Cycles.gif",
+      "raw_rel_path": "Animation Principles/15-Run_Cycles.gif",
+      "bytes": 121768,
+      "zip_sha256": "e9ff91614e05182895c25fc43cd30bfee2be507a771015cac182643fc774555a",
+      "raw_sha256": "e9ff91614e05182895c25fc43cd30bfee2be507a771015cac182643fc774555a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/AnimationPlanning.webp",
+      "raw_rel_path": "Animation Principles/AnimationPlanning.webp",
+      "bytes": 38444,
+      "zip_sha256": "02f905c4601fb3e05b3e0cecffd4cc729253c072a08356ec6268a3acf1c9a6f8",
+      "raw_sha256": "02f905c4601fb3e05b3e0cecffd4cc729253c072a08356ec6268a3acf1c9a6f8",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Anti.jpg",
+      "raw_rel_path": "Animation Principles/Anti.jpg",
+      "bytes": 20842,
+      "zip_sha256": "d005b10db3f62f7818b2771734f4b12f33272c8516d7f0870f79f711c50c5a6d",
+      "raw_sha256": "d005b10db3f62f7818b2771734f4b12f33272c8516d7f0870f79f711c50c5a6d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/DEAD.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/DEAD.png",
+      "bytes": 2956,
+      "zip_sha256": "49b1e32374016ccb1acf29a075c5e5295a806064777dc78740afd8a6d5ddf520",
+      "raw_sha256": "49b1e32374016ccb1acf29a075c5e5295a806064777dc78740afd8a6d5ddf520",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/HIT.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/HIT.png",
+      "bytes": 1309,
+      "zip_sha256": "47a7e69c69d635bee408cd1e8665540cc466612b3aaed4df97237cf2d697e241",
+      "raw_sha256": "47a7e69c69d635bee408cd1e8665540cc466612b3aaed4df97237cf2d697e241",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/IDLE.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/IDLE.png",
+      "bytes": 753,
+      "zip_sha256": "682a65db295ba18ff1010bbac0bef09304d58136cf1fe585ca330e01c775464f",
+      "raw_sha256": "682a65db295ba18ff1010bbac0bef09304d58136cf1fe585ca330e01c775464f",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/JUMP.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/JUMP.png",
+      "bytes": 4733,
+      "zip_sha256": "1135596aa6258c625ca7d32745e102d9e129ca3308b03c5757c32b106f5ee59a",
+      "raw_sha256": "1135596aa6258c625ca7d32745e102d9e129ca3308b03c5757c32b106f5ee59a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/PUNCH 01.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/PUNCH 01.png",
+      "bytes": 2316,
+      "zip_sha256": "fee7f53afd3fd457a726c5cb847b892ae73d755f167d828bddb612b675eba411",
+      "raw_sha256": "fee7f53afd3fd457a726c5cb847b892ae73d755f167d828bddb612b675eba411",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/PUNCH 02.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/PUNCH 02.png",
+      "bytes": 2685,
+      "zip_sha256": "df8d3b53d38de6ae87065fdbf8adb67526d34e64e4bee9939bdbedb4392900b0",
+      "raw_sha256": "df8d3b53d38de6ae87065fdbf8adb67526d34e64e4bee9939bdbedb4392900b0",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/PUNCH 03.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/PUNCH 03.png",
+      "bytes": 2829,
+      "zip_sha256": "5eb8bfd0c7642c0fd810c6d7e427d6074083419030319be3075cf48bed50c204",
+      "raw_sha256": "5eb8bfd0c7642c0fd810c6d7e427d6074083419030319be3075cf48bed50c204",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/ROLLING.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/ROLLING.png",
+      "bytes": 4203,
+      "zip_sha256": "ae9ab5433d4524c2b1c4210b1b1f5ef7d7da13fbbc84ad65a73384f4ac840c36",
+      "raw_sha256": "ae9ab5433d4524c2b1c4210b1b1f5ef7d7da13fbbc84ad65a73384f4ac840c36",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/RUN.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/RUN.png",
+      "bytes": 1839,
+      "zip_sha256": "7e0e30ba7414cb3edca573bcf9ac7d016a08c01878344a2b6b0bd186ee280c5a",
+      "raw_sha256": "7e0e30ba7414cb3edca573bcf9ac7d016a08c01878344a2b6b0bd186ee280c5a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/TAKE WEAPON.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/TAKE WEAPON.png",
+      "bytes": 1037,
+      "zip_sha256": "1c6d5dccf229c59d20de0bfd8c3fb099cc3eab0e563a0aed66ac4ae38e8d487e",
+      "raw_sha256": "1c6d5dccf229c59d20de0bfd8c3fb099cc3eab0e563a0aed66ac4ae38e8d487e",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/WALK.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/WALK.png",
+      "bytes": 1493,
+      "zip_sha256": "394628b209a23b26ade1729ca17e7669bc076ea6e167217c08e996e94860c07c",
+      "raw_sha256": "394628b209a23b26ade1729ca17e7669bc076ea6e167217c08e996e94860c07c",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/WEAPON ATTACK 01.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/WEAPON ATTACK 01.png",
+      "bytes": 2422,
+      "zip_sha256": "cf376b5292aefd0a37d0521cc9e11dc00316168876597beaffcc16d3f94039ed",
+      "raw_sha256": "cf376b5292aefd0a37d0521cc9e11dc00316168876597beaffcc16d3f94039ed",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Fully Animated Character - Asset files/WEAPON ATTACK 02.png",
+      "raw_rel_path": "Animation Principles/Fully Animated Character - Asset files/WEAPON ATTACK 02.png",
+      "bytes": 2351,
+      "zip_sha256": "1027c1bb695ecac459bb47922e76d69f799b7bb4485b35b98591b0a6b10bc410",
+      "raw_sha256": "1027c1bb695ecac459bb47922e76d69f799b7bb4485b35b98591b0a6b10bc410",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Jump.gif",
+      "raw_rel_path": "Animation Principles/Jump.gif",
+      "bytes": 510813,
+      "zip_sha256": "2f77444610d7fdbba9c4be049c2b2f731c34f0865ff660a28b38d21c61a52690",
+      "raw_sha256": "2f77444610d7fdbba9c4be049c2b2f731c34f0865ff660a28b38d21c61a52690",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player idle.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player idle.png",
+      "bytes": 5000,
+      "zip_sha256": "c08a1b604ce6b392c26b17222000b41dd346787ea0050865e969b00ec684d5b0",
+      "raw_sha256": "c08a1b604ce6b392c26b17222000b41dd346787ea0050865e969b00ec684d5b0",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player jump.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player jump.png",
+      "bytes": 3290,
+      "zip_sha256": "cbded2941d6a537d8beab6bf8c6c9a530f67dee841d75844de7821a17ad4f579",
+      "raw_sha256": "cbded2941d6a537d8beab6bf8c6c9a530f67dee841d75844de7821a17ad4f579",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player land.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player land.png",
+      "bytes": 3700,
+      "zip_sha256": "713c412efa31c5dff90f191490b044cfe7e74edbc85d85e7e7f3450d42e787c5",
+      "raw_sha256": "713c412efa31c5dff90f191490b044cfe7e74edbc85d85e7e7f3450d42e787c5",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player run.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player run.png",
+      "bytes": 4134,
+      "zip_sha256": "30afcf6423113203f1e4752b1d1ec9fd77a19926e8d488e0772f7562d8c05320",
+      "raw_sha256": "30afcf6423113203f1e4752b1d1ec9fd77a19926e8d488e0772f7562d8c05320",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall land right.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall land right.png",
+      "bytes": 3267,
+      "zip_sha256": "2313d0090f63b420ec2c2eb951798a557871a5f695f4a7dcb3eb531be39dc57f",
+      "raw_sha256": "2313d0090f63b420ec2c2eb951798a557871a5f695f4a7dcb3eb531be39dc57f",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall land.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall land.png",
+      "bytes": 3208,
+      "zip_sha256": "df624ab5bbb482343227db96131b31f4d04fa383ee942153c676175930474426",
+      "raw_sha256": "df624ab5bbb482343227db96131b31f4d04fa383ee942153c676175930474426",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall slide right.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall slide right.png",
+      "bytes": 2690,
+      "zip_sha256": "a83fbde5a40829ab306ffe1a05dc98ae4e1bfc556ee027b912c0a984e48a1743",
+      "raw_sha256": "a83fbde5a40829ab306ffe1a05dc98ae4e1bfc556ee027b912c0a984e48a1743",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall slide.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v1/player wall slide.png",
+      "bytes": 2651,
+      "zip_sha256": "bafb343840c963958e77d637ad8826f0db12a8e1ac1172ec8650d25105e185d8",
+      "raw_sha256": "bafb343840c963958e77d637ad8826f0db12a8e1ac1172ec8650d25105e185d8",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Crouch-Idle.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Crouch-Idle.png",
+      "bytes": 3706,
+      "zip_sha256": "f9c08305caae09086d0c8ef7ef6f85ac6af9eae0b822ce961a9d8a896a818cef",
+      "raw_sha256": "f9c08305caae09086d0c8ef7ef6f85ac6af9eae0b822ce961a9d8a896a818cef",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Pull.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Pull.png",
+      "bytes": 3095,
+      "zip_sha256": "bbcbf4b9d9fabc8f95a4b3eace092a97cf47fb5acc99303b82db4942ce0d56b6",
+      "raw_sha256": "bbcbf4b9d9fabc8f95a4b3eace092a97cf47fb5acc99303b82db4942ce0d56b6",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Roll.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/Player Roll.png",
+      "bytes": 3662,
+      "zip_sha256": "f865546d8ce5e7277cbece3246e63ff5608f266ffd5a407f88159a6a0284df2d",
+      "raw_sha256": "f865546d8ce5e7277cbece3246e63ff5608f266ffd5a407f88159a6a0284df2d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player air spin.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player air spin.png",
+      "bytes": 3605,
+      "zip_sha256": "08a3a89472f1921c9d953aa6ce53024160f42794fd97b648960e27606cbc5005",
+      "raw_sha256": "08a3a89472f1921c9d953aa6ce53024160f42794fd97b648960e27606cbc5005",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player crouch-walk.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player crouch-walk.png",
+      "bytes": 3815,
+      "zip_sha256": "f0168cdfcaae523bb45eccf27a509d130936a3495e02e416122ceffb104bde17",
+      "raw_sha256": "f0168cdfcaae523bb45eccf27a509d130936a3495e02e416122ceffb104bde17",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player ledge climb.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player ledge climb.png",
+      "bytes": 3080,
+      "zip_sha256": "b42788fe81b80308a5bcb345e28a179db3f106a6837a6bde25577de0ad9f5962",
+      "raw_sha256": "b42788fe81b80308a5bcb345e28a179db3f106a6837a6bde25577de0ad9f5962",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player push.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v2/player push.png",
+      "bytes": 3363,
+      "zip_sha256": "a4eccfe5e482cc2846ef620bbfb8381c0b6f0c1d0eab6ef03f2688ab66034eff",
+      "raw_sha256": "a4eccfe5e482cc2846ef620bbfb8381c0b6f0c1d0eab6ef03f2688ab66034eff",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Death.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Death.png",
+      "bytes": 3209,
+      "zip_sha256": "b2b6519a4451ef284582b60a39bc0ee44fb872b820dcbb58569398df807f0124",
+      "raw_sha256": "b2b6519a4451ef284582b60a39bc0ee44fb872b820dcbb58569398df807f0124",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Hurt.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Hurt.png",
+      "bytes": 2940,
+      "zip_sha256": "9cbd0db65147d5865be4b08e94fe07673e6815eb69d372264e7f350a33e9af53",
+      "raw_sha256": "9cbd0db65147d5865be4b08e94fe07673e6815eb69d372264e7f350a33e9af53",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Punch.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Punch.png",
+      "bytes": 3927,
+      "zip_sha256": "d97e7204eb9567300db3cd85c26b5391fe62bfba5653821111a406784756817d",
+      "raw_sha256": "d97e7204eb9567300db3cd85c26b5391fe62bfba5653821111a406784756817d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Idle.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Idle.png",
+      "bytes": 3391,
+      "zip_sha256": "1648dd660c9d8ae61313337e367f3e91081b0e8a1c87b5846ef63351467b5d9d",
+      "raw_sha256": "1648dd660c9d8ae61313337e367f3e91081b0e8a1c87b5846ef63351467b5d9d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Run.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Run.png",
+      "bytes": 4384,
+      "zip_sha256": "c0248dd5e0c39cc361a8c6e18eba68c0f67c08c5b381fd68f5490f637c3e1f66",
+      "raw_sha256": "c0248dd5e0c39cc361a8c6e18eba68c0f67c08c5b381fd68f5490f637c3e1f66",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Stab.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/Player Sword Stab.png",
+      "bytes": 3750,
+      "zip_sha256": "8592d96af8c0859fd6916b8953166623e35136fb3b8ef3c6d9608a2b9fa625e1",
+      "raw_sha256": "8592d96af8c0859fd6916b8953166623e35136fb3b8ef3c6d9608a2b9fa625e1",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/player push idle.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/player push idle.png",
+      "bytes": 2821,
+      "zip_sha256": "fa5a611fa4e92e7b24daf479513512fbd14219b6ef22a0f3890ed7b4e20c9257",
+      "raw_sha256": "fa5a611fa4e92e7b24daf479513512fbd14219b6ef22a0f3890ed7b4e20c9257",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/player sword atk.png",
+      "raw_rel_path": "Animation Principles/Metroidvania - Roguelike Tamplate/Player Movement v3/player sword atk.png",
+      "bytes": 5413,
+      "zip_sha256": "8480f571d7be7a09a258f5b43a56dd1db0b2923283d776fa7c7383c50d6efd17",
+      "raw_sha256": "8480f571d7be7a09a258f5b43a56dd1db0b2923283d776fa7c7383c50d6efd17",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Flying eye/Attack3.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Flying eye/Attack3.png",
+      "bytes": 2617,
+      "zip_sha256": "24adf5a0e1e6868e52dd09d68e5cf46feaf2b5bc23298f040a1e5cd6a2d23c0f",
+      "raw_sha256": "24adf5a0e1e6868e52dd09d68e5cf46feaf2b5bc23298f040a1e5cd6a2d23c0f",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Flying eye/projectile_sprite.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Flying eye/projectile_sprite.png",
+      "bytes": 1640,
+      "zip_sha256": "c7a97fe712051560beaf3087318f3596f1378158a4801192a9c287cdaf534152",
+      "raw_sha256": "c7a97fe712051560beaf3087318f3596f1378158a4801192a9c287cdaf534152",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Goblin/Attack3.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Goblin/Attack3.png",
+      "bytes": 5451,
+      "zip_sha256": "9ba7a5eb4012f6ebcec6966bf267bcc61a53d1f86a03ac7584ae59d9a8b55b90",
+      "raw_sha256": "9ba7a5eb4012f6ebcec6966bf267bcc61a53d1f86a03ac7584ae59d9a8b55b90",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Goblin/Bomb_sprite.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Goblin/Bomb_sprite.png",
+      "bytes": 4945,
+      "zip_sha256": "cbd3951807fbee2ff8b650254f022b8bd4294946506df6db569e256f281becf5",
+      "raw_sha256": "cbd3951807fbee2ff8b650254f022b8bd4294946506df6db569e256f281becf5",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Mushroom/Attack3.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Mushroom/Attack3.png",
+      "bytes": 4342,
+      "zip_sha256": "8e1812ab855b4780b24024fd06301edd00b19bfd70a60c976e4717869160d65f",
+      "raw_sha256": "8e1812ab855b4780b24024fd06301edd00b19bfd70a60c976e4717869160d65f",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Mushroom/Projectile_sprite.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Mushroom/Projectile_sprite.png",
+      "bytes": 878,
+      "zip_sha256": "1dbaca6c714129e284754cb8bafb900801b488fb60865a7d89bff2a16d87d46d",
+      "raw_sha256": "1dbaca6c714129e284754cb8bafb900801b488fb60865a7d89bff2a16d87d46d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Skeleton/Attack3.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Skeleton/Attack3.png",
+      "bytes": 4059,
+      "zip_sha256": "e762ef64b61ef131a1224034a5edfd224d002fac30dc547d5e468cd721d6d82a",
+      "raw_sha256": "e762ef64b61ef131a1224034a5edfd224d002fac30dc547d5e468cd721d6d82a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Skeleton/Sword_sprite.png",
+      "raw_rel_path": "Animation Principles/Monster_Creatures_Fantasy(Version 1.3)/Skeleton/Sword_sprite.png",
+      "bytes": 2058,
+      "zip_sha256": "17f972e78a0ed0f84eb4e3365b6f8d52cdc62e6e44ae25382dbd0153c95e6c8b",
+      "raw_sha256": "17f972e78a0ed0f84eb4e3365b6f8d52cdc62e6e44ae25382dbd0153c95e6c8b",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/NightBorne.png",
+      "raw_rel_path": "Animation Principles/NightBorne.png",
+      "bytes": 29984,
+      "zip_sha256": "ed65a2f186a1f963de99720d8cd5bf4317c4c3c54f69524dd6be0f5157876467",
+      "raw_sha256": "ed65a2f186a1f963de99720d8cd5bf4317c4c3c54f69524dd6be0f5157876467",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Obelisk_effects.png",
+      "raw_rel_path": "Animation Principles/Obelisk_effects.png",
+      "bytes": 17161,
+      "zip_sha256": "c98963f67eee55d419d180a1127c2da9f7cabae025304fa0aeaf664d042230b3",
+      "raw_sha256": "c98963f67eee55d419d180a1127c2da9f7cabae025304fa0aeaf664d042230b3",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/RunTips.jpg",
+      "raw_rel_path": "Animation Principles/RunTips.jpg",
+      "bytes": 23526,
+      "zip_sha256": "3e734416b30180f98d3788012710c6209e39da7591f7ba8cc4d4a3b979c64cac",
+      "raw_sha256": "3e734416b30180f98d3788012710c6209e39da7591f7ba8cc4d4a3b979c64cac",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Animation Principles/Squash and Stretch.gif",
+      "raw_rel_path": "Animation Principles/Squash and Stretch.gif",
+      "bytes": 425186,
+      "zip_sha256": "67aa9b80a30b5716b11c78540d76c1efd512efd857b15a8305b3e5ce47704f6b",
+      "raw_sha256": "67aa9b80a30b5716b11c78540d76c1efd512efd857b15a8305b3e5ce47704f6b",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Autumn Tree.png",
+      "raw_rel_path": "Background/Autumn Tree.png",
+      "bytes": 5987,
+      "zip_sha256": "3bb5c530d0ec1faac50486a6189bf18904430d4748b0dbcc45ec857b075bea7a",
+      "raw_sha256": "3bb5c530d0ec1faac50486a6189bf18904430d4748b0dbcc45ec857b075bea7a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Background Wallpaper/readme.md",
+      "raw_rel_path": "Background/Mondstadt Background Wallpaper/readme.md",
+      "bytes": 783,
+      "zip_sha256": "920f4227642f52e80fd6943dc06da4b2ad3f8c2e7570cd77b5033eb23adb749c",
+      "raw_sha256": "920f4227642f52e80fd6943dc06da4b2ad3f8c2e7570cd77b5033eb23adb749c",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Background Wallpaper/windrise-background-4k.png",
+      "raw_rel_path": "Background/Mondstadt Background Wallpaper/windrise-background-4k.png",
+      "bytes": 94642,
+      "zip_sha256": "783a20c88201ca68e93172892523aaabc5a489a7a1b8bbfe02f7a4a57d86cb12",
+      "raw_sha256": "783a20c88201ca68e93172892523aaabc5a489a7a1b8bbfe02f7a4a57d86cb12",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Background Wallpaper/windrise-background.png",
+      "raw_rel_path": "Background/Mondstadt Background Wallpaper/windrise-background.png",
+      "bytes": 38232,
+      "zip_sha256": "3f4c2154f5570e8358bc89f7e732f27615ae72c32553fe007400530583026509",
+      "raw_sha256": "3f4c2154f5570e8358bc89f7e732f27615ae72c32553fe007400530583026509",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/basic.png",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/basic.png",
+      "bytes": 55067,
+      "zip_sha256": "25685f7c05fd56ee4eccd51b0c1334ef4bb224cec1ac1e6be384f102edfe8ea7",
+      "raw_sha256": "25685f7c05fd56ee4eccd51b0c1334ef4bb224cec1ac1e6be384f102edfe8ea7",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/basic.tmx",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/basic.tmx",
+      "bytes": 11746,
+      "zip_sha256": "07b7f2912c979ec36e3bcc0e814a4bbab5f1e6767fc3029c6233f01e2092f473",
+      "raw_sha256": "07b7f2912c979ec36e3bcc0e814a4bbab5f1e6767fc3029c6233f01e2092f473",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/basic.tsx",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/basic.tsx",
+      "bytes": 230,
+      "zip_sha256": "46ca86abfbd564a7f1615a971534c146d5c1c819ace452599fa65d5af09f1ff4",
+      "raw_sha256": "46ca86abfbd564a7f1615a971534c146d5c1c819ace452599fa65d5af09f1ff4",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/dodo.png",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/dodo.png",
+      "bytes": 2159,
+      "zip_sha256": "b62fb1517c5672ec27c806b6789643c1a15987f7e51903439ebb6edf3d79b046",
+      "raw_sha256": "b62fb1517c5672ec27c806b6789643c1a15987f7e51903439ebb6edf3d79b046",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/readme.md",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/readme.md",
+      "bytes": 783,
+      "zip_sha256": "920f4227642f52e80fd6943dc06da4b2ad3f8c2e7570cd77b5033eb23adb749c",
+      "raw_sha256": "920f4227642f52e80fd6943dc06da4b2ad3f8c2e7570cd77b5033eb23adb749c",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/windrise-background.png",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/windrise-background.png",
+      "bytes": 38232,
+      "zip_sha256": "3f4c2154f5570e8358bc89f7e732f27615ae72c32553fe007400530583026509",
+      "raw_sha256": "3f4c2154f5570e8358bc89f7e732f27615ae72c32553fe007400530583026509",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Background/Mondstadt Tileset Platform - Basic/windrise-background.tsx",
+      "raw_rel_path": "Background/Mondstadt Tileset Platform - Basic/windrise-background.tsx",
+      "bytes": 258,
+      "zip_sha256": "cde84e219403527e729528c45b0dd13e0fb7046a2408d24f6ae0a643f9ea1cc2",
+      "raw_sha256": "cde84e219403527e729528c45b0dd13e0fb7046a2408d24f6ae0a643f9ea1cc2",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/ColorPalette/cyberpunk-neon-city-32x.png",
+      "raw_rel_path": "ColorPalette/cyberpunk-neon-city-32x.png",
+      "bytes": 293,
+      "zip_sha256": "93b81f7157588c016765687ea2eda2b2f51c1e9c7db54d4908d3cc0e78079183",
+      "raw_sha256": "93b81f7157588c016765687ea2eda2b2f51c1e9c7db54d4908d3cc0e78079183",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/ColorPalette/resurrect-32-32x.png",
+      "raw_rel_path": "ColorPalette/resurrect-32-32x.png",
+      "bytes": 453,
+      "zip_sha256": "7bfa97d1ff9a5149c87361a0deddb641af508cc0e65d27cfb9a7a4e24bfced8b",
+      "raw_sha256": "7bfa97d1ff9a5149c87361a0deddb641af508cc0e65d27cfb9a7a4e24bfced8b",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/ColorPalette/resurrect-64-32x.png",
+      "raw_rel_path": "ColorPalette/resurrect-64-32x.png",
+      "bytes": 752,
+      "zip_sha256": "54477d8fdeed60e5312ca588189b6b26033d2ad1e54719d743912cf7468260ab",
+      "raw_sha256": "54477d8fdeed60e5312ca588189b6b26033d2ad1e54719d743912cf7468260ab",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/ColorPalette/rpgvania-32x.png",
+      "raw_rel_path": "ColorPalette/rpgvania-32x.png",
+      "bytes": 453,
+      "zip_sha256": "195b37280184e3c95ab7225795e7f99574fc2497baa1e45254f00a556828c5eb",
+      "raw_sha256": "195b37280184e3c95ab7225795e7f99574fc2497baa1e45254f00a556828c5eb",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/ColorPalette/ty-monster-dungeons-22-32x.png",
+      "raw_rel_path": "ColorPalette/ty-monster-dungeons-22-32x.png",
+      "bytes": 367,
+      "zip_sha256": "a4194059e9b3399b9988d170fceb720144eff9a0dd49c92a3e94d2dc7068de90",
+      "raw_sha256": "a4194059e9b3399b9988d170fceb720144eff9a0dd49c92a3e94d2dc7068de90",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Material Rendering/Material 1.jpg",
+      "raw_rel_path": "Material Rendering/Material 1.jpg",
+      "bytes": 17750,
+      "zip_sha256": "53f9dad8ef98ac05d7d927baf2202f67a7f28cff5dd4fa08e31f3be91b04cd7e",
+      "raw_sha256": "53f9dad8ef98ac05d7d927baf2202f67a7f28cff5dd4fa08e31f3be91b04cd7e",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Material Rendering/Material 2.jpg",
+      "raw_rel_path": "Material Rendering/Material 2.jpg",
+      "bytes": 69804,
+      "zip_sha256": "369a64daf15132a08795ed420cc9707a7277b02236296b2a584e83fd13731fb9",
+      "raw_sha256": "369a64daf15132a08795ed420cc9707a7277b02236296b2a584e83fd13731fb9",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Material Rendering/rendering.jpg",
+      "raw_rel_path": "Material Rendering/rendering.jpg",
+      "bytes": 14505,
+      "zip_sha256": "0fb397fb5d9d0169877215e2e6fc62c2321f4f2212479c0c47b43bc9e56eb6be",
+      "raw_sha256": "0fb397fb5d9d0169877215e2e6fc62c2321f4f2212479c0c47b43bc9e56eb6be",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Material Rendering/texturing.png",
+      "raw_rel_path": "Material Rendering/texturing.png",
+      "bytes": 35921,
+      "zip_sha256": "862fc03215a18bd50b0c5ea0fc1a1638042b552188631ca22d7dbd3413024359",
+      "raw_sha256": "862fc03215a18bd50b0c5ea0fc1a1638042b552188631ca22d7dbd3413024359",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Pixel Clusters Shading/51-Tree.gif",
+      "raw_rel_path": "Pixel Clusters Shading/51-Tree.gif",
+      "bytes": 252879,
+      "zip_sha256": "72da82451c1ec490066af5c1276f179ac6cd04411822326af11f17320bbc0524",
+      "raw_sha256": "72da82451c1ec490066af5c1276f179ac6cd04411822326af11f17320bbc0524",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Pixel Clusters Shading/Basic Shading.png",
+      "raw_rel_path": "Pixel Clusters Shading/Basic Shading.png",
+      "bytes": 17133,
+      "zip_sha256": "6e483121c599d4abb43c01a40f592f92e0a4c81c900a38c9f667b149efedfe1d",
+      "raw_sha256": "6e483121c599d4abb43c01a40f592f92e0a4c81c900a38c9f667b149efedfe1d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Pixel Clusters Shading/Cluster sketching and painting 2.png",
+      "raw_rel_path": "Pixel Clusters Shading/Cluster sketching and painting 2.png",
+      "bytes": 4912,
+      "zip_sha256": "412b8351860232438782d039cde20af2e70d35687a3991eab21c38a195d91de7",
+      "raw_sha256": "412b8351860232438782d039cde20af2e70d35687a3991eab21c38a195d91de7",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Pixel Clusters Shading/Cluster sketching and painting.png",
+      "raw_rel_path": "Pixel Clusters Shading/Cluster sketching and painting.png",
+      "bytes": 7198,
+      "zip_sha256": "f1a960535a835bf075d56d9d44c3525bab79d377aa65b280003917e6625db1ff",
+      "raw_sha256": "f1a960535a835bf075d56d9d44c3525bab79d377aa65b280003917e6625db1ff",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/Pixel Clusters Shading/what-is-pixel-clusters-in-pixel-art_261030172715.jpg",
+      "raw_rel_path": "Pixel Clusters Shading/what-is-pixel-clusters-in-pixel-art_261030172715.jpg",
+      "bytes": 101673,
+      "zip_sha256": "2393ae7b7e8fdbe8020c6f95e099818ac577e2602b1de015338a4270c61b39f9",
+      "raw_sha256": "2393ae7b7e8fdbe8020c6f95e099818ac577e2602b1de015338a4270c61b39f9",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/UI/16x16.png",
+      "raw_rel_path": "UI/16x16.png",
+      "bytes": 346929,
+      "zip_sha256": "29453ad77469bbe09995cbed4fd409e461b0827e0427e0737eae9cf308ec9e07",
+      "raw_sha256": "29453ad77469bbe09995cbed4fd409e461b0827e0427e0737eae9cf308ec9e07",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/UI/32x32.png",
+      "raw_rel_path": "UI/32x32.png",
+      "bytes": 630931,
+      "zip_sha256": "66a72f21f30316ac38ca005326c4a157806e8f7431566de1f10c6044b82d6ef9",
+      "raw_sha256": "66a72f21f30316ac38ca005326c4a157806e8f7431566de1f10c6044b82d6ef9",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/UI/64x64.png",
+      "raw_rel_path": "UI/64x64.png",
+      "bytes": 1107227,
+      "zip_sha256": "222023d94841d9a99946be2236623cb042255bc675f2dedcf5aa4f45685721f2",
+      "raw_sha256": "222023d94841d9a99946be2236623cb042255bc675f2dedcf5aa4f45685721f2",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Confused/32x32 Side Scroller TD Unit Auras, Casts & Status-Confused_Effect.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Confused/32x32 Side Scroller TD Unit Auras, Casts & Status-Confused_Effect.png",
+      "bytes": 433,
+      "zip_sha256": "ed1666a21612c9c095c578ad6cba2132c95b46d044a9d47bf04634ae1103372b",
+      "raw_sha256": "ed1666a21612c9c095c578ad6cba2132c95b46d044a9d47bf04634ae1103372b",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_Effect.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_Effect.png",
+      "bytes": 850,
+      "zip_sha256": "f3674d21cd30f27d064fe8e216f519122d4f0a01a60e437009a8f3773cb71318",
+      "raw_sha256": "f3674d21cd30f27d064fe8e216f519122d4f0a01a60e437009a8f3773cb71318",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_EffectBack.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_EffectBack.png",
+      "bytes": 448,
+      "zip_sha256": "3c26b3a79054acd0c07a405f7034aa3f744cebe17d3e90f7ba09198505efb7ce",
+      "raw_sha256": "3c26b3a79054acd0c07a405f7034aa3f744cebe17d3e90f7ba09198505efb7ce",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_EffectFront.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x32 Unit Auras, Casts & Status/Heal/32x32 Side Scroller TD Unit Auras, Casts & Status-Heal_EffectFront.png",
+      "bytes": 655,
+      "zip_sha256": "ad13bd7d682a3b342ca6ff966bc45c311aa4163c6c4be2a42a4b103b7d6e06fe",
+      "raw_sha256": "ad13bd7d682a3b342ca6ff966bc45c311aa4163c6c4be2a42a4b103b7d6e06fe",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x48 Pillars & Skyfalls/32x48 Side Scroller TD Pillars & Skyfalls-Blue_Lightning_Effect.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x48 Pillars & Skyfalls/32x48 Side Scroller TD Pillars & Skyfalls-Blue_Lightning_Effect.png",
+      "bytes": 1103,
+      "zip_sha256": "9fac0bc0dabb7a3df49c502f9ea70973f806d77631422ec744727e7fe29b6231",
+      "raw_sha256": "9fac0bc0dabb7a3df49c502f9ea70973f806d77631422ec744727e7fe29b6231",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x48 Pillars & Skyfalls/32x48 Side Scroller TD Pillars & Skyfalls-Fire_Column_Effect.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/32x48 Pillars & Skyfalls/32x48 Side Scroller TD Pillars & Skyfalls-Fire_Column_Effect.png",
+      "bytes": 3403,
+      "zip_sha256": "ebf2ee85fabf8d81b1187abb1adbf242d93abc39e95990dc75ca0df00754a534",
+      "raw_sha256": "ebf2ee85fabf8d81b1187abb1adbf242d93abc39e95990dc75ca0df00754a534",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_Effect.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_Effect.png",
+      "bytes": 1214,
+      "zip_sha256": "b546c76f6a2a7d2bb02b86c2afeb53cba12baa1d0d3c51fb83700ff41f047bbb",
+      "raw_sha256": "b546c76f6a2a7d2bb02b86c2afeb53cba12baa1d0d3c51fb83700ff41f047bbb",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_EffectBack.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_EffectBack.png",
+      "bytes": 707,
+      "zip_sha256": "2c7f5c1fd8c792e38061ce98c507742f10f202a65ef8d90aa87e1f34874f60bb",
+      "raw_sha256": "2c7f5c1fd8c792e38061ce98c507742f10f202a65ef8d90aa87e1f34874f60bb",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_EffectFront.png",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/48x48 Area Blasts & Ground Fields/Acid Pool/48x48 Side Scroller TD Area Blasts & Ground Fields-Acid_Pool_EffectFront.png",
+      "bytes": 712,
+      "zip_sha256": "e08442cade4de0434abdffd727cf9e5c34cfa3233e24813a2fb4f312bf0d53d6",
+      "raw_sha256": "e08442cade4de0434abdffd727cf9e5c34cfa3233e24813a2fb4f312bf0d53d6",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/README.txt",
+      "raw_rel_path": "VFX/FREE_20+_VFX_Pixel_Art_Asset_Pack/README.txt",
+      "bytes": 2189,
+      "zip_sha256": "e5d7a84f87df7130394d6f1eb06b9744994689e081ba99cecf1eb8ad30ef9ccb",
+      "raw_sha256": "e5d7a84f87df7130394d6f1eb06b9744994689e081ba99cecf1eb8ad30ef9ccb",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Arcane Beam.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Arcane Beam.png",
+      "bytes": 52534,
+      "zip_sha256": "00b6f5fb083d640b1fc0bcccd74a780cbfd00d3379f74ca57d90c71cc9fa26a9",
+      "raw_sha256": "00b6f5fb083d640b1fc0bcccd74a780cbfd00d3379f74ca57d90c71cc9fa26a9",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Explosion.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Explosion.png",
+      "bytes": 34978,
+      "zip_sha256": "1b5dd87d2866820f22ebd1cab38c08a21a8d3e9ad2820c710f3f465406cc025a",
+      "raw_sha256": "1b5dd87d2866820f22ebd1cab38c08a21a8d3e9ad2820c710f3f465406cc025a",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Fireball.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Fireball.png",
+      "bytes": 17810,
+      "zip_sha256": "54951cbcebceb64880b0eaae1865db5ea4e108b96496de546754d4c3f0aab695",
+      "raw_sha256": "54951cbcebceb64880b0eaae1865db5ea4e108b96496de546754d4c3f0aab695",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Ice Shatter.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Ice Shatter.png",
+      "bytes": 37358,
+      "zip_sha256": "53b00e5a4dfdb92c22045c8bcbbf060c973c1e75091f8165307359e6994bf541",
+      "raw_sha256": "53b00e5a4dfdb92c22045c8bcbbf060c973c1e75091f8165307359e6994bf541",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Meteor Impact.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Meteor Impact.png",
+      "bytes": 216741,
+      "zip_sha256": "4b8428c7edbc15b9e32f228952f956a74266159f527f810195d8ea0a7875d3b2",
+      "raw_sha256": "4b8428c7edbc15b9e32f228952f956a74266159f527f810195d8ea0a7875d3b2",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Mega Pack VFX RPG Lite/Tidal Wave.png",
+      "raw_rel_path": "VFX/Mega Pack VFX RPG Lite/Tidal Wave.png",
+      "bytes": 81940,
+      "zip_sha256": "9a1f3c545c57d0e949ebb95d73071ffacce04ce3349bf60b61a28ce2660d8af9",
+      "raw_sha256": "9a1f3c545c57d0e949ebb95d73071ffacce04ce3349bf60b61a28ce2660d8af9",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Smoke N Dust 03/SmokeNDust P03 VFX 1.png",
+      "raw_rel_path": "VFX/Smoke N Dust 03/SmokeNDust P03 VFX 1.png",
+      "bytes": 4405,
+      "zip_sha256": "6f12af2fd9c18a25687b731b914f8754b43c203037ce10de494fd744380a4466",
+      "raw_sha256": "6f12af2fd9c18a25687b731b914f8754b43c203037ce10de494fd744380a4466",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Smoke N Dust 03/SmokeNDust P03 VFX 2.png",
+      "raw_rel_path": "VFX/Smoke N Dust 03/SmokeNDust P03 VFX 2.png",
+      "bytes": 1376,
+      "zip_sha256": "55a200d6093b534e9f11d7dd8930d1a7671d3687f9a8d6d948e68b67e4fadd81",
+      "raw_sha256": "55a200d6093b534e9f11d7dd8930d1a7671d3687f9a8d6d948e68b67e4fadd81",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Smoke N Dust 03/SmokeNDust P03 VFX 3.png",
+      "raw_rel_path": "VFX/Smoke N Dust 03/SmokeNDust P03 VFX 3.png",
+      "bytes": 1115,
+      "zip_sha256": "0c52eb968a2b9fdeda24f600ad31e641addd522a17a5fdb5a7a462b04352415d",
+      "raw_sha256": "0c52eb968a2b9fdeda24f600ad31e641addd522a17a5fdb5a7a462b04352415d",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Smoke N Dust 03/SmokeNDust P03 VFX 4.png",
+      "raw_rel_path": "VFX/Smoke N Dust 03/SmokeNDust P03 VFX 4.png",
+      "bytes": 1197,
+      "zip_sha256": "8a6980fd8d9a5f683d8df35d463391299ec473a5982798ebfce198927048ed46",
+      "raw_sha256": "8a6980fd8d9a5f683d8df35d463391299ec473a5982798ebfce198927048ed46",
+      "exact_match": true
+    },
+    {
+      "zip_path": "visual/VFX/Smoke N Dust 03/SmokeNDust P03 VFX 5.png",
+      "raw_rel_path": "VFX/Smoke N Dust 03/SmokeNDust P03 VFX 5.png",
+      "bytes": 671,
+      "zip_sha256": "34521772ffe22b0efd0b8c60512a3f99579f3fb63877e8ceb56ae9312967cb0c",
+      "raw_sha256": "34521772ffe22b0efd0b8c60512a3f99579f3fb63877e8ceb56ae9312967cb0c",
+      "exact_match": true
+    }
+  ]
+}

@@ -1,0 +1,260 @@
+{
+  "package_verify_passed": true,
+  "package_verify_checks": 9,
+  "qa_tiers": {
+    "tier1": {
+      "state": "PASS",
+      "count": 0
+    },
+    "tier2": {
+      "state": "FAIL",
+      "count": 1,
+      "indeterminate_count": 0
+    },
+    "tier3_count": 372,
+    "indeterminate_count": 0
+  },
+  "motion_coverage_integrity": {
+    "right_trees_canopy": {
+      "oracle_kind": "STATIC_ASSEMBLY_ORACLE",
+      "backing_layers": [
+        "canopy_underpaint"
+      ],
+      "worst_unintended_exposure_px": 16,
+      "worst_frame": 16,
+      "status": "TIER2_FAIL",
+      "per_frame": [
+        {
+          "frame": 0,
+          "status": "PASS",
+          "layer_missing_px": 0,
+          "backed_px": 0,
+          "unintended_exposure_px": 0,
+          "unrelated_backdrop_overlap_px": 0
+        },
+        {
+          "frame": 1,
+          "status": "PASS_BACKED",
+          "layer_missing_px": 20,
+          "backed_px": 20,
+          "unintended_exposure_px": 0,
+          "unrelated_backdrop_overlap_px": 0
+        },
+        {
+          "frame": 2,
+          "status": "PASS_BACKED",
+          "layer_missing_px": 45,
+          "backed_px": 45,
+          "unintended_exposure_px": 0,
+          "unrelated_backdrop_overlap_px": 0
+        },
+        {
+          "frame": 3,
+          "status": "PASS_BACKED",
+          "layer_missing_px": 47,
+          "backed_px": 47,
+          "unintended_exposure_px": 0,
+          "unrelated_backdrop_overlap_px": 0
+        },
+        {
+          "frame": 4,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 101,
+          "backed_px": 99,
+          "unintended_exposure_px": 2,
+          "unrelated_backdrop_overlap_px": 2
+        },
+        {
+          "frame": 5,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 111,
+          "backed_px": 109,
+          "unintended_exposure_px": 2,
+          "unrelated_backdrop_overlap_px": 2
+        },
+        {
+          "frame": 6,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 109,
+          "backed_px": 105,
+          "unintended_exposure_px": 4,
+          "unrelated_backdrop_overlap_px": 4
+        },
+        {
+          "frame": 7,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 137,
+          "backed_px": 133,
+          "unintended_exposure_px": 4,
+          "unrelated_backdrop_overlap_px": 4
+        },
+        {
+          "frame": 8,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 198,
+          "backed_px": 193,
+          "unintended_exposure_px": 5,
+          "unrelated_backdrop_overlap_px": 5
+        },
+        {
+          "frame": 9,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 161,
+          "backed_px": 155,
+          "unintended_exposure_px": 6,
+          "unrelated_backdrop_overlap_px": 6
+        },
+        {
+          "frame": 10,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 166,
+          "backed_px": 160,
+          "unintended_exposure_px": 6,
+          "unrelated_backdrop_overlap_px": 6
+        },
+        {
+          "frame": 11,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 233,
+          "backed_px": 223,
+          "unintended_exposure_px": 10,
+          "unrelated_backdrop_overlap_px": 10
+        },
+        {
+          "frame": 12,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 324,
+          "backed_px": 311,
+          "unintended_exposure_px": 13,
+          "unrelated_backdrop_overlap_px": 13
+        },
+        {
+          "frame": 13,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 341,
+          "backed_px": 326,
+          "unintended_exposure_px": 15,
+          "unrelated_backdrop_overlap_px": 15
+        },
+        {
+          "frame": 14,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 335,
+          "backed_px": 320,
+          "unintended_exposure_px": 15,
+          "unrelated_backdrop_overlap_px": 15
+        },
+        {
+          "frame": 15,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 317,
+          "backed_px": 302,
+          "unintended_exposure_px": 15,
+          "unrelated_backdrop_overlap_px": 15
+        },
+        {
+          "frame": 16,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 374,
+          "backed_px": 358,
+          "unintended_exposure_px": 16,
+          "unrelated_backdrop_overlap_px": 16
+        },
+        {
+          "frame": 17,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 270,
+          "backed_px": 257,
+          "unintended_exposure_px": 13,
+          "unrelated_backdrop_overlap_px": 13
+        },
+        {
+          "frame": 18,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 240,
+          "backed_px": 227,
+          "unintended_exposure_px": 13,
+          "unrelated_backdrop_overlap_px": 13
+        },
+        {
+          "frame": 19,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 170,
+          "backed_px": 161,
+          "unintended_exposure_px": 9,
+          "unrelated_backdrop_overlap_px": 9
+        },
+        {
+          "frame": 20,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 147,
+          "backed_px": 139,
+          "unintended_exposure_px": 8,
+          "unrelated_backdrop_overlap_px": 8
+        },
+        {
+          "frame": 21,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 4,
+          "backed_px": 1,
+          "unintended_exposure_px": 3,
+          "unrelated_backdrop_overlap_px": 3
+        },
+        {
+          "frame": 22,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 6,
+          "backed_px": 3,
+          "unintended_exposure_px": 3,
+          "unrelated_backdrop_overlap_px": 3
+        },
+        {
+          "frame": 23,
+          "status": "TIER2_FAIL",
+          "layer_missing_px": 1,
+          "backed_px": 0,
+          "unintended_exposure_px": 1,
+          "unrelated_backdrop_overlap_px": 1
+        }
+      ]
+    }
+  },
+  "baseline_vs_v2": {
+    "composite_visible_aba_events": {
+      "baseline": 22709,
+      "v2": 8177
+    },
+    "composite_visible_aba_unique_coords": {
+      "baseline": 14292,
+      "v2": 5130
+    },
+    "mist_visible_aba_events": {
+      "baseline_recorded": 39759,
+      "v2": 128
+    },
+    "mist_seam_ratio": 1.2,
+    "sun_rays_interior_bleed_px_v2": {
+      "cat_sitting": 0,
+      "old_building_corner": 0,
+      "right_trees_trunks": 0,
+      "right_trees_canopy": 0
+    },
+    "canopy_ground_shadow_v2": {
+      "area_f0_px": 11187,
+      "moving_px_across_loop": 2396
+    },
+    "puddle_planar_reflection_v2": {
+      "area_f0_px": 12954,
+      "moving_px_across_loop": 60603
+    },
+    "patch_dump_bytes": {
+      "baseline": 4407736,
+      "v2": 76470,
+      "reduction_pct": 98.3
+    }
+  },
+  "plates": {
+    "native_1x": "d:\\pixelsmith\\out\\morning_park_v2_plates\\baseline_vs_v2_native_1x.png",
+    "focal_2x": "d:\\pixelsmith\\out\\morning_park_v2_plates\\baseline_vs_v2_focal_2x.png"
+  }
+}

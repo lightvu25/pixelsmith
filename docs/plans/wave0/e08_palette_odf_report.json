@@ -1,0 +1,37 @@
+{
+  "option_A": {
+    "name": "option_A_strict_indexed_bayer",
+    "color_mode": "indexed",
+    "odf_verify_passed": true,
+    "odf_checks": 9,
+    "composite_unique_rgb_union": 43,
+    "palette_size": 48,
+    "visible_aba_events": 8064,
+    "visible_churn_mean_px": 7991.88,
+    "pkg_dir": "d:\\pixelsmith\\out\\wave2_experiments\\e08_palette_odf\\option_A_strict_indexed_bayer_pkg"
+  },
+  "option_B": {
+    "name": "option_B_baked_stage_post_snap",
+    "odf_verify_passed": false,
+    "odf_findings_count": 32,
+    "sample_finding": {
+      "check": "8_manifest_integrity",
+      "code": "sha256-mismatch",
+      "message": "composite_frames/000.png: SHA-256 mismatch"
+    },
+    "composite_unique_rgb_union": 44,
+    "verdict": "REJECTED_BREAKS_ODF_PARITY"
+  },
+  "option_C": {
+    "name": "option_C_declared_rgba_atmosphere",
+    "color_mode": "rgba",
+    "odf_verify_passed": true,
+    "odf_checks": 9,
+    "composite_unique_rgb_union": 790,
+    "palette_size": 48,
+    "visible_aba_events": 7941,
+    "visible_churn_mean_px": 7810.5,
+    "pkg_dir": "d:\\pixelsmith\\out\\wave2_experiments\\e08_palette_odf\\option_C_declared_rgba_atmosphere_pkg"
+  },
+  "plate_path": "d:\\pixelsmith\\out\\wave2_experiments\\e08_palette_odf\\e08_palette_odf_compare.png"
+}

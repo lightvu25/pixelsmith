@@ -525,3 +525,627 @@ setTimeout(() => {{ render(); scheduleNext(); }}, 80);
         "silhouettes": str(sil_p),
         "qa_report": str(pack_dir / "qa_report.json") if qa_report is not None else None,
     }
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 (Rev 1.4.2 §8.1): Scene Review Pack (`pixelsmith-scene/1`)
+# ---------------------------------------------------------------------------
+
+SCENE_ACCEPTANCE_SCHEMA = "pixelsmith-scene-acceptance/1"
+
+_SCENE_ACC_REQ = {
+    "schema",
+    "scene_name",
+    "scene_path",
+    "build_input_hashes",
+    "reviewer",
+    "reviewed_at",
+    "visual_rating",
+    "motion_rating",
+    "defect_ticks",
+    "verdict",
+    "notes",
+    "evaluation_scope",
+}
+_SCENE_ACC_OPT = {"review_duration_sec"}
+
+SCENE_DEFECT_TICKS = (
+    "canopy_tear",
+    "aba_flicker",
+    "dither_crawl",
+    "loop_seam_jump",
+    "occlusion_bleed",
+    "shadow_mismatch",
+    "reflection_mismatch",
+    "focal_competition",
+    "palette_drift",
+    "other",
+)
+
+
+def compute_scene_build_input_hashes(
+    scene_path: str | Path,
+    spec: Dict[str, Any],
+    base_dir: Optional[str | Path] = None,
+    *,
+    visual_plan_path: Optional[str | Path] = None,
+) -> Dict[str, str]:
+    """Compute canonical SHA-256 hashes of `scene.json`, optional `visual_plan.json`, and referenced assets."""
+    sp = Path(scene_path).resolve()
+    bdir = Path(base_dir).resolve() if base_dir is not None else sp.parent
+    hashes: Dict[str, str] = {}
+    if sp.is_file():
+        hashes["scene.json"] = canonical_sha256(sp)
+    if visual_plan_path is not None:
+        vp = Path(visual_plan_path).resolve()
+        if vp.is_file():
+            hashes["visual_plan.json"] = canonical_sha256(vp)
+
+    def _file_hash(fp: Path) -> str:
+        if fp.suffix.lower() in (".json", ".pgrid", ".patch", ".txt", ".md"):
+            return canonical_sha256(fp)
+        import hashlib
+        return hashlib.sha256(fp.read_bytes()).hexdigest()
+
+    def _add_rel(rel: Any, prefix: str = "asset") -> None:
+        if not isinstance(rel, str) or not rel.strip():
+            return
+        fp = (bdir / rel).resolve()
+        if fp.is_file():
+            hashes[f"{prefix}:{rel}"] = _file_hash(fp)
+
+    def _walk_mask(mspec: Any) -> None:
+        if not isinstance(mspec, dict):
+            return
+        if mspec.get("kind") in ("png", "pgrid"):
+            _add_rel(mspec.get("path"), "mask")
+        for sub in (mspec.get("items") or []):
+            _walk_mask(sub)
+
+    for ld in spec.get("layers") or []:
+        _add_rel(ld.get("source"), "source")
+        for srel in (ld.get("sources") or []):
+            _add_rel(srel, "source")
+        _walk_mask(ld.get("mask"))
+        _walk_mask(ld.get("receiver_mask"))
+        cc = ld.get("coverage_contract") or {}
+        _walk_mask(cc.get("protected_mask"))
+        _walk_mask(cc.get("intentional_void_mask"))
+        for dd in ld.get("details") or []:
+            _add_rel(dd.get("source"), "detail")
+            _add_rel(dd.get("underpaint_source"), "underpaint")
+            _walk_mask(dd.get("mask"))
+    return dict(sorted(hashes.items()))
+
+
+def write_scene_acceptance(
+    scene_path: str | Path,
+    spec: Dict[str, Any],
+    out_path: str | Path,
+    *,
+    reviewer: str,
+    reviewed_at: str,
+    visual_rating: int,
+    motion_rating: int,
+    defect_ticks: Sequence[str],
+    verdict: str,
+    notes: str = "",
+    base_dir: Optional[str | Path] = None,
+    visual_plan_path: Optional[str | Path] = None,
+    evaluation_scope: str = "scene_review_pack",
+    review_duration_sec: Optional[int] = None,
+) -> Path:
+    if not is_int_strict(visual_rating) or not (1 <= visual_rating <= 5):
+        raise AcceptanceError("visual_rating must be integer 1..5", code="invalid-field-type")
+    if not is_int_strict(motion_rating) or not (1 <= motion_rating <= 5):
+        raise AcceptanceError("motion_rating must be integer 1..5", code="invalid-field-type")
+    if verdict not in ("accepted", "rejected"):
+        raise AcceptanceError("verdict must be 'accepted' or 'rejected'", code="invalid-spec-field")
+    if evaluation_scope == "formal_c2":
+        raise AcceptanceError("scene review packs must never claim evaluation_scope='formal_c2'", code="invalid-spec-field")
+    sp = Path(scene_path).resolve()
+    payload: Dict[str, Any] = {
+        "schema": SCENE_ACCEPTANCE_SCHEMA,
+        "scene_name": str(spec.get("name", sp.stem)),
+        "scene_path": sp.name,
+        "build_input_hashes": compute_scene_build_input_hashes(sp, spec, base_dir=base_dir, visual_plan_path=visual_plan_path),
+        "reviewer": reviewer.strip(),
+        "reviewed_at": reviewed_at,
+        "visual_rating": int(visual_rating),
+        "motion_rating": int(motion_rating),
+        "defect_ticks": list(defect_ticks),
+        "verdict": verdict,
+        "notes": notes,
+        "evaluation_scope": evaluation_scope,
+    }
+    if review_duration_sec is not None:
+        payload["review_duration_sec"] = int(review_duration_sec)
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
+def verify_scene_acceptance(
+    scene_path: str | Path,
+    spec: Dict[str, Any],
+    acceptance_path: str | Path,
+    *,
+    base_dir: Optional[str | Path] = None,
+    visual_plan_path: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Verify hash-bound `pixelsmith-scene-acceptance/1` JSON; catches any input drift."""
+    p = Path(acceptance_path)
+    if not p.is_file():
+        return {
+            "state": "PENDING_HUMAN_REVIEW",
+            "code": "missing-acceptance",
+            "message": f"no scene acceptance JSON at {p}; live human visual review required.",
+        }
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise AcceptanceError(f"{p}: invalid JSON ({exc})", code="invalid-spec-field") from exc
+    obj = check_closed_keys(raw, _SCENE_ACC_REQ, _SCENE_ACC_OPT, "scene_acceptance.json", err_cls=AcceptanceError)
+    if obj["schema"] != SCENE_ACCEPTANCE_SCHEMA:
+        raise AcceptanceError(f"invalid scene acceptance schema {obj['schema']!r}", code="invalid-spec-field")
+    if obj["evaluation_scope"] == "formal_c2":
+        raise AcceptanceError("invalid-spec-field: scene review pack acceptance cannot masquerade as formal_c2", code="invalid-spec-field")
+
+    expected = obj["build_input_hashes"]
+    if not isinstance(expected, dict):
+        raise AcceptanceError("build_input_hashes must be a JSON object", code="invalid-spec-field")
+    actual = compute_scene_build_input_hashes(scene_path, spec, base_dir=base_dir, visual_plan_path=visual_plan_path)
+    ek, ak = set(expected.keys()), set(actual.keys())
+    missing = sorted(ak - ek)
+    extra = sorted(ek - ak)
+    changed = sorted(k for k in (ek & ak) if expected[k] != actual[k])
+    drifted = sorted(set(missing) | set(extra) | set(changed))
+    if drifted:
+        return {
+            "state": "FAIL",
+            "code": "acceptance-hash-mismatch",
+            "drifted_inputs": drifted,
+            "missing_inputs": missing,
+            "extra_inputs": extra,
+            "message": f"scene inputs changed since acceptance review: {', '.join(drifted)}.",
+        }
+    if obj["verdict"] != "accepted":
+        return {
+            "state": "FAIL",
+            "code": "human-rejected",
+            "message": f"scene rejected by {obj['reviewer']} (visual={obj['visual_rating']}/5, motion={obj['motion_rating']}/5).",
+        }
+    return {
+        "state": "PASS",
+        "code": "human-accepted",
+        "reviewer": obj["reviewer"],
+        "visual_rating": obj["visual_rating"],
+        "motion_rating": obj["motion_rating"],
+        "defect_ticks": obj["defect_ticks"],
+        "evaluation_scope": obj["evaluation_scope"],
+        "message": f"scene accepted by {obj['reviewer']} (visual={obj['visual_rating']}/5, motion={obj['motion_rating']}/5).",
+    }
+
+
+def _render_aba_heatmap_png(composite_frames: Sequence[Any], *, include_seam: bool = True):
+    """Render visible-state A-B-A flicker heatmap over darkened frame-0 backdrop."""
+    import numpy as np
+    from PIL import Image
+    from .compositor import _mul_un8
+
+    n = len(composite_frames)
+    f0 = np.asarray(composite_frames[0], dtype=np.uint8)
+    h, w = f0.shape[:2]
+    # Darkened base reference
+    bg = np.clip(np.rint(f0[..., :3].astype(np.float64) * 0.35), 0, 255).astype(np.uint8)
+    out = np.empty((h, w, 4), dtype=np.uint8)
+    out[..., :3] = bg
+    out[..., 3] = 255
+    if n < 3:
+        return Image.fromarray(out, "RGBA")
+
+    arr = np.stack([np.asarray(f, dtype=np.uint8) for f in composite_frames], axis=0)
+    a = arr[..., 3]
+    vis = a > 0
+    pm = _mul_un8(arr[..., :3].astype(np.int32), a[..., None].astype(np.int32)).astype(np.uint8)
+    pm = np.where(vis[..., None], pm, np.uint8(0))
+    packed = (
+        pm[..., 0].astype(np.uint32)
+        | (pm[..., 1].astype(np.uint32) << 8)
+        | (pm[..., 2].astype(np.uint32) << 16)
+        | (a.astype(np.uint32) << 24)
+    )
+    if include_seam:
+        p_prev, p_curr, p_next = np.roll(packed, 1, axis=0), packed, np.roll(packed, -1, axis=0)
+    else:
+        p_prev, p_curr, p_next = packed[:-2], packed[1:-1], packed[2:]
+    counts = ((p_curr != p_prev) & (p_prev == p_next)).sum(axis=0)
+    # 1 toggle = cyan/amber, 2 toggles = orange, >=3 toggles = bright crimson red
+    out[counts == 1] = (255, 215, 64, 255)
+    out[counts == 2] = (255, 130, 32, 255)
+    out[counts >= 3] = (255, 42, 64, 255)
+    return Image.fromarray(out, "RGBA")
+
+
+def generate_scene_review_pack(
+    spec: Dict[str, Any],
+    composite_frames: Sequence[Any],
+    out_dir: str | Path,
+    *,
+    scene_path: Optional[str | Path] = None,
+    base_dir: Optional[str | Path] = None,
+    layer_frames: Optional[Dict[str, List[Any]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    qa_report: Optional[Dict[str, Any]] = None,
+    visual_plan_path: Optional[str | Path] = None,
+    include_layer_frames: bool = True,
+) -> Dict[str, Any]:
+    """Build self-contained HTML Scene Review Pack for `pixelsmith-scene/1` (Rev 1.4.2 §8.1)."""
+    import hashlib
+    import numpy as np
+    from PIL import Image
+
+    pack_dir = Path(out_dir)
+    pack_dir.mkdir(parents=True, exist_ok=True)
+    n_frames = len(composite_frames)
+    f0 = np.asarray(composite_frames[0], dtype=np.uint8)
+    h, w = f0.shape[:2]
+    durs = [int(d) for d in (spec.get("frame_durations_ms") or ([125] * n_frames))]
+    is_loop = bool(spec.get("loop", True))
+    direction = str(spec.get("direction", "forward"))
+    include_seam = is_loop and direction != "pingpong"
+    scene_name = str(spec.get("name", "scene"))
+
+    # 1. Save diagnostic PNGs (A-B-A heatmap + sampled contact strip)
+    aba_img = _render_aba_heatmap_png(composite_frames, include_seam=include_seam)
+    aba_p = pack_dir / "aba_heatmap.png"
+    aba_img.save(aba_p)
+
+    sample_idxs = sorted({int(round(i * (n_frames - 1) / max(1, min(5, n_frames - 1)))) for i in range(min(6, n_frames))}) if n_frames > 1 else [0]
+    cols_c = min(3, len(sample_idxs))
+    rows_c = (len(sample_idxs) + cols_c - 1) // cols_c
+    thumb_w = min(320, w)
+    thumb_h = max(1, int(round(h * (thumb_w / float(w)))))
+    contact_img = Image.new("RGBA", (cols_c * (thumb_w + 4) + 4, rows_c * (thumb_h + 4) + 4), (20, 22, 30, 255))
+    for ci, fi in enumerate(sample_idxs):
+        im_f = Image.fromarray(np.asarray(composite_frames[fi], dtype=np.uint8), "RGBA")
+        if (thumb_w, thumb_h) != (w, h):
+            im_f = im_f.resize((thumb_w, thumb_h), Image.Resampling.NEAREST)
+        r_i, c_i = divmod(ci, cols_c)
+        contact_img.paste(im_f, (4 + c_i * (thumb_w + 4), 4 + r_i * (thumb_h + 4)))
+    contact_p = pack_dir / "contact_sheet.png"
+    contact_img.save(contact_p)
+
+    if qa_report is not None:
+        (pack_dir / "qa_report.json").write_text(json.dumps(qa_report, indent=2) + "\n", encoding="utf-8")
+
+    # 2. Deduplicated base64 asset store so static layers aren't repeated 24x inside HTML
+    assets: Dict[str, str] = {}
+
+    def _put_arr(arr_u8: np.ndarray) -> str:
+        raw_b = np.ascontiguousarray(arr_u8, dtype=np.uint8).tobytes()
+        key = hashlib.sha256(raw_b).hexdigest()[:16]
+        if key not in assets:
+            assets[key] = _img_to_b64(Image.fromarray(arr_u8, "RGBA"))
+        return key
+
+    lmeta_list = list(layer_meta or [])
+    layer_ids = [str(m["id"]) for m in lmeta_list] if lmeta_list else list((layer_frames or {}).keys())
+    frames_payload: List[Dict[str, Any]] = []
+    for fi in range(n_frames):
+        comp_key = _put_arr(np.asarray(composite_frames[fi], dtype=np.uint8))
+        l_keys: Dict[str, str] = {}
+        if include_layer_frames and layer_frames:
+            for lid in layer_ids:
+                lfl = layer_frames.get(lid)
+                if lfl:
+                    l_keys[lid] = _put_arr(np.asarray(lfl[fi % len(lfl)], dtype=np.uint8))
+        frames_payload.append({
+            "index": fi,
+            "duration_ms": durs[fi] if fi < len(durs) else 125,
+            "composite": comp_key,
+            "layers": l_keys,
+        })
+
+    qa = qa_report or {
+        "tier1_invariants": {"state": "PASS", "count": 0},
+        "tier2_contracts": {"state": "INDETERMINATE", "count": 0},
+        "tier3_heuristics": {"state": "INDETERMINATE", "count": 0},
+        "tier4_artistic": {"state": "PENDING_HUMAN_REVIEW", "message": "Live human visual review required."},
+        "indeterminate_checks": [],
+        "overridden_checks": [],
+        "findings": [],
+        "metrics": {},
+    }
+    metrics = qa.get("metrics") or {}
+    t_churn = metrics.get("temporal_churn") or {}
+    t_aba = metrics.get("temporal_aba") or {}
+    cov_m = metrics.get("motion_coverage_integrity") or {}
+    mh_m = metrics.get("motion_hierarchy") or {}
+
+    input_hashes = (
+        compute_scene_build_input_hashes(scene_path, spec, base_dir=base_dir, visual_plan_path=visual_plan_path)
+        if scene_path is not None
+        else {}
+    )
+
+    t1 = qa["tier1_invariants"]["state"]
+    t2 = qa["tier2_contracts"]["state"]
+    t3 = qa["tier3_heuristics"]["state"]
+    t4 = qa["tier4_artistic"]["state"]
+
+    def _badge(state: str) -> str:
+        cls = "ok" if state == "PASS" else ("fail" if state == "FAIL" else "warn")
+        return f'<span class="badge {cls}">{html.escape(str(state))}</span>'
+
+    # Build Temporal Churn & A-B-A table rows
+    t_rows = []
+    if t_churn.get("composite"):
+        cc = t_churn["composite"]["screen_space_churn"]
+        ca = (t_aba.get("composite") or {}).get("visible_combined") or {}
+        t_rows.append(
+            f"<tr><td><strong>composite</strong></td><td>composite</td>"
+            f"<td>{cc.get('visible_combined_churn_mean_px', 0)}</td>"
+            f"<td>{cc.get('legacy_raw_rgba_mean_px', 0)}</td>"
+            f"<td>{ca.get('event_occurrences', 0)} ({ca.get('unique_coords', 0)} px)</td>"
+            f"<td>-</td><td>report_only</td></tr>"
+        )
+    for lid, lc in (t_churn.get("layers") or {}).items():
+        sc = lc.get("screen_space_churn") or {}
+        la = ((t_aba.get("layers") or {}).get(lid) or {}).get("screen_space_aba") or {}
+        lv = la.get("visible_combined") or {}
+        mc = lc.get("motion_compensation") or {}
+        mc_str = f"{mc.get('status')} (res={mc.get('residual_churn_mean_px')})"
+        t_rows.append(
+            f"<tr><td>{html.escape(lid)}</td><td>{html.escape(str(lc.get('effect_class', '')))}</td>"
+            f"<td>{sc.get('visible_combined_churn_mean_px', 0)}</td>"
+            f"<td>{sc.get('legacy_raw_rgba_mean_px', 0)}</td>"
+            f"<td>{lv.get('event_occurrences', 0)} ({lv.get('unique_coords', 0)} px)</td>"
+            f"<td>{lc.get('cel_opacity_step_changes', 0)}</td>"
+            f"<td>{html.escape(mc_str)}</td></tr>"
+        )
+    temporal_table_html = "".join(t_rows) or "<tr><td colspan='7'>No temporal metrics (static or QA not supplied)</td></tr>"
+
+    # Motion Coverage Integrity table
+    cov_rows = []
+    for lid, cm in cov_m.items():
+        cov_rows.append(
+            f"<tr><td>{html.escape(lid)}</td><td>{html.escape(str(cm.get('oracle_kind', '')))}</td>"
+            f"<td>{html.escape(', '.join(cm.get('backing_layers') or []))}</td>"
+            f"<td>{cm.get('worst_unintended_exposure_px', 0)} (f{cm.get('worst_frame', 0)})</td>"
+            f"<td>{_badge(str(cm.get('status', 'INDETERMINATE')))}</td></tr>"
+        )
+    cov_table_html = "".join(cov_rows) or "<tr><td colspan='5'>No layers declared coverage_contract</td></tr>"
+
+    # DAG / Lighting / Spatial Field inspection table
+    dag_rows = []
+    for m in lmeta_list:
+        srcs = ", ".join(m.get("source_layers") or []) or "-"
+        occs = ", ".join(m.get("occlude_by_layers") or []) or "-"
+        fids = ", ".join(sorted({str(op.get("field_id")) for op in (m.get("operators_raw") or []) if op.get("field_id")})) or "-"
+        d_anc = (m.get("dither") or {}).get("anchor_space") or (("object" if (m.get("dither") or {}).get("anchor_uv", True) else "screen") if m.get("dither") else "-")
+        dag_rows.append(
+            f"<tr><td>{html.escape(str(m['id']))}</td><td>{html.escape(str(m.get('kind', '')))}</td>"
+            f"<td>z={m.get('z', 0)} | {html.escape(str(m.get('blend_mode', 'normal')))} | op={m.get('opacity', 255)}</td>"
+            f"<td>{html.escape(fids)}</td><td>{html.escape(srcs)}</td><td>{html.escape(occs)}</td><td>{html.escape(str(d_anc))}</td></tr>"
+        )
+    dag_table_html = "".join(dag_rows) or "<tr><td colspan='7'>No layer metadata supplied</td></tr>"
+
+    layer_toggles_html = "".join(
+        f'<label style="margin-right:8px;"><input type="checkbox" class="layer-toggle" data-layer="{html.escape(lid)}" checked> {html.escape(lid)}</label>'
+        for lid in layer_ids
+    ) or "<em>Composite only</em>"
+
+    ticks_html = "".join(
+        f'<label style="margin-right:10px;"><input type="checkbox" name="defect_tick" value="{t}"> {t}</label>'
+        for t in SCENE_DEFECT_TICKS
+    )
+
+    findings_html = "".join(
+        f"<li><strong>[{html.escape(str(f.get('tier', '')))}:{html.escape(str(f.get('code', '')))}]</strong> "
+        f"{html.escape(str(f.get('message', '')))}</li>"
+        for f in (qa.get("findings") or [])[:60]
+    ) or "<li>No automated defects flagged.</li>"
+
+    zoom_scale = 2 if w >= 320 else 3
+    pack_data = {
+        "name": scene_name,
+        "scene_path": Path(scene_path).name if scene_path else "scene.json",
+        "width": w,
+        "height": h,
+        "direction": direction,
+        "loop": is_loop,
+        "layer_ids": layer_ids,
+        "layer_blend": {str(m["id"]): str(m.get("blend_mode", "normal")) for m in lmeta_list},
+        "layer_opacity": {str(m["id"]): int(m.get("opacity", 255)) for m in lmeta_list},
+        "frames": frames_payload,
+        "assets": assets,
+        "input_hashes": input_hashes,
+        "evaluation_scope": "scene_review_pack",
+        "motion_hierarchy": mh_m,
+    }
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pixelsmith Scene Review Pack — {html.escape(scene_name)}</title>
+<style>
+  body {{ font-family: system-ui, -apple-system, sans-serif; margin: 16px; background: #14161f; color: #e8ebf5; }}
+  h1, h2, h3 {{ margin: 8px 0; }}
+  .banner {{ display: flex; flex-wrap: wrap; gap: 10px; padding: 12px; background: #1f2333; border-radius: 8px; margin-bottom: 14px; }}
+  .badge {{ padding: 3px 8px; border-radius: 4px; font-weight: 700; font-size: 12px; }}
+  .badge.ok {{ background: #266b43; color: #eafff2; }}
+  .badge.warn {{ background: #8c6218; color: #fff6dc; }}
+  .badge.fail {{ background: #9b2632; color: #ffeaea; }}
+  .panel {{ background: #1c202e; border: 1px solid #2e344b; border-radius: 8px; padding: 12px; margin-bottom: 14px; }}
+  .stage-row {{ display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }}
+  canvas {{ image-rendering: pixelated; background: #12141c; border: 1px solid #454e6b; }}
+  .controls button {{ padding: 6px 12px; margin-right: 6px; background: #334066; color: #fff; border: 0; border-radius: 4px; cursor: pointer; }}
+  .sheet-img {{ max-width: 100%; image-rendering: pixelated; border: 1px solid #3c435c; }}
+  table {{ border-collapse: collapse; width: 100%; font-size: 12px; }}
+  th, td {{ border: 1px solid #2e344b; padding: 5px 8px; text-align: left; }}
+  th {{ background: #252b3d; }}
+  .form-row {{ margin: 8px 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }}
+  textarea, input[type=text], select {{ background: #12141c; color: #fff; border: 1px solid #3c435c; padding: 6px; border-radius: 4px; }}
+</style>
+</head>
+<body>
+<h1>Scene Review Pack: {html.escape(scene_name)} ({w}x{h}, {n_frames}F, {len(layer_ids)}L)</h1>
+<div class="banner">
+  <div>Tier 1 Invariants: {_badge(t1)}</div>
+  <div>Tier 2 Contracts: {_badge(t2)}</div>
+  <div>Tier 3 Heuristics: {_badge(t3)} ({qa['tier3_heuristics'].get('count', 0)})</div>
+  <div>Tier 4 Artistic: {_badge(t4)}</div>
+  <div style="margin-left:auto;font-size:12px;opacity:.85;">Schema: pixelsmith-scene/1 | Loop: {is_loop} ({direction})</div>
+</div>
+
+<div class="panel">
+  <h2>Live Scene Playback (Native 1x First, {zoom_scale}x Nearest-Neighbor Second)</h2>
+  <div class="controls" style="margin-bottom:10px;">
+    <button id="btnPlay">Pause</button>
+    <button id="btnSlow">Speed: 1.0x</button>
+    <button id="btnPrev">&lt; Prev</button>
+    <button id="btnNext">Next &gt;</button>
+    <button id="btnMode">Mode: Composite</button>
+    <span id="frameLabel" style="margin-left:10px;font-weight:700;"></span>
+  </div>
+  <div style="margin-bottom:10px;line-height:1.8;">Layers (toggle in Layer Stack mode): {layer_toggles_html}</div>
+  <div class="stage-row">
+    <div><div><strong>1x Native</strong></div><canvas id="cv1" width="{w}" height="{h}"></canvas></div>
+    <div><div>{zoom_scale}x Nearest-Neighbor</div><canvas id="cvZ" width="{w * zoom_scale}" height="{h * zoom_scale}" style="max-width:100%;height:auto;"></canvas></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Visible-State A-B-A Flicker Heatmap &amp; Key-Frame Contact Strip</h2>
+  <div class="stage-row">
+    <div><div>A-B-A Heatmap (amber=1, orange=2, red=&gt;=3 toggles)</div><img class="sheet-img" src="{_file_to_b64(aba_p)}" alt="aba heatmap"></div>
+    <div><div>Sampled Contact Strip</div><img class="sheet-img" src="{_file_to_b64(contact_p)}" alt="contact sheet"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Motion Coverage Integrity (Contract-Driven)</h2>
+  <table>
+    <thead><tr><th>Layer</th><th>Oracle</th><th>Linked Backing</th><th>Worst Unintended Exposure</th><th>Status</th></tr></thead>
+    <tbody>{cov_table_html}</tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h2>Temporal Pixel Churn &amp; Unified Visible-State A-B-A (Report-Only)</h2>
+  <table>
+    <thead><tr><th>Layer</th><th>Role</th><th>Visible Churn (px/f)</th><th>Legacy Raw RGBA (px/f)</th><th>Visible A-B-A (events / unique)</th><th>Cel Opacity Steps</th><th>Motion Compensation</th></tr></thead>
+    <tbody>{temporal_table_html}</tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h2>Scene Motion Fields, Dither Anchoring, Occlusion, Shadows &amp; Reflections DAG</h2>
+  <table>
+    <thead><tr><th>Layer</th><th>Kind</th><th>Stack / Blend</th><th>Spatial Fields</th><th>Source Layers</th><th>Occluded By</th><th>Dither Anchor</th></tr></thead>
+    <tbody>{dag_table_html}</tbody>
+  </table>
+</div>
+
+<div class="panel">
+  <h2>QA Findings (First 60)</h2>
+  <ul>{findings_html}</ul>
+</div>
+
+<div class="panel">
+  <h2>Owner Scene Visual Acceptance Form</h2>
+  <div class="form-row">
+    <label>Reviewer: <input id="revName" type="text" value="owner"></label>
+    <label>Visual Quality (1-5): <select id="visRating"><option>5</option><option selected>4</option><option>3</option><option>2</option><option>1</option></select></label>
+    <label>Motion Quality (1-5): <select id="motRating"><option>5</option><option selected>4</option><option>3</option><option>2</option><option>1</option></select></label>
+    <label>Verdict: <select id="verdict"><option value="accepted">accepted</option><option value="rejected">rejected</option></select></label>
+  </div>
+  <div class="form-row">Defects observed: {ticks_html}</div>
+  <div class="form-row"><textarea id="revNotes" rows="3" cols="70" placeholder="Notes on native-1x readability, spatial wind, occlusion, shadows, reflections, loop seam..."></textarea></div>
+  <button id="btnDownload" style="padding:8px 16px;background:#266b43;color:#fff;border:0;border-radius:4px;cursor:pointer;">Download scene_acceptance.json</button>
+</div>
+
+<script>
+const PACK = {escape_json_for_html_script(pack_data)};
+const W = PACK.width, H = PACK.height, Z = {zoom_scale};
+const cv1 = document.getElementById("cv1"), cvZ = document.getElementById("cvZ");
+const c1 = cv1.getContext("2d"), cZ = cvZ.getContext("2d");
+c1.imageSmoothingEnabled = false; cZ.imageSmoothingEnabled = false;
+const imgs = {{}};
+Object.entries(PACK.assets).forEach(([k, src]) => {{ const im = new Image(); im.src = src; imgs[k] = im; }});
+let idx = 0, playing = true, speedMult = 1.0, layerMode = false, timer = null;
+function activeLayers() {{
+  return Array.from(document.querySelectorAll(".layer-toggle")).filter(cb => cb.checked).map(cb => cb.dataset.layer);
+}}
+function render() {{
+  const f = PACK.frames[idx];
+  document.getElementById("frameLabel").textContent = `Frame ${{idx+1}}/${{PACK.frames.length}} (${{f.duration_ms}}ms)`;
+  [[c1, 1], [cZ, Z]].forEach(([ctx, sc]) => {{
+    ctx.clearRect(0, 0, W * sc, H * sc);
+    if (layerMode && Object.keys(f.layers || {{}}).length > 0) {{
+      activeLayers().forEach(lid => {{
+        const k = f.layers[lid];
+        if (!k || !imgs[k]) return;
+        ctx.save();
+        const op = (PACK.layer_opacity[lid] ?? 255) / 255.0;
+        ctx.globalAlpha = op;
+        const bm = PACK.layer_blend[lid] || "normal";
+        ctx.globalCompositeOperation = bm === "screen" ? "screen" : (bm === "multiply" ? "multiply" : (bm === "addition" ? "lighter" : "source-over"));
+        ctx.drawImage(imgs[k], 0, 0, W * sc, H * sc);
+        ctx.restore();
+      }});
+    }} else {{
+      const im = imgs[f.composite];
+      if (im) ctx.drawImage(im, 0, 0, W * sc, H * sc);
+    }}
+  }});
+}}
+function scheduleNext() {{
+  if (timer) clearTimeout(timer);
+  if (!playing) return;
+  const ms = Math.max(20, Math.round(PACK.frames[idx].duration_ms / speedMult));
+  timer = setTimeout(() => {{ idx = (idx + 1) % PACK.frames.length; render(); scheduleNext(); }}, ms);
+}}
+document.getElementById("btnPlay").onclick = (e) => {{ playing = !playing; e.target.textContent = playing ? "Pause" : "Play"; scheduleNext(); }};
+document.getElementById("btnSlow").onclick = (e) => {{ speedMult = speedMult === 1.0 ? 0.5 : 1.0; e.target.textContent = `Speed: ${{speedMult.toFixed(1)}}x`; scheduleNext(); }};
+document.getElementById("btnPrev").onclick = () => {{ playing = false; document.getElementById("btnPlay").textContent = "Play"; idx = (idx - 1 + PACK.frames.length) % PACK.frames.length; render(); }};
+document.getElementById("btnNext").onclick = () => {{ playing = false; document.getElementById("btnPlay").textContent = "Play"; idx = (idx + 1) % PACK.frames.length; render(); }};
+document.getElementById("btnMode").onclick = (e) => {{ layerMode = !layerMode; e.target.textContent = layerMode ? "Mode: Layer Stack" : "Mode: Composite"; render(); }};
+document.querySelectorAll(".layer-toggle").forEach(cb => cb.addEventListener("change", () => {{ if (!layerMode) {{ layerMode = true; document.getElementById("btnMode").textContent = "Mode: Layer Stack"; }} render(); }}));
+document.getElementById("btnDownload").onclick = () => {{
+  const ticks = Array.from(document.querySelectorAll("input[name=defect_tick]:checked")).map(x => x.value);
+  const acc = {{
+    schema: "{SCENE_ACCEPTANCE_SCHEMA}",
+    scene_name: PACK.name,
+    scene_path: PACK.scene_path,
+    build_input_hashes: PACK.input_hashes,
+    reviewer: document.getElementById("revName").value.trim() || "owner",
+    reviewed_at: new Date().toISOString(),
+    visual_rating: parseInt(document.getElementById("visRating").value, 10),
+    motion_rating: parseInt(document.getElementById("motRating").value, 10),
+    defect_ticks: ticks,
+    verdict: document.getElementById("verdict").value,
+    notes: document.getElementById("revNotes").value,
+    evaluation_scope: PACK.evaluation_scope
+  }};
+  const blob = new Blob([JSON.stringify(acc, null, 2) + "\\n"], {{type: "application/json"}});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "scene_acceptance.json"; a.click();
+}};
+setTimeout(() => {{ render(); scheduleNext(); }}, 100);
+</script>
+</body>
+</html>
+"""
+    index_p = pack_dir / "index.html"
+    index_p.write_text(html_doc, encoding="utf-8")
+    return {
+        "index_html": str(index_p),
+        "aba_heatmap": str(aba_p),
+        "contact_sheet": str(contact_p),
+        "qa_report": str(pack_dir / "qa_report.json") if qa_report is not None else None,
+        "input_hashes_count": len(input_hashes),
+        "unique_embedded_assets": len(assets),
+    }

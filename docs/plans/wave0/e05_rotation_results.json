@@ -1,0 +1,257 @@
+{
+  "schema": "pixelsmith-exp-e05-rotation/1",
+  "fixtures": {
+    "leaf_oak_sprig_sm": {
+      "rest_area_px": 279,
+      "rest_components": 4,
+      "methods": {
+        "1_current_nearest": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 1.08,
+          "components_min_max": [
+            3,
+            4
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 174,
+          "aba_visible_unique_coords": 90,
+          "aba_visible_coords_ge3": 12
+        },
+        "2_paeth_3shear": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.0,
+          "components_min_max": [
+            2,
+            5
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 193,
+          "aba_visible_unique_coords": 106,
+          "aba_visible_coords_ge3": 8
+        },
+        "3_rotsprite_epx4x": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 6.09,
+          "components_min_max": [
+            3,
+            5
+          ],
+          "max_1px_islands": 2,
+          "sum_1px_islands_24f": 9,
+          "aba_visible_occurrences": 157,
+          "aba_visible_unique_coords": 78,
+          "aba_visible_coords_ge3": 12
+        },
+        "4_nearest_hyst_angle": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 1.08,
+          "components_min_max": [
+            2,
+            4
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 137,
+          "aba_visible_unique_coords": 79,
+          "aba_visible_coords_ge3": 5
+        }
+      },
+      "plate_6x": "d:\\pixelsmith\\out\\wave1_experiments\\e05_rotation\\e05_leaf_oak_sprig_sm_6x.png"
+    },
+    "leaf_maple_sprig_sm": {
+      "rest_area_px": 231,
+      "rest_components": 1,
+      "methods": {
+        "1_current_nearest": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.87,
+          "components_min_max": [
+            1,
+            2
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 92,
+          "aba_visible_unique_coords": 53,
+          "aba_visible_coords_ge3": 2
+        },
+        "2_paeth_3shear": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.0,
+          "components_min_max": [
+            1,
+            2
+          ],
+          "max_1px_islands": 1,
+          "sum_1px_islands_24f": 1,
+          "aba_visible_occurrences": 99,
+          "aba_visible_unique_coords": 59,
+          "aba_visible_coords_ge3": 3
+        },
+        "3_rotsprite_epx4x": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 2.6,
+          "components_min_max": [
+            1,
+            2
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 94,
+          "aba_visible_unique_coords": 48,
+          "aba_visible_coords_ge3": 8
+        },
+        "4_nearest_hyst_angle": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.87,
+          "components_min_max": [
+            1,
+            2
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 65,
+          "aba_visible_unique_coords": 37,
+          "aba_visible_coords_ge3": 2
+        }
+      },
+      "plate_6x": "d:\\pixelsmith\\out\\wave1_experiments\\e05_rotation\\e05_leaf_maple_sprig_sm_6x.png"
+    },
+    "leaf_dew_tip_sm": {
+      "rest_area_px": 143,
+      "rest_components": 4,
+      "methods": {
+        "1_current_nearest": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 2.1,
+          "components_min_max": [
+            3,
+            4
+          ],
+          "max_1px_islands": 1,
+          "sum_1px_islands_24f": 2,
+          "aba_visible_occurrences": 60,
+          "aba_visible_unique_coords": 40,
+          "aba_visible_coords_ge3": 1
+        },
+        "2_paeth_3shear": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.0,
+          "components_min_max": [
+            3,
+            5
+          ],
+          "max_1px_islands": 2,
+          "sum_1px_islands_24f": 7,
+          "aba_visible_occurrences": 66,
+          "aba_visible_unique_coords": 45,
+          "aba_visible_coords_ge3": 2
+        },
+        "3_rotsprite_epx4x": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 6.29,
+          "components_min_max": [
+            3,
+            4
+          ],
+          "max_1px_islands": 1,
+          "sum_1px_islands_24f": 6,
+          "aba_visible_occurrences": 61,
+          "aba_visible_unique_coords": 37,
+          "aba_visible_coords_ge3": 3
+        },
+        "4_nearest_hyst_angle": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.7,
+          "components_min_max": [
+            3,
+            4
+          ],
+          "max_1px_islands": 1,
+          "sum_1px_islands_24f": 2,
+          "aba_visible_occurrences": 34,
+          "aba_visible_unique_coords": 20,
+          "aba_visible_coords_ge3": 0
+        }
+      },
+      "plate_6x": "d:\\pixelsmith\\out\\wave1_experiments\\e05_rotation\\e05_leaf_dew_tip_sm_6x.png"
+    },
+    "thin_branch_1px_vein": {
+      "rest_area_px": 70,
+      "rest_components": 1,
+      "methods": {
+        "1_current_nearest": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 2.86,
+          "components_min_max": [
+            1,
+            1
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 68,
+          "aba_visible_unique_coords": 34,
+          "aba_visible_coords_ge3": 7
+        },
+        "2_paeth_3shear": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 0.0,
+          "components_min_max": [
+            1,
+            1
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 71,
+          "aba_visible_unique_coords": 35,
+          "aba_visible_coords_ge3": 6
+        },
+        "3_rotsprite_epx4x": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 4.29,
+          "components_min_max": [
+            1,
+            1
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 39,
+          "aba_visible_unique_coords": 24,
+          "aba_visible_coords_ge3": 2
+        },
+        "4_nearest_hyst_angle": {
+          "cardinal_exact_match": true,
+          "invented_colors": 0,
+          "area_min_max_err_pct": 1.43,
+          "components_min_max": [
+            1,
+            1
+          ],
+          "max_1px_islands": 0,
+          "sum_1px_islands_24f": 0,
+          "aba_visible_occurrences": 46,
+          "aba_visible_unique_coords": 21,
+          "aba_visible_coords_ge3": 4
+        }
+      },
+      "plate_6x": "d:\\pixelsmith\\out\\wave1_experiments\\e05_rotation\\e05_thin_branch_1px_vein_6x.png"
+    }
+  }
+}

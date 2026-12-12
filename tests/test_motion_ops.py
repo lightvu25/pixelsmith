@@ -486,3 +486,80 @@ def test_all_8_lineage_consumers_and_repair_scope_and_hashes(tmp_path: Path):
         op_table=ot_p1,
     )
     assert rep_p1["state"] == "FAIL" and len(rep_p1["findings"]) > 0
+
+
+def test_w1_spatial_field_sampler_phase_propagation_and_legacy_parity():
+    import math
+    from pixelsmith.motion_ops import (
+        sample_continuous_field_accel,
+        sample_field_at,
+        sample_field_vector_at,
+        solve_scene_field_spring_series,
+        solve_spring_pingpong_rk4,
+    )
+
+    # 1. Legacy non-spatial parity: without wavelength_px, sample_field_at matches scalar sampler identically
+    legacy_fields = [{"id": "w0", "kind": "wind", "axis": "x", "strength": 5.0, "gust_amp": 20.0, "cycles_per_loop": 1, "phase_rad": 0.3}]
+    for t in (0.0, 0.25, 0.75, 1.5, 3.0):
+        assert sample_field_at(legacy_fields, t, x=123.0, y=456.0, t_loop=3.0) == pytest.approx(
+            sample_continuous_field_accel(legacy_fields, t, t_loop=3.0), abs=1e-12
+        )
+
+    # 2. Travelling wave along +x: 3 points separated by lambda/4 peak at exact T/4 offsets
+    wl = 200.0
+    t_loop = 2.0
+    spatial_fields = [
+        {
+            "id": "breeze",
+            "kind": "wind",
+            "axis": "x",
+            "strength": 0.0,
+            "gust_amp": 10.0,
+            "cycles_per_loop": 1,
+            "wavelength_px": wl,
+            "direction_deg": 0.0,
+            "origin_xy": [0.0, 0.0],
+            "phase_rad": 0.0,
+        }
+    ]
+    # At x=0, sin peaks at t = T/4 = 0.5; at x=50 (lambda/4), sin peaks at t = T/2 = 1.0; at x=100, t = 1.5
+    assert sample_field_at(spatial_fields, 0.5, x=0.0, y=0.0, t_loop=t_loop) == pytest.approx(10.0, abs=1e-9)
+    assert sample_field_at(spatial_fields, 1.0, x=50.0, y=0.0, t_loop=t_loop) == pytest.approx(10.0, abs=1e-9)
+    assert sample_field_at(spatial_fields, 1.5, x=100.0, y=0.0, t_loop=t_loop) == pytest.approx(10.0, abs=1e-9)
+    # Loop closure: t=0 matches t=t_loop to 1e-12
+    assert sample_field_at(spatial_fields, 0.0, x=73.5, y=19.0, t_loop=t_loop) == pytest.approx(
+        sample_field_at(spatial_fields, t_loop, x=73.5, y=19.0, t_loop=t_loop), abs=1e-12
+    )
+
+    # 3. Vector projection along 60 deg
+    angled = [dict(spatial_fields[0], direction_deg=60.0)]
+    vx, vy = sample_field_vector_at(angled, 0.5, x=0.0, y=0.0, t_loop=t_loop)
+    assert vx == pytest.approx(10.0 * math.cos(math.radians(60.0)), abs=1e-9)
+    assert vy == pytest.approx(10.0 * math.sin(math.radians(60.0)), abs=1e-9)
+
+    # 4. Scene cyclic spring wrapper reuses solve_spring_cyclic_rk4 and proves spatial lag + convergence
+    durs = [125.0] * 24
+    s0 = solve_scene_field_spring_series(
+        spatial_fields, durs, x=0.0, y=0.0, axis="x", loop=True,
+        omega0=10.0, zeta_rel=0.25, zeta_drag=0.15, gain=25.0, max_disp_px=3, hysteresis_px=0.25,
+    )
+    s1 = solve_scene_field_spring_series(
+        spatial_fields, durs, x=75.0, y=0.0, axis="x", loop=True,
+        omega0=10.0, zeta_rel=0.25, zeta_drag=0.15, gain=25.0, max_disp_px=3, hysteresis_px=0.25,
+    )
+    assert s0["converged"] is True and s1["converged"] is True
+    assert s0["q"] != s1["q"]  # distinct spatial phase!
+    assert s0["seam_closed"] is True and s1["seam_closed"] is True
+
+    # 5. Negative: non-positive wavelength rejected
+    with pytest.raises(Exception):
+        sample_field_at([dict(spatial_fields[0], wavelength_px=-10.0)], 0.5, x=0.0, y=0.0, t_loop=t_loop)
+
+    # 6. Regression fix: pingpong with n=2 forwards fields instead of dropping them
+    pp_zero = solve_spring_pingpong_rk4([0.0, 0.0], [100.0, 100.0], 10.0, 0.2, 0.2, 1.0, 5, fields=())
+    pp_wind = solve_spring_pingpong_rk4(
+        [0.0, 0.0], [100.0, 100.0], 10.0, 0.2, 0.2, 1.0, 5,
+        fields=[{"id": "w", "kind": "wind", "strength": 250.0, "gust_amp": 0.0}],
+    )
+    assert pp_wind["converged"] is True
+    assert pp_wind["y"][0] != pytest.approx(pp_zero["y"][0], abs=0.1)
