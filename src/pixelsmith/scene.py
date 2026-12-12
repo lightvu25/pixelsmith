@@ -28,8 +28,11 @@ from .anatomy import (
     resolve_contained_file,
 )
 from .compositor import CompositeLayerInput, _mul_un8, composite_rgba_stack, normalize_blend_mode
+from .dither import compute_dither_uv_offset, resolve_dither_anchor
 from .grid import Grid
 from .masks import apply_mask_to_rgba, build_mask_from_spec, shaft_mask, validate_mask_spec_structure
+from .motion_ops import quantize_hyst, sample_field_at, solve_scene_field_spring_series
+from .motion_plan import validate_fields_list
 from .output_package import (
     SEPARABILITY_MODES,
     PackageLayerSpec,
@@ -52,6 +55,8 @@ SCENE_LAYER_KINDS = (
     "lighting",
     "particles",
     "post_processing",
+    "cast_shadow",
+    "planar_reflection",
 )
 
 MAX_SCENE_PARTICLES = 256
@@ -60,6 +65,7 @@ _TOP_REQ = {"schema", "name", "canvas", "layers"}
 _TOP_OPT = {
     "color_mode",
     "palette",
+    "fields",
     "frames",
     "fps",
     "duration_ms",
@@ -92,6 +98,7 @@ _LAYER_OPT = {
     "band_height",
     "density",
     "wisp_scale",
+    "period_x_px",
     "seed",
     "shafts",
     "count",
@@ -109,12 +116,41 @@ _LAYER_OPT = {
     "allow_disconnected",
     "allow_holes",
     "allow_hard_overlay_edges",
+    "allow_manual_continuous_patches",
     "strict_palette",
+    "coverage_contract",
+    "occlude_by_layers",
+    "rim_preserve_px",
+    "source_layers",
+    "shadow_offset",
+    "shadow_scale_y",
+    "shadow_anchor_y",
+    "shadow_skew_x",
+    "receiver_mask",
+    "mirror_y",
+    "ripple_field_id",
+    "ripple_amp_px",
+    "ripple_wavelength_px",
+    "ripple_cycles_per_loop",
+    "tint_color",
+    "tint_strength",
     "notes",
 }
 
 _LAYER_CONNECTIVITY_POLICIES = ("connected", "scatter")
 _DETAIL_CONNECTIVITY_POLICIES = ("connected", "allow_animated_fragments", "scatter")
+_COVERAGE_CONTRACT_OPT = {
+    "protected_mask",
+    "intentional_void_mask",
+    "backing_layers",
+    "contour_reserve_px",
+    "reserve_kernel",
+    "min_retained_ratio",
+    "bulk_transform_mode",
+    "notes",
+}
+_FIELD_RESPONSE_MODES = ("direct", "spring")
+_FIELD_SAMPLING_MODES = ("entity_centroid", "local_scanline")
 
 _DETAIL_REQ = {"id"}
 _DETAIL_OPT = {
@@ -148,6 +184,7 @@ _DETAIL_OPT = {
     "connectivity_policy",
     "allow_disconnected",
     "allow_holes",
+    "coverage_contract",
     "notes",
 }
 
@@ -326,6 +363,271 @@ def _resolve_pivot(pivot_spec: Any, rest_buf: np.ndarray) -> Optional[Tuple[floa
     if name == "right":
         return (float(x1 + 1), cy)
     raise SpecError(f"unsupported pivot {pivot_spec!r}", code="invalid-spec-field")
+
+
+def _compute_node_scene_anchor(
+    raw_rest_frame0: np.ndarray,
+    layer_offset: Tuple[int, int] = (0, 0),
+) -> Tuple[float, float]:
+    """Compute canonical Frame-0 rest-pose scene centroid `(x, y)` for rigid spatial-field readers.
+
+    IMPORTANT: For standalone details, `_render_standalone_detail_frames()` already bakes
+    `detail.offset` into `raw_rest_frame0` (layer-local coords), so ONLY `layer_offset` is added.
+    """
+    ox, oy = float(layer_offset[0]), float(layer_offset[1])
+    ys, xs = np.nonzero(raw_rest_frame0[..., 3] > 0)
+    if len(ys):
+        return (float(xs.mean()) + ox, float(ys.mean()) + oy)
+    lh, lw = raw_rest_frame0.shape[:2]
+    return (float(lw) * 0.5 + ox, float(lh) * 0.5 + oy)
+
+
+def _quantize_series_deterministic(
+    values: Sequence[float],
+    *,
+    step: float = 1.0,
+    hyst: float = 0.0,
+    is_loop: bool = True,
+) -> List[float]:
+    """Deterministically quantize a per-frame scalar series with exact cyclic closure `q(T)==q(0)`.
+
+    - `hyst <= 0`: pure half-away quantization (order-independent, trivially cyclic).
+    - `hyst > 0`: canonical chronological sweep reusing `motion_ops.quantize_hyst`;
+      when `is_loop=True`, iterates full cycles until the periodic state closes exactly.
+    """
+    n = len(values)
+    if n == 0:
+        return []
+    st = max(1e-9, float(step))
+    h_u = max(0.0, float(hyst)) / st
+    if h_u <= 0.0 or n == 1:
+        return [float(_r_half_away(float(v) / st)) * st for v in values]
+
+    scaled = [float(v) / st for v in values]
+    if not is_loop:
+        q_cur = _r_half_away(scaled[0])
+        out_i = [q_cur]
+        for v in scaled[1:]:
+            q_cur = quantize_hyst(v, q_cur, h=h_u)
+            out_i.append(q_cur)
+        return [float(q) * st for q in out_i]
+
+    # Periodic closure: converge steady-state cycle so wrap N-1 -> 0 matches frame 0 identically
+    q_cur = _r_half_away(scaled[0])
+    prev_cycle: Optional[List[int]] = None
+    for _pass in range(6):
+        cycle: List[int] = []
+        for idx, v in enumerate(scaled):
+            if _pass == 0 and idx == 0:
+                cycle.append(q_cur)
+            else:
+                q_cur = quantize_hyst(v, q_cur, h=h_u)
+                cycle.append(q_cur)
+        q_wrap0 = quantize_hyst(scaled[0], cycle[-1], h=h_u)
+        if prev_cycle is not None and cycle == prev_cycle and q_wrap0 == cycle[0]:
+            return [float(q) * st for q in cycle]
+        prev_cycle = cycle
+    # Safe fallback if pathological boundary cycle did not close: pure half-away
+    return [float(_r_half_away(v)) * st for v in scaled]
+
+
+def _field_unit_vector(fld: Dict[str, Any]) -> Tuple[float, float]:
+    """Return unit propagation/force direction vector `(ux, uy)` for a validated field."""
+    if fld.get("direction_deg") is not None:
+        rad = math.radians(float(fld["direction_deg"]))
+        return (math.cos(rad), math.sin(rad))
+    axis = str(fld.get("axis", "x"))
+    return (0.0, 1.0) if axis == "y" else (1.0, 0.0)
+
+
+def _eval_field_driver_series(
+    op: Dict[str, Any],
+    fld: Dict[str, Any],
+    *,
+    x: float,
+    y: float,
+    frame_durations_ms: Sequence[int],
+    scene_loop: bool,
+    label: str = "operator",
+) -> List[float]:
+    """Evaluate a spatial field at scene point `(x, y)` over canonical frame timestamps.
+
+    - `response_mode == "direct"`: closed-form `sample_field_at` (zero stateful drift).
+    - `response_mode == "spring"`: delegates directly to `motion_ops.solve_scene_field_spring_series`
+      (which reuses `solve_spring_cyclic_rk4` / `solve_spring_oneshot_rk4`). Raises
+      `SpecError(code="spring-non-convergent")` if cyclic steady state fails to converge.
+    """
+    n_frames = len(frame_durations_ms)
+    if n_frames == 0:
+        return []
+    gain = float(op.get("field_gain", 1.0))
+    resp = str(op.get("response_mode", "direct"))
+
+    if resp == "direct":
+        t_loop_s = sum(float(d) for d in frame_durations_ms) / 1000.0
+        t_cur = 0.0
+        vals: List[float] = []
+        for fi in range(n_frames):
+            f_val = sample_field_at(
+                [fld],
+                t_cur,
+                x=float(x),
+                y=float(y),
+                t_loop=t_loop_s if scene_loop else None,
+                axis=None,
+            )
+            vals.append(gain * f_val)
+            t_cur += float(frame_durations_ms[fi]) / 1000.0
+        return vals
+
+    omega0 = float(op.get("omega0", 6.0))
+    zeta_rel = float(op.get("zeta_rel", 0.0))
+    zeta_drag = float(op.get("zeta_drag", 0.35))
+    dt_max_ms = float(op.get("dt_max_ms", 10.0))
+    eps_conv_px = float(op.get("eps_conv_px", 1e-4))
+    p_max = int(op.get("p_max", 20))
+
+    # Unity static DC gain normalization: a_field = f(t) -> y_dc = f / omega0^2 -> gain_eff * y_dc = gain * f
+    gain_eff = gain * (omega0 * omega0)
+    res = solve_scene_field_spring_series(
+        [fld],
+        [float(d) for d in frame_durations_ms],
+        x=float(x),
+        y=float(y),
+        axis=None,
+        loop=scene_loop,
+        omega0=omega0,
+        zeta_rel=zeta_rel,
+        zeta_drag=zeta_drag,
+        gain=gain_eff,
+        max_disp_px=1_000_000,
+        hysteresis_px=0.0,
+        dt_max_ms=dt_max_ms,
+        dt_q_ms=None,
+        eps_conv_px=eps_conv_px,
+        p_max=p_max,
+    )
+    if scene_loop and not res.get("converged", False):
+        raise SpecError(
+            f"spring-non-convergent: {label} (field_id={fld.get('id')!r}) failed cyclic convergence "
+            f"after {res.get('periods')} periods (delta={res.get('last_delta')})",
+            code="spring-non-convergent",
+        )
+    return [float(v) for v in res["rel"]]
+
+
+def _compute_op_rigid_series(
+    op: Dict[str, Any],
+    *,
+    n_frames: int,
+    rest_buf: np.ndarray,
+    fields_by_id: Dict[str, Dict[str, Any]],
+    frame_durations_ms: Sequence[int],
+    scene_loop: bool,
+    layer_offset: Tuple[int, int],
+    label: str = "operator",
+) -> List[_Rigid2D]:
+    """Compute per-frame `_Rigid2D` list for one rigid operator (legacy-exact when no field/quantization)."""
+    kind = op["kind"]
+    fid = op.get("field_id")
+
+    if kind == "oscillate" and fid is not None:
+        fld = fields_by_id[fid]
+        ax, ay = _compute_node_scene_anchor(rest_buf, layer_offset)
+        drv = _eval_field_driver_series(
+            op,
+            fld,
+            x=ax,
+            y=ay,
+            frame_durations_ms=frame_durations_ms,
+            scene_loop=scene_loop,
+            label=label,
+        )
+        has_amp = ("amp_x" in op and op["amp_x"] is not None) or ("amp_y" in op and op["amp_y"] is not None)
+        if has_amp:
+            sx_s = float(op.get("amp_x", 0.0))
+            sy_s = float(op.get("amp_y", 0.0))
+        else:
+            sx_s, sy_s = _field_unit_vector(fld)
+        max_d = op.get("max_disp_px")
+        tx_raw = [sx_s * v for v in drv]
+        ty_raw = [sy_s * v for v in drv]
+        if max_d is not None:
+            md = abs(float(max_d))
+            tx_raw = [max(-md, min(md, v)) for v in tx_raw]
+            ty_raw = [max(-md, min(md, v)) for v in ty_raw]
+        hyst = float(op.get("hysteresis_px", 0.0))
+        if hyst > 0.0:
+            tx_vals = _quantize_series_deterministic(tx_raw, step=1.0, hyst=hyst, is_loop=scene_loop)
+            ty_vals = _quantize_series_deterministic(ty_raw, step=1.0, hyst=hyst, is_loop=scene_loop)
+        else:
+            tx_vals, ty_vals = tx_raw, ty_raw
+        wrap = bool(op.get("wrap", False))
+        return [_Rigid2D(tx=tx_vals[fi], ty=ty_vals[fi], theta_rad=0.0, wrap=wrap) for fi in range(n_frames)]
+
+    if kind == "pivot_rotate" and (fid is not None or op.get("angle_step_deg") is not None):
+        pv = _resolve_pivot(op.get("pivot", "center"), rest_buf)
+        if pv is None:
+            return [_Rigid2D() for _ in range(n_frames)]
+        px, py = pv
+        angle_deg = float(op.get("angle_deg", 15.0))
+        if fid is not None:
+            fld = fields_by_id[fid]
+            ax, ay = _compute_node_scene_anchor(rest_buf, layer_offset)
+            drv = _eval_field_driver_series(
+                op,
+                fld,
+                x=ax,
+                y=ay,
+                frame_durations_ms=frame_durations_ms,
+                scene_loop=scene_loop,
+                label=label,
+            )
+            deg_raw = [angle_deg * v for v in drv]
+            max_ang = op.get("max_angle_deg")
+            if max_ang is not None:
+                ma = abs(float(max_ang))
+                deg_raw = [max(-ma, min(ma, d)) for d in deg_raw]
+        else:
+            mode = str(op.get("mode", "oscillate"))
+            cyc = max(1, int(op.get("cycles_per_loop", 1)))
+            ph = float(op.get("phase_rad", 0.0))
+            deg_raw = []
+            for fi in range(n_frames):
+                u = float(fi) / float(max(1, n_frames))
+                if mode == "spin":
+                    sign = -1.0 if angle_deg < 0.0 else 1.0
+                    deg_raw.append(math.degrees(sign * (2.0 * math.pi * cyc * u) + ph))
+                else:
+                    w_val = _eval_periodic_curve(
+                        fi,
+                        n_frames,
+                        cycles_per_loop=cyc,
+                        phase_rad=ph,
+                        curve=str(op.get("curve", "sine")),
+                        duty_cycle=float(op.get("duty_cycle", 0.5)),
+                    )
+                    deg_raw.append(angle_deg * w_val)
+
+        step_deg = op.get("angle_step_deg")
+        if step_deg is not None:
+            st_d = float(step_deg)
+            h_d = float(op.get("angle_hysteresis_deg", 0.25 * st_d))
+            deg_vals = _quantize_series_deterministic(deg_raw, step=st_d, hyst=h_d, is_loop=scene_loop)
+        else:
+            deg_vals = deg_raw
+
+        out_r: List[_Rigid2D] = []
+        for deg in deg_vals:
+            theta = math.radians(deg)
+            c, s = _exact_cos_sin(theta)
+            tx = px - (c * px - s * py)
+            ty = py - (s * px + c * py)
+            out_r.append(_Rigid2D(tx=tx, ty=ty, theta_rad=theta, wrap=False))
+        return out_r
+
+    # Exact untouched legacy path
+    return [_op_to_rigid_2d(op, fi, n_frames, rest_buf) for fi in range(n_frames)]
 
 
 def _op_to_rigid_2d(op: Dict[str, Any], fi: int, n_frames: int, rest_buf: np.ndarray) -> _Rigid2D:
@@ -647,11 +949,140 @@ def _resolve_scene_palette(raw_pal: Any) -> Optional[List[RGB]]:
     raise SpecError("scene.palette must be a palette name/path or list of colors", code="invalid-field-type")
 
 
+def _validate_coverage_contract(
+    raw_cc: Any,
+    *,
+    label: str,
+    base_dir: Optional[Path],
+) -> Dict[str, Any]:
+    """Validate optional `coverage_contract` block on a scene layer or detail."""
+    cc = copy.deepcopy(check_closed_keys(raw_cc, set(), _COVERAGE_CONTRACT_OPT, label, err_cls=SpecError))
+    if cc.get("protected_mask") is not None:
+        validate_mask_spec_structure(cc["protected_mask"], label=f"{label}.protected_mask", base_dir=base_dir, err_cls=SpecError)
+    if cc.get("intentional_void_mask") is not None:
+        validate_mask_spec_structure(
+            cc["intentional_void_mask"], label=f"{label}.intentional_void_mask", base_dir=base_dir, err_cls=SpecError
+        )
+    if cc.get("backing_layers") is not None:
+        bl = cc["backing_layers"]
+        if not isinstance(bl, list) or any(not isinstance(it, str) or not it.strip() for it in bl):
+            raise SpecError(f"{label}.backing_layers must be a list of non-empty layer/detail ids", code="invalid-field-type")
+    if cc.get("contour_reserve_px") is not None:
+        cr = cc["contour_reserve_px"]
+        if not is_int_strict(cr) or int(cr) < 0:
+            raise SpecError(f"{label}.contour_reserve_px must be int >= 0", code="invalid-spec-field")
+        cc["contour_reserve_px"] = int(cr)
+    if cc.get("reserve_kernel") is not None:
+        rk = cc["reserve_kernel"]
+        if rk not in ("cross4", "box8"):
+            raise SpecError(f"{label}.reserve_kernel must be 'cross4' or 'box8'", code="invalid-spec-field")
+    if cc.get("min_retained_ratio") is not None:
+        mr = cc["min_retained_ratio"]
+        if not is_num_strict(mr) or not (0.0 < float(mr) <= 1.0):
+            raise SpecError(f"{label}.min_retained_ratio must be in (0.0, 1.0]", code="invalid-spec-field")
+        cc["min_retained_ratio"] = float(mr)
+    if cc.get("bulk_transform_mode") is not None:
+        btm = cc["bulk_transform_mode"]
+        if btm not in ("common_ancestor", "layer_rigid", "none"):
+            raise SpecError(
+                f"{label}.bulk_transform_mode must be 'common_ancestor', 'layer_rigid', or 'none'",
+                code="invalid-spec-field",
+            )
+    return cc
+
+
+def _validate_field_op_params(
+    op: Dict[str, Any],
+    *,
+    olabel: str,
+    kind: str,
+    known_field_ids: Set[str],
+) -> None:
+    """Validate optional spatial-field, spring-response, and quantization params on scene operators."""
+    fid = op.get("field_id")
+    if fid is not None:
+        if not isinstance(fid, str) or not fid.strip():
+            raise SpecError(f"{olabel}.field_id must be a non-empty string", code="invalid-field-type")
+        if fid not in known_field_ids:
+            raise SpecError(
+                f"unknown-reference-id: {olabel}.field_id references unknown field {fid!r}",
+                code="unknown-reference-id",
+            )
+    if op.get("field_gain") is not None:
+        if not is_num_strict(op["field_gain"]) or not math.isfinite(float(op["field_gain"])):
+            raise SpecError(f"{olabel}.field_gain must be a finite number", code="invalid-spec-field")
+    resp = op.get("response_mode")
+    if resp is not None:
+        if resp not in _FIELD_RESPONSE_MODES:
+            raise SpecError(f"{olabel}.response_mode must be one of {_FIELD_RESPONSE_MODES}", code="invalid-spec-field")
+        if fid is None:
+            raise SpecError(f"{olabel}.response_mode requires 'field_id'", code="invalid-spec-field")
+    smode = op.get("sampling_mode")
+    if smode is not None:
+        if smode not in _FIELD_SAMPLING_MODES:
+            raise SpecError(f"{olabel}.sampling_mode must be one of {_FIELD_SAMPLING_MODES}", code="invalid-spec-field")
+        if smode == "local_scanline" and kind != "wave_sway":
+            raise SpecError(
+                f"{olabel}.sampling_mode='local_scanline' is only supported on wave_sway (got {kind!r})",
+                code="invalid-spec-field",
+            )
+        if smode == "local_scanline" and resp == "spring":
+            raise SpecError(
+                f"{olabel}: sampling_mode='local_scanline' cannot combine with response_mode='spring'",
+                code="invalid-spec-field",
+            )
+    if resp == "spring":
+        w0 = op.get("omega0", 6.0)
+        if not is_num_strict(w0) or float(w0) <= 0.0:
+            raise SpecError(f"{olabel}.omega0 must be > 0", code="invalid-spec-field")
+        zr = op.get("zeta_rel", 0.0)
+        zd = op.get("zeta_drag", 0.35)
+        if not is_num_strict(zr) or float(zr) < 0.0 or not is_num_strict(zd) or float(zd) < 0.0:
+            raise SpecError(f"{olabel}: zeta_rel and zeta_drag must be >= 0", code="invalid-spec-field")
+        if float(zr) + float(zd) <= 0.0:
+            raise SpecError(f"{olabel}: zeta_rel + zeta_drag must be > 0", code="invalid-spec-field")
+        dt_m = op.get("dt_max_ms", 10.0)
+        if not is_num_strict(dt_m) or float(dt_m) <= 0.0:
+            raise SpecError(f"{olabel}.dt_max_ms must be > 0", code="invalid-spec-field")
+        eps = op.get("eps_conv_px", 1e-4)
+        if not is_num_strict(eps) or float(eps) <= 0.0:
+            raise SpecError(f"{olabel}.eps_conv_px must be > 0", code="invalid-spec-field")
+        pm = op.get("p_max", 20)
+        if not is_int_strict(pm) or int(pm) < 1:
+            raise SpecError(f"{olabel}.p_max must be int >= 1", code="invalid-spec-field")
+    if op.get("max_disp_px") is not None:
+        if not is_num_strict(op["max_disp_px"]) or float(op["max_disp_px"]) <= 0.0:
+            raise SpecError(f"{olabel}.max_disp_px must be > 0", code="invalid-spec-field")
+    if op.get("hysteresis_px") is not None:
+        hp = op["hysteresis_px"]
+        if not is_num_strict(hp) or not (0.0 <= float(hp) < 0.5):
+            raise SpecError(f"{olabel}.hysteresis_px must be in [0.0, 0.5)", code="invalid-spec-field")
+    if op.get("max_angle_deg") is not None:
+        if not is_num_strict(op["max_angle_deg"]) or float(op["max_angle_deg"]) <= 0.0:
+            raise SpecError(f"{olabel}.max_angle_deg must be > 0", code="invalid-spec-field")
+    if op.get("angle_step_deg") is not None:
+        if kind != "pivot_rotate":
+            raise SpecError(f"{olabel}.angle_step_deg is only supported on pivot_rotate", code="invalid-spec-field")
+        sd = op["angle_step_deg"]
+        if not is_num_strict(sd) or float(sd) <= 0.0:
+            raise SpecError(f"{olabel}.angle_step_deg must be > 0", code="invalid-spec-field")
+        if op.get("angle_hysteresis_deg") is not None:
+            hd = op["angle_hysteresis_deg"]
+            if not is_num_strict(hd) or not (0.0 <= float(hd) < 0.5 * float(sd)):
+                raise SpecError(
+                    f"{olabel}.angle_hysteresis_deg must be in [0.0, 0.5 * angle_step_deg)",
+                    code="invalid-spec-field",
+                )
+    elif op.get("angle_hysteresis_deg") is not None:
+        raise SpecError(f"{olabel}.angle_hysteresis_deg requires 'angle_step_deg'", code="invalid-spec-field")
+
+
 def _validate_operator_list(
     ops: Any,
     *,
     label: str,
     color_mode: str,
+    known_field_ids: Optional[Set[str]] = None,
 ) -> List[Dict[str, Any]]:
     if ops is None:
         return []
@@ -682,6 +1113,7 @@ def _validate_operator_list(
             has_rotate = True
 
         # Per-operator parameter checks
+        kfids = known_field_ids or set()
         if kind == "oscillate":
             curve = str(op.get("curve", "sine"))
             if curve not in _CURVE_KINDS:
@@ -695,6 +1127,7 @@ def _validate_operator_list(
             cyc = op.get("cycles_per_loop", 1)
             if not is_int_strict(cyc) or int(cyc) < 1:
                 raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            _validate_field_op_params(op, olabel=olabel, kind=kind, known_field_ids=kfids)
         elif kind == "pivot_rotate":
             mode = str(op.get("mode", "oscillate"))
             if mode not in ("oscillate", "spin"):
@@ -720,6 +1153,11 @@ def _validate_operator_list(
             cyc = op.get("cycles_per_loop", 1)
             if not is_int_strict(cyc) or int(cyc) < 1:
                 raise SpecError(f"{olabel}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            _validate_field_op_params(op, olabel=olabel, kind=kind, known_field_ids=kfids)
+        elif kind == "wave_sway":
+            _validate_field_op_params(op, olabel=olabel, kind=kind, known_field_ids=kfids)
+        elif kind == "dither_pulse":
+            resolve_dither_anchor(op, label=olabel)
         elif kind == "brightness_pulse":
             if op.get("tint_color") is not None:
                 parse_rgba(op["tint_color"], label=f"{olabel}.tint_color")
@@ -843,6 +1281,15 @@ def validate_scene_spec(
     if not isinstance(raw_layers, list) or not raw_layers:
         raise SpecError("scene.layers must be a non-empty list", code="invalid-spec-field")
 
+    # Optional top-level spatial motion fields (single authoritative schema via motion_plan.py)
+    raw_fields = obj.get("fields")
+    if raw_fields is not None:
+        norm_fields = validate_fields_list(raw_fields, spec=None, label="scene.fields", err_cls=SpecError)
+        obj["fields"] = norm_fields
+    else:
+        norm_fields = []
+    known_field_ids: Set[str] = {str(f["id"]) for f in norm_fields}
+
     bdir = Path(base_dir).resolve() if base_dir is not None else None
 
     # Pass 1: Normalize layers & details, enforce global unique ID namespace (Contract A)
@@ -955,7 +1402,7 @@ def validate_scene_spec(
                     "(use detail-level connectivity_policy='allow_animated_fragments' for dynamic sub-details)",
                     code="invalid-spec-field",
                 )
-        for bkey in ("allow_disconnected", "allow_holes", "allow_hard_overlay_edges", "strict_palette"):
+        for bkey in ("allow_disconnected", "allow_holes", "allow_hard_overlay_edges", "allow_manual_continuous_patches", "strict_palette"):
             if ld.get(bkey) is not None and not isinstance(ld[bkey], bool):
                 raise SpecError(f"{label}.{bkey} must be bool", code="invalid-field-type")
         if ld.get("connectivity_policy") == "connected" and ld.get("allow_disconnected") is True:
@@ -968,8 +1415,77 @@ def validate_scene_spec(
                 f"{label}: contradictory connectivity_policy='scatter' and allow_disconnected=false",
                 code="invalid-spec-field",
             )
+        if ld.get("period_x_px") is not None:
+            pxp = ld["period_x_px"]
+            if not is_num_strict(pxp) or float(pxp) <= 0.0:
+                raise SpecError(f"{label}.period_x_px must be > 0", code="invalid-spec-field")
+        if ld.get("dither") is not None:
+            if not isinstance(ld["dither"], dict):
+                raise SpecError(f"{label}.dither must be an object", code="invalid-field-type")
+            resolve_dither_anchor(ld["dither"], label=f"{label}.dither")
+        if ld.get("coverage_contract") is not None:
+            ld["coverage_contract"] = _validate_coverage_contract(
+                ld["coverage_contract"], label=f"{label}.coverage_contract", base_dir=bdir
+            )
 
-        ld["operators"] = _validate_operator_list(ld.get("operators"), label=label, color_mode=color_mode)
+        # Wave 2: DAG dependency, occlusion, cast_shadow, and planar_reflection field validation
+        if ld.get("occlude_by_layers") is not None:
+            occ = ld["occlude_by_layers"]
+            if not isinstance(occ, list) or any(not isinstance(it, str) or not it.strip() for it in occ):
+                raise SpecError(f"{label}.occlude_by_layers must be a list of layer ids", code="invalid-field-type")
+        if ld.get("rim_preserve_px") is not None:
+            rp = ld["rim_preserve_px"]
+            if not is_int_strict(rp) or int(rp) < 0:
+                raise SpecError(f"{label}.rim_preserve_px must be int >= 0", code="invalid-spec-field")
+            ld["rim_preserve_px"] = int(rp)
+        if ld.get("source_layers") is not None:
+            sls = ld["source_layers"]
+            if not isinstance(sls, list) or not sls or any(not isinstance(it, str) or not it.strip() for it in sls):
+                raise SpecError(f"{label}.source_layers must be a non-empty list of layer ids", code="invalid-field-type")
+        if kind in ("cast_shadow", "planar_reflection"):
+            if not ld.get("source_layers"):
+                raise SpecError(f"{label}: kind={kind!r} requires non-empty 'source_layers'", code="invalid-spec-field")
+        if ld.get("receiver_mask") is not None:
+            validate_mask_spec_structure(ld["receiver_mask"], label=f"{label}.receiver_mask", base_dir=bdir, err_cls=SpecError)
+        if ld.get("shadow_offset") is not None:
+            so = ld["shadow_offset"]
+            if not isinstance(so, list) or len(so) != 2 or not all(is_num_strict(v) for v in so):
+                raise SpecError(f"{label}.shadow_offset must be [dx, dy] numbers", code="invalid-spec-field")
+        if ld.get("shadow_scale_y") is not None:
+            ssy = ld["shadow_scale_y"]
+            if not is_num_strict(ssy) or float(ssy) <= 0.0:
+                raise SpecError(f"{label}.shadow_scale_y must be > 0", code="invalid-spec-field")
+        if ld.get("shadow_anchor_y") is not None and not is_num_strict(ld["shadow_anchor_y"]):
+            raise SpecError(f"{label}.shadow_anchor_y must be numeric", code="invalid-field-type")
+        if ld.get("shadow_skew_x") is not None and not is_num_strict(ld["shadow_skew_x"]):
+            raise SpecError(f"{label}.shadow_skew_x must be numeric", code="invalid-field-type")
+        if ld.get("mirror_y") is not None and not is_num_strict(ld["mirror_y"]):
+            raise SpecError(f"{label}.mirror_y must be numeric", code="invalid-field-type")
+        if ld.get("ripple_field_id") is not None:
+            rfid = ld["ripple_field_id"]
+            if not isinstance(rfid, str) or not rfid.strip():
+                raise SpecError(f"{label}.ripple_field_id must be a non-empty string", code="invalid-field-type")
+            if rfid not in known_field_ids:
+                raise SpecError(
+                    f"unknown-reference-id: {label}.ripple_field_id references unknown field {rfid!r}",
+                    code="unknown-reference-id",
+                )
+        if ld.get("ripple_amp_px") is not None and (not is_num_strict(ld["ripple_amp_px"]) or float(ld["ripple_amp_px"]) < 0.0):
+            raise SpecError(f"{label}.ripple_amp_px must be >= 0", code="invalid-spec-field")
+        if ld.get("ripple_wavelength_px") is not None and (not is_num_strict(ld["ripple_wavelength_px"]) or float(ld["ripple_wavelength_px"]) <= 0.0):
+            raise SpecError(f"{label}.ripple_wavelength_px must be > 0", code="invalid-spec-field")
+        if ld.get("ripple_cycles_per_loop") is not None and (not is_int_strict(ld["ripple_cycles_per_loop"]) or int(ld["ripple_cycles_per_loop"]) < 1):
+            raise SpecError(f"{label}.ripple_cycles_per_loop must be int >= 1", code="invalid-spec-field")
+        if ld.get("tint_color") is not None:
+            parse_rgba(ld["tint_color"], label=f"{label}.tint_color")
+        if ld.get("tint_strength") is not None:
+            ts = ld["tint_strength"]
+            if not is_num_strict(ts) or not (0.0 <= float(ts) <= 1.0):
+                raise SpecError(f"{label}.tint_strength must be in [0.0, 1.0]", code="invalid-spec-field")
+
+        ld["operators"] = _validate_operator_list(
+            ld.get("operators"), label=label, color_mode=color_mode, known_field_ids=known_field_ids
+        )
 
         # Normalize optional sub-layer `details[]`
         raw_details = ld.get("details")
@@ -1168,7 +1684,18 @@ def validate_scene_spec(
                             code="alpha-loss-in-indexed-mode",
                         )
 
-                dd["operators"] = _validate_operator_list(dd.get("operators"), label=dlabel, color_mode=color_mode)
+                if dd.get("dither") is not None:
+                    if not isinstance(dd["dither"], dict):
+                        raise SpecError(f"{dlabel}.dither must be an object", code="invalid-field-type")
+                    resolve_dither_anchor(dd["dither"], label=f"{dlabel}.dither")
+                if dd.get("coverage_contract") is not None:
+                    dd["coverage_contract"] = _validate_coverage_contract(
+                        dd["coverage_contract"], label=f"{dlabel}.coverage_contract", base_dir=bdir
+                    )
+
+                dd["operators"] = _validate_operator_list(
+                    dd.get("operators"), label=dlabel, color_mode=color_mode, known_field_ids=known_field_ids
+                )
                 norm_details.append(dd)
 
         if raw_details is not None:
@@ -1180,6 +1707,23 @@ def validate_scene_spec(
         lid = ld["id"]
         details = ld.get("details") or []
         by_id: Dict[str, Dict[str, Any]] = {d["id"]: d for d in details}
+
+        # Validate coverage_contract.backing_layers references across the scene namespace
+        if ld.get("coverage_contract") and ld["coverage_contract"].get("backing_layers"):
+            for bl_id in ld["coverage_contract"]["backing_layers"]:
+                if bl_id not in seen_ids:
+                    raise SpecError(
+                        f"unknown-reference-id: layer {lid!r} coverage_contract.backing_layers references unknown id {bl_id!r}",
+                        code="unknown-reference-id",
+                    )
+        for d in details:
+            if d.get("coverage_contract") and d["coverage_contract"].get("backing_layers"):
+                for bl_id in d["coverage_contract"]["backing_layers"]:
+                    if bl_id not in seen_ids:
+                        raise SpecError(
+                            f"unknown-reference-id: detail {d['id']!r} coverage_contract.backing_layers references unknown id {bl_id!r}",
+                            code="unknown-reference-id",
+                        )
 
         # Same-layer parenting & cycle detection (Contract A)
         for d in details:
@@ -1320,8 +1864,300 @@ def validate_scene_spec(
                             code="alpha-loss-in-indexed-mode",
                         )
 
+    # Wave 2: Validate scene dependency DAG (forward refs allowed, cycles & missing refs rejected)
+    _resolve_scene_layer_dag(norm_layers)
     obj["layers"] = norm_layers
     return obj
+
+
+def _resolve_scene_layer_dag(layers: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Validate scene layer dependency DAG and return deterministic topological evaluation order.
+
+    Dependencies are the union of `source_layers` and `occlude_by_layers`.
+    - Raises `SpecError(code="unknown-reference-id")` for unknown layer IDs.
+    - Raises `SpecError(code="scene-layer-cycle")` listing the cycle path if any cycle exists.
+    - Independent layers tie-break strictly by declared visual `(z, decl_idx)`.
+    """
+    import heapq
+
+    by_id: Dict[str, Dict[str, Any]] = {}
+    decl_idx_by_id: Dict[str, int] = {}
+    for idx, ld in enumerate(layers):
+        lid = str(ld["id"])
+        by_id[lid] = ld
+        decl_idx_by_id[lid] = idx
+
+    deps_by_id: Dict[str, List[str]] = {}
+    dependents_by_id: Dict[str, List[str]] = {lid: [] for lid in by_id}
+    for ld in layers:
+        lid = str(ld["id"])
+        raw_deps: List[str] = []
+        for dep in (ld.get("source_layers") or []):
+            if dep not in raw_deps:
+                raw_deps.append(str(dep))
+        for dep in (ld.get("occlude_by_layers") or []):
+            if dep not in raw_deps:
+                raw_deps.append(str(dep))
+        for dep in raw_deps:
+            if dep not in by_id:
+                raise SpecError(
+                    f"unknown-reference-id: layer {lid!r} depends on unknown layer id {dep!r}",
+                    code="unknown-reference-id",
+                )
+            dependents_by_id[dep].append(lid)
+        deps_by_id[lid] = raw_deps
+
+    # Deterministic DFS cycle check reporting exact participating cycle path
+    state: Dict[str, int] = {lid: 0 for lid in by_id}  # 0=unvisited, 1=visiting, 2=done
+    path: List[str] = []
+
+    def _dfs(u: str) -> None:
+        state[u] = 1
+        path.append(u)
+        for dep in deps_by_id[u]:
+            if state[dep] == 1:
+                c_start = path.index(dep)
+                cycle = path[c_start:] + [dep]
+                raise SpecError(
+                    f"scene-layer-cycle: cyclic dependency detected ({' -> '.join(cycle)})",
+                    code="scene-layer-cycle",
+                )
+            if state[dep] == 0:
+                _dfs(dep)
+        path.pop()
+        state[u] = 2
+
+    for ld in sorted(layers, key=lambda it: (int(it["z"]), decl_idx_by_id[str(it["id"])])):
+        lid = str(ld["id"])
+        if state[lid] == 0:
+            _dfs(lid)
+
+    # Kahn topological sort with min-heap keyed by declared visual (z, decl_idx)
+    indeg: Dict[str, int] = {lid: len(deps_by_id[lid]) for lid in by_id}
+    heap: List[Tuple[int, int, str]] = []
+    for lid, d_cnt in indeg.items():
+        if d_cnt == 0:
+            heapq.heappush(heap, (int(by_id[lid]["z"]), decl_idx_by_id[lid], lid))
+
+    ordered: List[Dict[str, Any]] = []
+    while heap:
+        _, _, u = heapq.heappop(heap)
+        ordered.append(by_id[u])
+        for nxt in dependents_by_id[u]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                heapq.heappush(heap, (int(by_id[nxt]["z"]), decl_idx_by_id[nxt], nxt))
+    return ordered
+
+
+def _erode_bool_mask_cross(mask: np.ndarray, radius: int) -> np.ndarray:
+    """Fast deterministic cross/Euclidean boolean erosion for occlusion `rim_preserve_px`."""
+    if radius <= 0 or not mask.any():
+        return np.asarray(mask, dtype=bool).copy()
+    m = np.asarray(mask, dtype=bool)
+    h, w = m.shape
+    padded = np.pad(m, radius, mode="constant", constant_values=False)
+    out = np.ones((h, w), dtype=bool)
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if (dx * dx + dy * dy) > radius * radius:
+                continue
+            out &= padded[radius + dy : radius + dy + h, radius + dx : radius + dx + w]
+    return out
+
+
+def _render_cast_shadow_frames(
+    ld: Dict[str, Any],
+    src_canvas_buffers: Dict[str, List[np.ndarray]],
+    width: int,
+    height: int,
+    n_frames: int,
+    *,
+    bdir: Optional[Path] = None,
+) -> List[np.ndarray]:
+    """Project source layer silhouettes onto a receiver surface as deterministic per-frame shadows."""
+    src_ids = [str(s) for s in (ld.get("source_layers") or [])]
+    color = parse_rgba(ld.get("color", [18, 28, 36, 140]), label=f"{ld['id']}.color")
+    off_raw = ld.get("shadow_offset") or [0.0, 0.0]
+    ox, oy = float(off_raw[0]), float(off_raw[1])
+    scale_y = float(ld.get("shadow_scale_y", 1.0))
+    skew_x = float(ld.get("shadow_skew_x", 0.0))
+
+    # Stable rest-pose vertical anchor (Frame-0 union bottom unless explicitly declared)
+    if ld.get("shadow_anchor_y") is not None:
+        anchor_y = float(ld["shadow_anchor_y"])
+    else:
+        u0 = np.zeros((height, width), dtype=bool)
+        for sid in src_ids:
+            u0 |= src_canvas_buffers[sid][0][..., 3] > 0
+        ys0, _ = np.nonzero(u0)
+        anchor_y = float(ys0.max()) if len(ys0) else float(height - 1)
+
+    recv_mask: Optional[np.ndarray] = None
+    if ld.get("receiver_mask") is not None:
+        recv_mask = build_mask_from_spec(ld["receiver_mask"], width, height, base_dir=bdir)
+
+    yy, xx = np.mgrid[0:height, 0:width]
+    ys_f = anchor_y + (yy.astype(np.float64) - oy - anchor_y) / max(1e-6, scale_y)
+    xs_f = xx.astype(np.float64) - ox - skew_x * (ys_f - anchor_y)
+    xs_i = np.rint(xs_f).astype(np.int64)
+    ys_i = np.rint(ys_f).astype(np.int64)
+    in_bounds = (xs_i >= 0) & (xs_i < width) & (ys_i >= 0) & (ys_i < height)
+    xs_c = np.clip(xs_i, 0, width - 1)
+    ys_c = np.clip(ys_i, 0, height - 1)
+
+    out_frames: List[np.ndarray] = []
+    for fi in range(n_frames):
+        src_union = np.zeros((height, width), dtype=bool)
+        for sid in src_ids:
+            buf_list = src_canvas_buffers[sid]
+            buf = buf_list[fi % len(buf_list)]
+            src_union |= buf[..., 3] > 0
+        hit = in_bounds & src_union[ys_c, xs_c]
+        frame = np.zeros((height, width, 4), dtype=np.uint8)
+        if hit.any():
+            frame[hit] = color
+        if recv_mask is not None:
+            frame = apply_mask_to_rgba(frame, recv_mask)
+        out_frames.append(frame)
+    return out_frames
+
+
+def _render_planar_reflection_frames(
+    ld: Dict[str, Any],
+    src_canvas_buffers: Dict[str, List[np.ndarray]],
+    width: int,
+    height: int,
+    n_frames: int,
+    *,
+    fields_by_id: Dict[str, Dict[str, Any]],
+    frame_durations_ms: Sequence[int],
+    scene_loop: bool,
+    bdir: Optional[Path] = None,
+) -> List[np.ndarray]:
+    """Generate source-linked vertical planar reflection with optional field/harmonic water ripple."""
+    src_ids = [str(s) for s in (ld.get("source_layers") or [])]
+    if ld.get("mirror_y") is not None:
+        mirror_y = float(ld["mirror_y"])
+    elif ld.get("mask") is not None:
+        m0 = build_mask_from_spec(ld["mask"], width, height, base_dir=bdir) > 0
+        ys0, _ = np.nonzero(m0)
+        mirror_y = float(ys0.min()) if len(ys0) else float(height) * 0.5
+    else:
+        mirror_y = float(height) * 0.5
+
+    ripple_amp = float(ld.get("ripple_amp_px", 0.0))
+    ripple_wl = float(ld.get("ripple_wavelength_px", 16.0))
+    ripple_cyc = int(ld.get("ripple_cycles_per_loop", 1))
+    ripple_fid = ld.get("ripple_field_id")
+    ripple_fld = fields_by_id.get(str(ripple_fid)) if ripple_fid is not None else None
+
+    tint_strength = float(ld.get("tint_strength", 0.0))
+    tint_rgb = parse_rgba(ld["tint_color"], label=f"{ld['id']}.tint_color")[:3] if ld.get("tint_color") is not None else None
+
+    t_loop_s = sum(float(d) for d in frame_durations_ms) / 1000.0
+    t_frames: List[float] = []
+    t_acc = 0.0
+    for d in frame_durations_ms:
+        t_frames.append(t_acc)
+        t_acc += float(d) / 1000.0
+
+    yy_dst = np.arange(height, dtype=np.float64)
+    y_src_i = np.rint(2.0 * mirror_y - yy_dst).astype(np.int64)
+    y_valid = (y_src_i >= 0) & (y_src_i < height)
+    xx_row = np.arange(width, dtype=np.int64)
+
+    out_frames: List[np.ndarray] = []
+    for fi in range(n_frames):
+        if len(src_ids) == 1:
+            blist = src_canvas_buffers[src_ids[0]]
+            src_plate = blist[fi % len(blist)]
+        else:
+            stack = [
+                CompositeLayerInput(
+                    id=sid,
+                    rgba=src_canvas_buffers[sid][fi % len(src_canvas_buffers[sid])],
+                    z=si,
+                    blend_mode="normal",
+                    opacity=255,
+                    visible=True,
+                )
+                for si, sid in enumerate(src_ids)
+            ]
+            src_plate = composite_rgba_stack(width, height, stack)
+
+        frame = np.zeros((height, width, 4), dtype=np.uint8)
+        u_t = float(fi) / float(max(1, n_frames))
+        for yd in range(height):
+            if not y_valid[yd]:
+                continue
+            ys = int(y_src_i[yd])
+            if ripple_amp > 0.0:
+                if ripple_fld is not None:
+                    fval = sample_field_at(
+                        [ripple_fld],
+                        t_frames[fi],
+                        x=float(width) * 0.5,
+                        y=float(yd),
+                        t_loop=t_loop_s if scene_loop else None,
+                        axis=None,
+                    )
+                    dx = _r_half_away(ripple_amp * fval)
+                else:
+                    dx = _r_half_away(
+                        ripple_amp * math.sin(2.0 * math.pi * (float(yd) / max(1.0, ripple_wl) - float(ripple_cyc) * u_t))
+                    )
+            else:
+                dx = 0
+            xs_src = np.clip(xx_row - dx, 0, width - 1)
+            frame[yd] = src_plate[ys, xs_src]
+
+        if tint_rgb is not None and tint_strength > 0.0:
+            op_m = frame[..., 3] > 0
+            if op_m.any():
+                rgb_f = frame[..., :3].astype(np.float64)
+                tr, tg, tb = float(tint_rgb[0]), float(tint_rgb[1]), float(tint_rgb[2])
+                tvec = np.array([tr, tg, tb], dtype=np.float64)
+                blended = np.clip(np.rint(rgb_f * (1.0 - tint_strength) + tvec * tint_strength), 0, 255).astype(np.uint8)
+                frame[..., :3] = np.where(op_m[..., None], blended, 0)
+        out_frames.append(frame)
+    return out_frames
+
+
+def _apply_occlusion_subtraction(
+    frames_local: Sequence[np.ndarray],
+    *,
+    occluder_ids: Sequence[str],
+    src_canvas_buffers: Dict[str, List[np.ndarray]],
+    layer_offset: Tuple[int, int],
+    rim_preserve_px: int = 0,
+) -> List[np.ndarray]:
+    """Subtract union opaque silhouette of declared occluders from layer frames upstream of compositing."""
+    ox, oy = int(layer_offset[0]), int(layer_offset[1])
+    out: List[np.ndarray] = []
+    for fi, fl in enumerate(frames_local):
+        arr = fl.copy()
+        lh, lw = arr.shape[:2]
+        occ_canvas: Optional[np.ndarray] = None
+        for oid in occluder_ids:
+            olist = src_canvas_buffers[oid]
+            obuf = olist[fi % len(olist)]
+            om = obuf[..., 3] > 0
+            occ_canvas = om.copy() if occ_canvas is None else (occ_canvas | om)
+        if occ_canvas is not None and occ_canvas.any():
+            if rim_preserve_px > 0:
+                occ_canvas = _erode_bool_mask_cross(occ_canvas, rim_preserve_px)
+            ch_c, cw_c = occ_canvas.shape[:2]
+            sx0, sy0 = max(0, ox), max(0, oy)
+            dx0, dy0 = max(0, -ox), max(0, -oy)
+            cw = min(cw_c - sx0, lw - dx0)
+            ch = min(ch_c - sy0, lh - dy0)
+            if cw > 0 and ch > 0:
+                occ_loc = np.zeros((lh, lw), dtype=bool)
+                occ_loc[dy0 : dy0 + ch, dx0 : dx0 + cw] = occ_canvas[sy0 : sy0 + ch, sx0 : sx0 + cw]
+                arr[occ_loc] = (0, 0, 0, 0)
+        out.append(arr)
+    return out
 
 
 def load_scene_spec(path: str | Path) -> Tuple[Dict[str, Any], Path]:
@@ -1406,7 +2242,8 @@ def _render_fog_base(ld: Dict[str, Any], width: int, height: int) -> np.ndarray:
     wisp_scale = max(1, int(ld.get("wisp_scale", 2)))
 
     yy, xx = np.mgrid[0:height, 0:width]
-    theta_x = 2.0 * math.pi * (xx.astype(np.float64) / float(max(1, width)))
+    period_x = float(ld["period_x_px"]) if ld.get("period_x_px") is not None else float(max(1, width))
+    theta_x = 2.0 * math.pi * (xx.astype(np.float64) / max(1e-6, period_x))
     p1 = (seed * 0.73) % (2.0 * math.pi)
     p2 = (seed * 1.91 + 0.8) % (2.0 * math.pi)
     p3 = (seed * 3.17 + 1.4) % (2.0 * math.pi)
@@ -1574,6 +2411,121 @@ def _canon_op_cfg(d: Any) -> Any:
     return str(d)
 
 
+def _compute_field_wave_sway_shifts(
+    nop: Dict[str, Any],
+    *,
+    fld: Dict[str, Any],
+    h: int,
+    w: int,
+    n_frames: int,
+    raw_frame0: np.ndarray,
+    frame_durations_ms: Sequence[int],
+    scene_loop: bool,
+    layer_offset: Tuple[int, int],
+    bbox_normalize: bool,
+    ref_bounds_n: Sequence[Optional[Tuple[int, int, int, int]]],
+    label: str = "wave_sway",
+) -> List[List[int]]:
+    """Compute deterministic per-frame integer scanline shifts for field-driven `wave_sway`."""
+    axis = str(nop.get("axis", "x"))
+    anchor_edge = str(nop.get("anchor_edge", "bottom"))
+    lock_n = max(1, int(nop.get("anchor_lock_lines", 2)))
+    amp = float(nop.get("amplitude_px", 2.0))
+    smode = str(nop.get("sampling_mode", "entity_centroid"))
+    hyst = float(nop.get("hysteresis_px", 0.0))
+    max_d = nop.get("max_disp_px")
+    n_lines = h if axis == "x" else w
+
+    ax, ay = _compute_node_scene_anchor(raw_frame0, layer_offset)
+    ox, oy = float(layer_offset[0]), float(layer_offset[1])
+
+    # Precompute anchor envelope per (fi, line_idx)
+    def _env_for_line(fi: int, idx: int) -> float:
+        if bbox_normalize:
+            rb = ref_bounds_n[fi] if fi < len(ref_bounds_n) else None
+            if rb is None:
+                return 0.0
+            x0, x1, y0, y1 = rb
+            if axis == "x":
+                if idx < y0 or idx > y1:
+                    return 0.0
+                span = float(max(1, (y1 - y0 + 1) - lock_n))
+                if anchor_edge == "bottom":
+                    return max(0.0, float((y1 - lock_n + 1) - idx) / span)
+                return max(0.0, float(idx - (y0 + lock_n - 1)) / span)
+            if idx < x0 or idx > x1:
+                return 0.0
+            span = float(max(1, (x1 - x0 + 1) - lock_n))
+            if anchor_edge == "right":
+                return max(0.0, float((x1 - lock_n + 1) - idx) / span)
+            return max(0.0, float(idx - (x0 + lock_n - 1)) / span)
+        if axis == "x":
+            if anchor_edge == "bottom":
+                return max(0.0, float((h - lock_n) - idx) / float(max(1, h - lock_n)))
+            return max(0.0, float(idx - (lock_n - 1)) / float(max(1, h - lock_n)))
+        if anchor_edge == "right":
+            return max(0.0, float((w - lock_n) - idx) / float(max(1, w - lock_n)))
+        return max(0.0, float(idx - (lock_n - 1)) / float(max(1, w - lock_n)))
+
+    shifts_by_frame: List[List[int]] = [[0] * n_lines for _ in range(n_frames)]
+    if smode == "entity_centroid":
+        drv = _eval_field_driver_series(
+            nop,
+            fld,
+            x=ax,
+            y=ay,
+            frame_durations_ms=frame_durations_ms,
+            scene_loop=scene_loop,
+            label=label,
+        )
+        for idx in range(n_lines):
+            raw_line = []
+            any_nz = False
+            for fi in range(n_frames):
+                u_l = _env_for_line(fi, idx)
+                v = amp * u_l * drv[fi]
+                if max_d is not None:
+                    md = abs(float(max_d))
+                    v = max(-md, min(md, v))
+                if abs(v) > 1e-12:
+                    any_nz = True
+                raw_line.append(v)
+            if not any_nz:
+                continue
+            q_line = _quantize_series_deterministic(raw_line, step=1.0, hyst=hyst, is_loop=scene_loop)
+            for fi in range(n_frames):
+                shifts_by_frame[fi][idx] = _r_half_away(q_line[fi])
+        return shifts_by_frame
+
+    # local_scanline mode: evaluate spatial field per active scanline in scene coordinates
+    t_loop_s = sum(float(d) for d in frame_durations_ms) / 1000.0
+    t_frames: List[float] = []
+    t_acc = 0.0
+    for d in frame_durations_ms:
+        t_frames.append(t_acc)
+        t_acc += float(d) / 1000.0
+    gain = float(nop.get("field_gain", 1.0))
+
+    for idx in range(n_lines):
+        envs = [_env_for_line(fi, idx) for fi in range(n_frames)]
+        if not any(e > 0.0 for e in envs):
+            continue
+        sx = ax if axis == "x" else (float(idx) + ox)
+        sy = (float(idx) + oy) if axis == "x" else ay
+        raw_line = []
+        for fi in range(n_frames):
+            f_val = sample_field_at([fld], t_frames[fi], x=sx, y=sy, t_loop=t_loop_s if scene_loop else None, axis=None)
+            v = amp * envs[fi] * gain * f_val
+            if max_d is not None:
+                md = abs(float(max_d))
+                v = max(-md, min(md, v))
+            raw_line.append(v)
+        q_line = _quantize_series_deterministic(raw_line, step=1.0, hyst=hyst, is_loop=scene_loop)
+        for fi in range(n_frames):
+            shifts_by_frame[fi][idx] = _r_half_away(q_line[fi])
+    return shifts_by_frame
+
+
 def _warp_bool_mask_wave_sway(
     mask_local: np.ndarray,
     *,
@@ -1582,10 +2534,11 @@ def _warp_bool_mask_wave_sway(
     n_frames: int,
     bbox_norm_default: bool,
     ref_bounds: Optional[Tuple[int, int, int, int]],
+    scanline_shifts: Optional[Sequence[int]] = None,
 ) -> np.ndarray:
     """Warp a `(lh, lw)` boolean mask through `wave_sway` with explicit empty-artwork guard."""
     bbox_norm = bool(nop.get("bbox_normalize", bbox_norm_default))
-    if bbox_norm and ref_bounds is None:
+    if bbox_norm and ref_bounds is None and scanline_shifts is None:
         return np.zeros_like(mask_local, dtype=bool)
     if not mask_local.any():
         return np.zeros_like(mask_local, dtype=bool)
@@ -1605,6 +2558,7 @@ def _warp_bool_mask_wave_sway(
         phase_rad=float(nop.get("phase_rad", 0.0)),
         bbox_normalize=bbox_norm,
         ref_bounds=ref_bounds,
+        scanline_shifts=scanline_shifts,
     )
     return warped[..., 3] > 0
 
@@ -1638,11 +2592,14 @@ def _warp_local_mask_through_detail_chain(
     n_frames = int(warp_ctx["n_frames"])
     non_rigid_ops = warp_ctx["non_rigid_ops"]
     ref_bounds_list = warp_ctx["wave_sway_ref_bounds"]
+    scanline_shifts_list = warp_ctx.get("wave_sway_scanline_shifts") or []
     sway_idx = 0
     for nop in non_rigid_ops:
         if nop["kind"] == "wave_sway":
             rb_per_f = ref_bounds_list[sway_idx] if sway_idx < len(ref_bounds_list) else []
             rb_fi = rb_per_f[fi] if fi < len(rb_per_f) else None
+            sh_per_f = scanline_shifts_list[sway_idx] if sway_idx < len(scanline_shifts_list) else None
+            sh_fi = sh_per_f[fi] if (sh_per_f is not None and fi < len(sh_per_f)) else None
             cur = _warp_bool_mask_wave_sway(
                 cur,
                 nop=nop,
@@ -1650,6 +2607,7 @@ def _warp_local_mask_through_detail_chain(
                 n_frames=n_frames,
                 bbox_norm_default=bool(warp_ctx.get("is_detail", True)),
                 ref_bounds=rb_fi,
+                scanline_shifts=sh_fi,
             )
             sway_idx += 1
 
@@ -1700,10 +2658,31 @@ def _apply_wave_sway_rgba(
     phase_rad: float = 0.0,
     bbox_normalize: bool = False,
     ref_bounds: Optional[Tuple[int, int, int, int]] = None,
+    scanline_shifts: Optional[Sequence[int]] = None,
 ) -> np.ndarray:
-    """Harmonic scanline sway on an `(H, W, 4)` RGBA layer/detail with exact loop closure."""
+    """Harmonic or field-driven scanline sway on an `(H, W, 4)` RGBA layer/detail."""
     h, w = arr.shape[:2]
     out = np.zeros_like(arr)
+    if scanline_shifts is not None:
+        if axis == "x":
+            for y in range(h):
+                sh = int(scanline_shifts[y])
+                if sh == 0:
+                    out[y] = arr[y]
+                elif sh > 0 and sh < w:
+                    out[y, sh:] = arr[y, : w - sh]
+                elif sh < 0 and (-sh) < w:
+                    out[y, : w + sh] = arr[y, -sh:]
+        else:
+            for x in range(w):
+                sh = int(scanline_shifts[x])
+                if sh == 0:
+                    out[:, x] = arr[:, x]
+                elif sh > 0 and sh < h:
+                    out[sh:, x] = arr[: h - sh, x]
+                elif sh < 0 and (-sh) < h:
+                    out[: h + sh, x] = arr[-sh:, x]
+        return out
     u_t = float(frame_idx) / float(max(1, n_frames))
     lock_n = max(1, int(anchor_lock_lines))
 
@@ -2111,6 +3090,8 @@ def _apply_dither_cfg_to_frames(
     frames: Sequence[np.ndarray],
     dither_cfg: Dict[str, Any],
     uv_shifts: Sequence[Tuple[int, int]],
+    *,
+    layer_offset: Tuple[int, int] = (0, 0),
 ) -> List[np.ndarray]:
     from .dither import apply_ordered_dither_rgba
 
@@ -2118,7 +3099,7 @@ def _apply_dither_cfg_to_frames(
     levels = int(dither_cfg.get("levels", 4))
     strength = float(dither_cfg.get("strength", 1.0))
     dither_alpha = bool(dither_cfg.get("dither_alpha", False))
-    anchor_uv = bool(dither_cfg.get("anchor_uv", True))
+    space, plane_off, legacy_local_screen = resolve_dither_anchor(dither_cfg, label="dither")
     pal_d = _resolve_scene_palette(dither_cfg.get("palette"))
     return [
         apply_ordered_dither_rgba(
@@ -2128,7 +3109,13 @@ def _apply_dither_cfg_to_frames(
             strength=strength,
             palette=pal_d,
             dither_alpha=dither_alpha,
-            uv_offset=uv_shifts[fi] if anchor_uv else (0, 0),
+            uv_offset=compute_dither_uv_offset(
+                space,
+                object_shift=uv_shifts[fi],
+                layer_offset=layer_offset,
+                plane_offset=plane_off,
+                legacy_local_screen=legacy_local_screen,
+            ),
         )
         for fi, fa in enumerate(frames)
     ]
@@ -2143,10 +3130,16 @@ def _run_node_rest_and_rigid(
     synchronized: bool = False,
     explicit_pixels: Optional[Sequence[Tuple[int, int]]] = None,
     node_id: str = "",
+    fields_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+    frame_durations_ms: Optional[Sequence[int]] = None,
+    scene_loop: bool = True,
+    layer_offset: Tuple[int, int] = (0, 0),
 ) -> Dict[str, Any]:
     """Execute Contract B 4-phase local operator pipeline identically on whole layers and sub-details."""
     n_frames = len(raw_frames_n)
     lh, lw = raw_frames_n[0].shape[:2]
+    f_map = fields_by_id or {}
+    durs_ms = list(frame_durations_ms) if frame_durations_ms is not None else ([100] * n_frames)
 
     # Separate operator subsets while preserving declared order within each phase
     appear_ops = [op for op in ops if _is_appear_op(op)]
@@ -2158,13 +3151,25 @@ def _run_node_rest_and_rigid(
 
     # Phase 4: Local rigid transforms composed in declared order (M_local = M_m ∘ ... ∘ M_1)
     # Pivot resolves from frame 0's rest pose for named pivots (stable rest-pose bounds!)
+    per_op_rigid: List[List[_Rigid2D]] = [
+        _compute_op_rigid_series(
+            rop,
+            n_frames=n_frames,
+            rest_buf=raw_frames_n[0],
+            fields_by_id=f_map,
+            frame_durations_ms=durs_ms,
+            scene_loop=scene_loop,
+            layer_offset=layer_offset,
+            label=f"{node_id}.{rop['kind']}",
+        )
+        for rop in rigid_ops
+    ]
     m_local_list: List[_Rigid2D] = []
     has_any_rotation = False
     for fi in range(n_frames):
         m_loc = _Rigid2D()
-        for rop in rigid_ops:
-            m_op = _op_to_rigid_2d(rop, fi, n_frames, raw_frames_n[0])
-            m_loc = m_op.compose(m_loc)
+        for series in per_op_rigid:
+            m_loc = series[fi].compose(m_loc)
         if abs(math.remainder(m_loc.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL:
             has_any_rotation = True
         m_local_list.append(m_loc)
@@ -2174,13 +3179,19 @@ def _run_node_rest_and_rigid(
         for m in m_local_list
     ]
 
-    # Determine whole-layer anchor_uv=False screen-space dithering compatibility (tests/test_scene.py:194-205)
+    # Determine whole-layer screen/plane-space deferred dithering
+    def _is_deferred_anchor(cfg: Optional[Dict[str, Any]]) -> bool:
+        if cfg is None:
+            return False
+        sp, _po, _leg = resolve_dither_anchor(cfg)
+        return sp in ("screen", "plane")
+
     defer_screen_dither = (
         (not is_detail)
         and (not has_any_rotation)
         and (
-            (dither_cfg is not None and dither_cfg.get("anchor_uv") is False)
-            or any(op["kind"] == "dither_pulse" and op.get("anchor_uv") is False for op in appear_ops)
+            _is_deferred_anchor(dither_cfg)
+            or any(op["kind"] == "dither_pulse" and _is_deferred_anchor(op) for op in appear_ops)
         )
     )
 
@@ -2202,13 +3213,15 @@ def _run_node_rest_and_rigid(
 
     for aop in appear_ops:
         akind = aop["kind"]
-        if akind == "dither_pulse" and defer_screen_dither and aop.get("anchor_uv") is False:
-            continue  # deferred to post-shift screen space on whole layer
+        if akind == "dither_pulse" and defer_screen_dither and _is_deferred_anchor(aop):
+            continue  # deferred to post-shift screen/plane space on whole layer
         if akind in ("dither_pulse", "palette_cycle", "ramp_shift"):
             is_dp_alpha = akind == "dither_pulse" and bool(aop.get("dither_alpha", False))
             pre_as = [f[..., 3].copy() for f in rest_appear] if is_dp_alpha else None
-            # In rest space, Bayer UVs are naturally anchored at (0, 0)
-            rest_appear = apply_scene_ambient_operator(rest_appear, aop, uv_shifts=[(0, 0)] * n_frames)
+            # In rest space, Bayer UVs are anchored to object rest space (or plane/screen when rotated/detail)
+            rest_appear = apply_scene_ambient_operator(
+                rest_appear, aop, uv_shifts=[(0, 0)] * n_frames, layer_offset=layer_offset
+            )
             if is_dp_alpha and pre_as is not None:
                 ran_rest_dither_alpha = True
                 cyc = max(1, int(aop.get("cycles_per_loop", 1)))
@@ -2272,7 +3285,9 @@ def _run_node_rest_and_rigid(
         is_dc_alpha = bool(dither_cfg.get("dither_alpha", False))
         pre_as = [f[..., 3].copy() for f in rest_appear] if is_dc_alpha else None
         # Applied in rest pose so Bayer pattern stays locked across both translation and rotation!
-        rest_appear = _apply_dither_cfg_to_frames(rest_appear, dither_cfg, [(0, 0)] * n_frames)
+        rest_appear = _apply_dither_cfg_to_frames(
+            rest_appear, dither_cfg, [(0, 0)] * n_frames, layer_offset=layer_offset
+        )
         if is_dc_alpha and pre_as is not None:
             ran_rest_dither_alpha = True
             cfg_c = _canon_op_cfg(dither_cfg)
@@ -2300,6 +3315,7 @@ def _run_node_rest_and_rigid(
     rest_post = [fa.copy() for fa in rest_appear]
     geom_rest = [fa.copy() for fa in raw_frames_n]
     wave_sway_ref_bounds: List[List[Optional[Tuple[int, int, int, int]]]] = []
+    wave_sway_scanline_shifts: List[Optional[List[List[int]]]] = []
     rest_nonrigid_summary: List[List[Dict[str, Any]]] = [[] for _ in range(n_frames)]
 
     for nop in non_rigid_ops:
@@ -2308,6 +3324,23 @@ def _run_node_rest_and_rigid(
             bbox_norm = bool(nop.get("bbox_normalize", True if is_detail else False))
             pre_bounds_n = [_alpha_bounds(rest_post[fi]) for fi in range(n_frames)]
             wave_sway_ref_bounds.append(pre_bounds_n)
+            sw_shifts_n: Optional[List[List[int]]] = None
+            if nop.get("field_id") is not None:
+                sw_shifts_n = _compute_field_wave_sway_shifts(
+                    nop,
+                    fld=f_map[nop["field_id"]],
+                    h=lh,
+                    w=lw,
+                    n_frames=n_frames,
+                    raw_frame0=raw_frames_n[0],
+                    frame_durations_ms=durs_ms,
+                    scene_loop=scene_loop,
+                    layer_offset=layer_offset,
+                    bbox_normalize=bbox_norm,
+                    ref_bounds_n=pre_bounds_n,
+                    label=f"{node_id}.wave_sway",
+                )
+            wave_sway_scanline_shifts.append(sw_shifts_n)
             nop_c = _canon_op_cfg(nop)
             if ran_rest_dither_alpha:
                 for fi in range(n_frames):
@@ -2319,6 +3352,7 @@ def _run_node_rest_and_rigid(
                             n_frames=n_frames,
                             bbox_norm_default=bool(is_detail),
                             ref_bounds=pre_bounds_n[fi],
+                            scanline_shifts=sw_shifts_n[fi] if sw_shifts_n is not None else None,
                         )
                     rest_nonrigid_summary[fi].append(
                         {"kind": "wave_sway", "cfg": nop_c, "ref_bounds": list(pre_bounds_n[fi]) if pre_bounds_n[fi] is not None else None}
@@ -2332,6 +3366,7 @@ def _run_node_rest_and_rigid(
                         n_frames=n_frames,
                         bbox_norm_default=bool(is_detail),
                         ref_bounds=pre_bounds_n[fi],
+                        scanline_shifts=sw_shifts_n[fi] if sw_shifts_n is not None else None,
                     )
             rest_post = [
                 _apply_wave_sway_rgba(
@@ -2346,6 +3381,7 @@ def _run_node_rest_and_rigid(
                     cycles_per_loop=max(1, int(nop.get("cycles_per_loop", 1))),
                     phase_rad=float(nop.get("phase_rad", 0.0)),
                     bbox_normalize=bbox_norm,
+                    scanline_shifts=sw_shifts_n[fi] if sw_shifts_n is not None else None,
                 )
                 for fi in range(n_frames)
             ]
@@ -2363,6 +3399,7 @@ def _run_node_rest_and_rigid(
                         cycles_per_loop=max(1, int(nop.get("cycles_per_loop", 1))),
                         phase_rad=float(nop.get("phase_rad", 0.0)),
                         bbox_normalize=bbox_norm,
+                        scanline_shifts=sw_shifts_n[fi] if sw_shifts_n is not None else None,
                     )
                     for fi in range(n_frames)
                 ]
@@ -2426,18 +3463,21 @@ def _run_node_rest_and_rigid(
         for fi in range(n_frames)
     ]
 
-    # Post-shift screen-space dithering ONLY when whole layer opted into anchor_uv=False without rotation
+    # Post-shift screen/plane-space dithering when whole layer opted into screen/plane anchor without rotation
     if defer_screen_dither:
         for aop in appear_ops:
-            if aop["kind"] == "dither_pulse" and aop.get("anchor_uv") is False:
+            if aop["kind"] == "dither_pulse" and _is_deferred_anchor(aop):
                 is_dp_alpha = bool(aop.get("dither_alpha", False))
                 pre_as = [f[..., 3].copy() for f in local_frames] if is_dp_alpha else None
-                local_frames = apply_scene_ambient_operator(local_frames, aop, uv_shifts=uv_shifts)
+                local_frames = apply_scene_ambient_operator(
+                    local_frames, aop, uv_shifts=uv_shifts, layer_offset=layer_offset
+                )
                 if is_dp_alpha and pre_as is not None:
                     cyc = max(1, int(aop.get("cycles_per_loop", 1)))
                     bias_amp = float(aop.get("bias_amp", 0.25))
                     ph = float(aop.get("phase_rad", 0.0))
                     cfg_c = _canon_op_cfg(aop)
+                    sp_dp, po_dp, leg_dp = resolve_dither_anchor(aop)
                     for fi in range(n_frames):
                         pre_a = pre_as[fi]
                         post_a = local_frames[fi][..., 3]
@@ -2446,6 +3486,13 @@ def _run_node_rest_and_rigid(
                         u = float(fi) / float(max(1, n_frames))
                         b_val = _canon_float(bias_amp * math.sin(2.0 * math.pi * cyc * u + ph), 12)
                         mloc = m_local_list[fi]
+                        eff_uv_dp = compute_dither_uv_offset(
+                            sp_dp,
+                            object_shift=uv_shifts[fi],
+                            layer_offset=layer_offset,
+                            plane_offset=po_dp,
+                            legacy_local_screen=leg_dp,
+                        )
                         dither_steps_local[fi].append(
                             {
                                 "step_idx": step_counter,
@@ -2454,7 +3501,7 @@ def _run_node_rest_and_rigid(
                                 "op_kind": "dither_pulse",
                                 "op_cfg": cfg_c,
                                 "bias_val": b_val,
-                                "uv_offset": [0, 0],
+                                "uv_offset": list(eff_uv_dp),
                                 "pre_alpha_digest": _array_digest_u8(pre_a),
                                 "post_alpha_digest": _array_digest_u8(post_a),
                                 "target_footprint_digest": _array_digest_u8(pre_a > 0),
@@ -2469,16 +3516,25 @@ def _run_node_rest_and_rigid(
         if dither_cfg is not None:
             is_dc_alpha = bool(dither_cfg.get("dither_alpha", False))
             pre_as = [f[..., 3].copy() for f in local_frames] if is_dc_alpha else None
-            local_frames = _apply_dither_cfg_to_frames(local_frames, dither_cfg, uv_shifts)
+            local_frames = _apply_dither_cfg_to_frames(
+                local_frames, dither_cfg, uv_shifts, layer_offset=layer_offset
+            )
             if is_dc_alpha and pre_as is not None:
                 cfg_c = _canon_op_cfg(dither_cfg)
-                anc_uv = bool(dither_cfg.get("anchor_uv", True))
+                sp_dc, po_dc, leg_dc = resolve_dither_anchor(dither_cfg)
                 for fi in range(n_frames):
                     pre_a = pre_as[fi]
                     post_a = local_frames[fi][..., 3]
                     if node_prov_valid[fi]:
                         dither_created_local[fi] |= (pre_a > 0) & (post_a == 0)
                     mloc = m_local_list[fi]
+                    eff_uv_dc = compute_dither_uv_offset(
+                        sp_dc,
+                        object_shift=uv_shifts[fi],
+                        layer_offset=layer_offset,
+                        plane_offset=po_dc,
+                        legacy_local_screen=leg_dc,
+                    )
                     dither_steps_local[fi].append(
                         {
                             "step_idx": step_counter,
@@ -2487,7 +3543,7 @@ def _run_node_rest_and_rigid(
                             "op_kind": "dither_cfg",
                             "op_cfg": cfg_c,
                             "bias_val": 0.0,
-                            "uv_offset": list(uv_shifts[fi]) if anc_uv else [0, 0],
+                            "uv_offset": list(eff_uv_dc),
                             "pre_alpha_digest": _array_digest_u8(pre_a),
                             "post_alpha_digest": _array_digest_u8(post_a),
                             "target_footprint_digest": _array_digest_u8(pre_a > 0),
@@ -2516,6 +3572,7 @@ def _run_node_rest_and_rigid(
         "uv_shifts": uv_shifts,
         "has_geom_local_motion": has_geom_local,
         "wave_sway_ref_bounds": wave_sway_ref_bounds,
+        "wave_sway_scanline_shifts": wave_sway_scanline_shifts,
         "non_rigid_ops": list(non_rigid_ops),
         "rest_nonrigid_summary": rest_nonrigid_summary,
         "has_bright_pulse": has_bright_pulse,
@@ -2550,6 +3607,11 @@ def render_scene_layers(
     width = int(spec["canvas"]["width"])
     height = int(spec["canvas"]["height"])
     n_frames = int(spec["frames"])
+    frame_durations_ms: List[int] = [int(d) for d in spec.get("frame_durations_ms") or ([100] * n_frames)]
+    scene_loop = bool(spec.get("loop", True))
+    fields_by_id: Dict[str, Dict[str, Any]] = {
+        str(f["id"]): f for f in (spec.get("fields") or [])
+    }
     asset_kind = str(spec["asset_kind"])
     color_mode = str(spec["color_mode"])
     palette = spec.get("_resolved_palette")
@@ -2559,7 +3621,7 @@ def render_scene_layers(
     layer_meta: List[Dict[str, Any]] = []
     scene_warnings: List[str] = []
 
-    # Telemetry dicts for Stage 4 QA (Contracts B, D, F + adaptive multi-frame provenance)
+    # Telemetry dicts for Stage 4 QA (Contracts B, D, F + adaptive multi-frame provenance + Wave 1 coverage/MC)
     rest_appear_detail_frames: Dict[str, List[np.ndarray]] = {}
     has_geom_local_motion: Dict[str, bool] = {}
     local_detail_frames: Dict[str, List[np.ndarray]] = {}
@@ -2573,12 +3635,26 @@ def render_scene_layers(
     detail_warp_ctx: Dict[str, Dict[str, Any]] = {}
     dither_alpha_exemption_masks: Dict[str, List[np.ndarray]] = {}
     dither_alpha_provenance: Dict[str, List[Dict[str, Any]]] = {}
+    layer_m_total: Dict[str, List[_Rigid2D]] = {}
+    layer_rest_frames0: Dict[str, np.ndarray] = {}
+    layer_rest_mask0_canvas: Dict[str, np.ndarray] = {}
+    detail_rest_frames0: Dict[str, np.ndarray] = {}
+    layer_has_non_rigid: Dict[str, bool] = {}
+    detail_has_non_rigid: Dict[str, bool] = {}
 
     any_promoted_in_scene = False
+    from .output_package import _expand_to_canvas_rgba
 
-    for ld in sorted(spec["layers"], key=lambda it: int(it["z"])):
+    decl_idx_by_id: Dict[str, int] = {str(l["id"]): idx for idx, l in enumerate(spec["layers"])}
+    dag_ordered_layers = _resolve_scene_layer_dag(spec["layers"])
+    resolved_canvas_buffers: Dict[str, List[np.ndarray]] = {}
+    emitted_records: List[Tuple[int, int, int, PackageLayerSpec, Dict[str, Any]]] = []
+
+    for ld in dag_ordered_layers:
         kind = ld["kind"]
         lid = ld["id"]
+        decl_z = int(ld["z"])
+        decl_idx = decl_idx_by_id[lid]
         ops: List[Dict[str, Any]] = list(ld.get("operators") or [])
         dither_cfg = ld.get("dither")
         details_spec: List[Dict[str, Any]] = list(ld.get("details") or [])
@@ -2651,6 +3727,27 @@ def render_scene_layers(
                 v_alpha = np.clip((r_norm - (1.0 - v_str)) / max(1e-6, v_str), 0.0, 1.0)
                 base[..., 3] = np.clip(np.rint(base[..., 3].astype(np.float64) * v_alpha), 0, 255).astype(np.uint8)
             raw_frames = [base]
+        elif kind == "cast_shadow":
+            raw_frames = _render_cast_shadow_frames(
+                ld,
+                resolved_canvas_buffers,
+                width,
+                height,
+                n_frames,
+                bdir=bdir,
+            )
+        elif kind == "planar_reflection":
+            raw_frames = _render_planar_reflection_frames(
+                ld,
+                resolved_canvas_buffers,
+                width,
+                height,
+                n_frames,
+                fields_by_id=fields_by_id,
+                frame_durations_ms=frame_durations_ms,
+                scene_loop=scene_loop,
+                bdir=bdir,
+            )
         else:
             raise SpecError(f"unsupported scene layer kind {kind!r}", code="invalid-spec-field")
 
@@ -2774,6 +3871,7 @@ def render_scene_layers(
                 _extract_tree_frame(lid, parent_post_extract[ri], ri)
 
         # Contract B Step 3: Evaluate owning layer A_0 rest/rigid transforms
+        layer_ox, layer_oy = int(ld["offset"][0]), int(ld["offset"][1])
         layer_raw_n = [parent_post_extract[fi % raw_count].copy() for fi in range(n_frames)]
         layer_res = _run_node_rest_and_rigid(
             raw_frames_n=layer_raw_n,
@@ -2781,8 +3879,14 @@ def render_scene_layers(
             dither_cfg=dither_cfg,
             is_detail=False,
             node_id=lid,
+            fields_by_id=fields_by_id,
+            frame_durations_ms=frame_durations_ms,
+            scene_loop=scene_loop,
+            layer_offset=(layer_ox, layer_oy),
         )
         parent_pre_detail_frames[lid] = [f.copy() for f in layer_res["local_frames"]]
+        layer_rest_frames0[lid] = raw_frames[0].copy()
+        layer_has_non_rigid[lid] = bool(layer_res["non_rigid_ops"]) or (raw_count > 1)
 
         # Track per-node transform/state maps for ancestor inheritance
         node_m_total: Dict[str, List[_Rigid2D]] = {lid: layer_res["m_local"]}
@@ -2808,7 +3912,6 @@ def render_scene_layers(
         detail_res_map: Dict[str, Dict[str, Any]] = {}
         detail_dither_world_masks: Dict[str, List[np.ndarray]] = {}
         detail_dither_world_steps: Dict[str, List[List[Dict[str, Any]]]] = {}
-        layer_ox, layer_oy = int(ld["offset"][0]), int(ld["offset"][1])
         for nd in preorder_nodes:
             ds = nd.spec
             d_raw_n = [nd.raw_rest_frames[fi % raw_count].copy() for fi in range(n_frames)]
@@ -2821,8 +3924,14 @@ def render_scene_layers(
                 synchronized=bool(ds["synchronized"]),
                 explicit_pixels=exp_px,
                 node_id=nd.id,
+                fields_by_id=fields_by_id,
+                frame_durations_ms=frame_durations_ms,
+                scene_loop=scene_loop,
+                layer_offset=(layer_ox, layer_oy),
             )
             detail_res_map[nd.id] = dres
+            detail_rest_frames0[nd.id] = nd.raw_rest_frames[0].copy()
+            detail_has_non_rigid[nd.id] = bool(dres["non_rigid_ops"]) or (raw_count > 1)
 
             m_anc = node_m_total[nd.parent_id]
             m_tot = [m_anc[fi].compose(dres["m_local"][fi]) for fi in range(n_frames)]
@@ -2895,6 +4004,7 @@ def render_scene_layers(
                 "node_m_total": m_tot,
                 "non_rigid_ops": dres["non_rigid_ops"],
                 "wave_sway_ref_bounds": dres["wave_sway_ref_bounds"],
+                "wave_sway_scanline_shifts": dres["wave_sway_scanline_shifts"],
                 "local_size": (lw, lh),
                 "owner_offset": (layer_ox, layer_oy),
                 "n_frames": n_frames,
@@ -2933,6 +4043,7 @@ def render_scene_layers(
                 "connectivity_policy": ds.get("connectivity_policy"),
                 "allow_disconnected": ds.get("allow_disconnected"),
                 "allow_holes": ds.get("allow_holes"),
+                "coverage_contract": copy.deepcopy(ds.get("coverage_contract")),
                 "dither": ds.get("dither"),
             }
 
@@ -3200,9 +4311,21 @@ def render_scene_layers(
 
         # Emit PackageLayerSpecs for owning layer + promoted layers (Contracts D & E, Rev 4.1 Fix A)
         has_wrap_op = any(_is_wrap_op(op) for op in ops)
-        for rid in emission_roots:
+        occ_ids = [str(o) for o in (ld.get("occlude_by_layers") or [])]
+        rim_px = int(ld.get("rim_preserve_px", 0) or 0)
+        layer_emitted_roots: List[Tuple[PackageLayerSpec, Optional[List[int]]]] = []
+
+        for emit_sub_idx, rid in enumerate(emission_roots):
             is_owner = rid == lid
             final_rgba = root_final_frames[rid]
+            if occ_ids:
+                final_rgba = _apply_occlusion_subtraction(
+                    final_rgba,
+                    occluder_ids=occ_ids,
+                    src_canvas_buffers=resolved_canvas_buffers,
+                    layer_offset=(layer_ox, layer_oy),
+                    rim_preserve_px=rim_px,
+                )
             final_idx: Optional[List[np.ndarray]] = None
             eff_op = root_eff_op[rid]
             eff_cops = root_eff_cel_ops[rid]
@@ -3358,6 +4481,23 @@ def render_scene_layers(
                 _is_non_rigid_geom_op(op) for nspec in chain_r_specs for op in (nspec.get("operators") or [])
             )
             m_tot_root = node_m_total[rid]
+            layer_m_total[rid] = m_tot_root
+            rest_local_m = (
+                (parent_post_extract[0][..., 3] > 0).copy()
+                if is_owner
+                else (detail_rest_frames0[rid][..., 3] > 0).copy()
+            )
+            for mnode, rel_vis, rel_op, _ in m_rel_info:
+                if rel_vis and rel_op > 0:
+                    rest_local_m |= detail_rest_frames0[mnode.id][..., 3] > 0
+            if mask_arr is not None:
+                rest_local_m &= mask_arr > 0
+            layer_rest_mask0_canvas[rid] = _expand_bool_mask_to_canvas(
+                rest_local_m, width, height, (layer_ox, layer_oy)
+            )
+            if not is_owner:
+                layer_rest_frames0[rid] = detail_rest_frames0[rid]
+                layer_has_non_rigid[rid] = detail_has_non_rigid[rid]
             root_has_rot = any(abs(math.remainder(m.theta_rad, 2.0 * math.pi)) > _RIGHT_ANGLE_TOL for m in m_tot_root)
             if raw_count == 1 and (not chain_has_non_rigid) and (not root_has_rot) and (not any_member_geom):
                 root_frame_shifts: Optional[List[Tuple[int, int]]] = [
@@ -3367,52 +4507,55 @@ def render_scene_layers(
                 root_frame_shifts = None
 
             if is_owner:
-                pkg_layers.append(
-                    PackageLayerSpec(
-                        id=lid,
-                        frames_rgba=out_rgba,
-                        name=str(ld.get("name") or lid),
-                        z=int(ld["z"]),
-                        visible=bool(ld["visible"]),
-                        opacity=int(out_op),
-                        blend_mode=str(ld["blend_mode"]),
-                        static=is_stat,
-                        offset=(int(ld["offset"][0]), int(ld["offset"][1])),
-                        separability=str(ld["separability"]),
-                        frames_indexed=out_idx,
-                        cel_opacities=out_cops,
-                        sub_details=layer_sub_details_meta,
-                    )
+                pl_spec = PackageLayerSpec(
+                    id=lid,
+                    frames_rgba=out_rgba,
+                    name=str(ld.get("name") or lid),
+                    z=int(ld["z"]),
+                    visible=bool(ld["visible"]),
+                    opacity=int(out_op),
+                    blend_mode=str(ld["blend_mode"]),
+                    static=is_stat,
+                    offset=(int(ld["offset"][0]), int(ld["offset"][1])),
+                    separability=str(ld["separability"]),
+                    frames_indexed=out_idx,
+                    cel_opacities=out_cops,
+                    sub_details=layer_sub_details_meta,
                 )
-                layer_meta.append(
-                    {
-                        "id": lid,
-                        "kind": kind,
-                        "z": int(ld["z"]),
-                        "static": is_stat,
-                        "visible": bool(ld["visible"]),
-                        "opacity": int(out_op),
-                        "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
-                        "blend_mode": str(ld["blend_mode"]),
-                        "offset": [layer_ox, layer_oy],
-                        "local_size": [lw, lh],
-                        "has_mask": mask_arr is not None,
-                        "mask_feathered": bool(isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0),
-                        "uv_shifts": layer_res["uv_shifts"],
-                        "frame_shifts": root_frame_shifts,
-                        "dither": dither_cfg,
-                        "operators": [op["kind"] for op in ops],
-                        "operators_raw": copy.deepcopy(ops),
-                        "has_wrap_op": has_wrap_op,
-                        "material": ld.get("material"),
-                        "semantic_role": ld.get("semantic_role"),
-                        "connectivity_policy": ld.get("connectivity_policy"),
-                        "allow_disconnected": ld.get("allow_disconnected"),
-                        "allow_holes": ld.get("allow_holes"),
-                        "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
-                        "strict_palette": ld.get("strict_palette"),
-                    }
-                )
+                l_meta_rec = {
+                    "id": lid,
+                    "kind": kind,
+                    "z": int(ld["z"]),
+                    "static": is_stat,
+                    "visible": bool(ld["visible"]),
+                    "opacity": int(out_op),
+                    "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
+                    "blend_mode": str(ld["blend_mode"]),
+                    "offset": [layer_ox, layer_oy],
+                    "local_size": [lw, lh],
+                    "has_mask": mask_arr is not None,
+                    "mask_feathered": bool(isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0),
+                    "uv_shifts": layer_res["uv_shifts"],
+                    "frame_shifts": root_frame_shifts,
+                    "dither": dither_cfg,
+                    "operators": [op["kind"] for op in ops],
+                    "operators_raw": copy.deepcopy(ops),
+                    "has_wrap_op": has_wrap_op,
+                    "material": ld.get("material"),
+                    "semantic_role": ld.get("semantic_role"),
+                    "connectivity_policy": ld.get("connectivity_policy"),
+                    "allow_disconnected": ld.get("allow_disconnected"),
+                    "allow_holes": ld.get("allow_holes"),
+                    "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
+                    "allow_manual_continuous_patches": bool(ld.get("allow_manual_continuous_patches", False)),
+                    "source": ld.get("source"),
+                    "strict_palette": ld.get("strict_palette"),
+                    "coverage_contract": copy.deepcopy(ld.get("coverage_contract")),
+                    "source_layers": list(ld.get("source_layers") or []),
+                    "occlude_by_layers": list(occ_ids),
+                }
+                emitted_records.append((decl_z, decl_idx, emit_sub_idx, pl_spec, l_meta_rec))
+                layer_emitted_roots.append((pl_spec, eff_cops))
             else:
                 pnd = nodes_by_id[rid]
                 pds = pnd.spec
@@ -3423,63 +4566,103 @@ def render_scene_layers(
                 eff_p_adisc = pds.get("allow_disconnected") if p_has_disc_cfg else ld.get("allow_disconnected")
                 eff_p_aholes = pds.get("allow_holes") if pds.get("allow_holes") is not None else ld.get("allow_holes")
                 eff_p_role = pds.get("semantic_role") if pds.get("semantic_role") is not None else ld.get("semantic_role")
-                pkg_layers.append(
-                    PackageLayerSpec(
-                        id=rid,
-                        frames_rgba=out_rgba,
-                        name=str(pds.get("name") or rid),
-                        z=int(ld["z"]),  # reindexed densely below
-                        visible=root_eff_vis[rid],
-                        opacity=int(out_op),
-                        blend_mode=root_blend_mode[rid],
-                        static=is_stat,
-                        offset=(int(ld["offset"][0]), int(ld["offset"][1])),
-                        separability="independent_layer",
-                        frames_indexed=out_idx,
-                        cel_opacities=out_cops,
-                        promoted_from_layer=lid,
-                        detail_meta={
-                            "id": rid,
-                            "parent_id": pnd.parent_id,
-                            "scale": p_dm["scale"] or "secondary",
-                            "motion_role": p_dm["motion_role"] or "static",
-                            "bbox": p_dm["bbox"],
-                        },
-                    )
-                )
-                layer_meta.append(
-                    {
+                pl_spec = PackageLayerSpec(
+                    id=rid,
+                    frames_rgba=out_rgba,
+                    name=str(pds.get("name") or rid),
+                    z=int(ld["z"]),  # reindexed densely below
+                    visible=root_eff_vis[rid],
+                    opacity=int(out_op),
+                    blend_mode=root_blend_mode[rid],
+                    static=is_stat,
+                    offset=(int(ld["offset"][0]), int(ld["offset"][1])),
+                    separability="independent_layer",
+                    frames_indexed=out_idx,
+                    cel_opacities=out_cops,
+                    promoted_from_layer=lid,
+                    detail_meta={
                         "id": rid,
-                        "kind": "promoted_detail",
-                        "z": int(ld["z"]),  # resynced densely below
-                        "promoted_from_layer": lid,
-                        "static": is_stat,
-                        "visible": bool(root_eff_vis[rid]),
-                        "opacity": int(out_op),
-                        "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
-                        "blend_mode": str(root_blend_mode[rid]),
-                        "offset": [layer_ox, layer_oy],
-                        "local_size": [lw, lh],
-                        "has_mask": mask_arr is not None or pds.get("mask") is not None,
-                        "mask_feathered": bool(
-                            (isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0)
-                            or (isinstance(pds.get("mask"), dict) and int(pds["mask"].get("feather", 0) or 0) > 0)
-                        ),
-                        "uv_shifts": detail_res_map[rid]["uv_shifts"],
-                        "frame_shifts": root_frame_shifts,
-                        "dither": pds.get("dither"),
-                        "operators": [op["kind"] for op in p_ops_raw],
-                        "operators_raw": copy.deepcopy(p_ops_raw),
-                        "has_wrap_op": any(m.wrap for m in m_tot_root),
-                        "material": pds.get("material") or ld.get("material"),
-                        "semantic_role": eff_p_role,
-                        "connectivity_policy": eff_p_cpol,
-                        "allow_disconnected": eff_p_adisc,
-                        "allow_holes": eff_p_aholes,
-                        "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
-                        "strict_palette": ld.get("strict_palette"),
-                    }
+                        "parent_id": pnd.parent_id,
+                        "scale": p_dm["scale"] or "secondary",
+                        "motion_role": p_dm["motion_role"] or "static",
+                        "bbox": p_dm["bbox"],
+                    },
                 )
+                l_meta_rec = {
+                    "id": rid,
+                    "kind": "promoted_detail",
+                    "z": int(ld["z"]),  # resynced densely below
+                    "promoted_from_layer": lid,
+                    "static": is_stat,
+                    "visible": bool(root_eff_vis[rid]),
+                    "opacity": int(out_op),
+                    "cel_opacities": list(eff_cops) if eff_cops is not None else [255] * n_frames,
+                    "blend_mode": str(root_blend_mode[rid]),
+                    "offset": [layer_ox, layer_oy],
+                    "local_size": [lw, lh],
+                    "has_mask": mask_arr is not None or pds.get("mask") is not None,
+                    "mask_feathered": bool(
+                        (isinstance(ld.get("mask"), dict) and int(ld["mask"].get("feather", 0) or 0) > 0)
+                        or (isinstance(pds.get("mask"), dict) and int(pds["mask"].get("feather", 0) or 0) > 0)
+                    ),
+                    "uv_shifts": detail_res_map[rid]["uv_shifts"],
+                    "frame_shifts": root_frame_shifts,
+                    "dither": pds.get("dither"),
+                    "operators": [op["kind"] for op in p_ops_raw],
+                    "operators_raw": copy.deepcopy(p_ops_raw),
+                    "has_wrap_op": any(m.wrap for m in m_tot_root),
+                    "material": pds.get("material") or ld.get("material"),
+                    "semantic_role": eff_p_role,
+                    "connectivity_policy": eff_p_cpol,
+                    "allow_disconnected": eff_p_adisc,
+                    "allow_holes": eff_p_aholes,
+                    "allow_hard_overlay_edges": bool(ld.get("allow_hard_overlay_edges", False)),
+                    "allow_manual_continuous_patches": bool(ld.get("allow_manual_continuous_patches", False)),
+                    "source": ld.get("source"),
+                    "strict_palette": ld.get("strict_palette"),
+                    "coverage_contract": copy.deepcopy(pds.get("coverage_contract")),
+                    "source_layers": [],
+                    "occlude_by_layers": list(occ_ids),
+                }
+                emitted_records.append((decl_z, decl_idx, emit_sub_idx, pl_spec, l_meta_rec))
+                layer_emitted_roots.append((pl_spec, eff_cops))
+
+        # Populate resolved full-canvas RGBA frames for downstream DAG consumers (shadows/reflections/occluders)
+        if len(layer_emitted_roots) == 1:
+            pl0, _ = layer_emitted_roots[0]
+            if pl0.static:
+                c0 = _expand_to_canvas_rgba(pl0.frames_rgba[0], width, height, pl0.offset)
+                resolved_canvas_buffers[lid] = [c0] * n_frames
+            else:
+                resolved_canvas_buffers[lid] = [
+                    _expand_to_canvas_rgba(pl0.frames_rgba[fi], width, height, pl0.offset)
+                    for fi in range(n_frames)
+                ]
+        else:
+            merged_frames: List[np.ndarray] = []
+            for fi in range(n_frames):
+                stack_m: List[CompositeLayerInput] = []
+                for zi_m, (pl_m, cops_m) in enumerate(layer_emitted_roots):
+                    fa_m = pl_m.frames_rgba[0] if pl_m.static else pl_m.frames_rgba[fi]
+                    cop_m = cops_m[fi] if (cops_m is not None and fi < len(cops_m)) else 255
+                    eff_m = int(_mul_un8(np.int32(pl_m.opacity), np.int32(cop_m)))
+                    stack_m.append(
+                        CompositeLayerInput(
+                            id=pl_m.id,
+                            rgba=_expand_to_canvas_rgba(fa_m, width, height, pl_m.offset),
+                            z=zi_m,
+                            blend_mode=pl_m.blend_mode,
+                            opacity=eff_m,
+                            visible=True,
+                        )
+                    )
+                merged_frames.append(composite_rgba_stack(width, height, stack_m))
+            resolved_canvas_buffers[lid] = merged_frames
+
+    # Restore exact declared visual z-order (strictly separated from DAG topological evaluation order!)
+    emitted_records.sort(key=lambda r: (r[0], r[1], r[2]))
+    pkg_layers = [r[3] for r in emitted_records]
+    layer_meta = [r[4] for r in emitted_records]
 
     # Dense z reindexing when any promoted layer exists (Contract D)
     if any_promoted_in_scene:
@@ -3506,6 +4689,12 @@ def render_scene_layers(
         "detail_warp_ctx": detail_warp_ctx,
         "dither_alpha_exemption_masks": dither_alpha_exemption_masks,
         "dither_alpha_provenance": dither_alpha_provenance,
+        "layer_m_total": layer_m_total,
+        "layer_rest_frames0": layer_rest_frames0,
+        "layer_rest_mask0_canvas": layer_rest_mask0_canvas,
+        "detail_rest_frames0": detail_rest_frames0,
+        "layer_has_non_rigid": layer_has_non_rigid,
+        "detail_has_non_rigid": detail_has_non_rigid,
         "scene_warnings": dedup_warnings,
     }
 

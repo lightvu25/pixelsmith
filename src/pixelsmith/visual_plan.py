@@ -120,7 +120,16 @@ _GRAMMAR_OPT = {
     "no_dither_layers", "contour_rules", "max_lone_px_ratio", "minimal_style", "pixel_scale_notes",
 }
 _MOTION_REQ = {"mode"}
-_MOTION_OPT = {"action_intent", "choreography_ref", "anticipated_clearance_parts", "notes", "reason"}
+_MOTION_OPT = {"action_intent", "choreography_ref", "anticipated_clearance_parts", "motion_hierarchy", "notes", "reason"}
+_MOTION_HIERARCHY_OPT = {
+    "focal_layers",
+    "primary_movers",
+    "secondary_movers",
+    "ambient_movers",
+    "quiet_layers",
+    "exempt_layers",
+    "notes",
+}
 _INTENTIONAL_1PX_REQ = {"coords"}
 _INTENTIONAL_1PX_OPT = {"label", "part", "layer_id", "reason"}
 _INTENTIONAL_CLUSTER_OPT = {"label", "layer_id", "part", "mask", "coords", "kind", "reason"}
@@ -843,6 +852,20 @@ def validate_visual_plan(
     mot = check_closed_keys(obj["motion"], _MOTION_REQ, _MOTION_OPT, "visual_plan.motion", err_cls=VisualPlanError)
     if mot["mode"] not in _MOTION_MODES:
         raise VisualPlanError(f"invalid-spec-field: motion.mode must be one of {sorted(_MOTION_MODES)}", code="invalid-spec-field")
+    if mot.get("motion_hierarchy") is not None:
+        mh = check_closed_keys(
+            mot["motion_hierarchy"], set(), _MOTION_HIERARCHY_OPT, "visual_plan.motion.motion_hierarchy", err_cls=VisualPlanError
+        )
+        for mhk in ("focal_layers", "primary_movers", "secondary_movers", "ambient_movers", "quiet_layers", "exempt_layers"):
+            if mh.get(mhk) is not None:
+                vals = mh[mhk]
+                if not isinstance(vals, list) or any(not isinstance(v, str) or not v.strip() for v in vals):
+                    raise VisualPlanError(
+                        f"invalid-field-type: visual_plan.motion.motion_hierarchy.{mhk} must be a list of non-empty layer/detail ids",
+                        code="invalid-field-type",
+                    )
+        if mh.get("notes") is not None and not isinstance(mh["notes"], str):
+            raise VisualPlanError("invalid-field-type: visual_plan.motion.motion_hierarchy.notes must be string", code="invalid-field-type")
 
     # 10. Optional adaptive multi-scale detail_hierarchy
     detail_hierarchy_by_id: Dict[str, Dict[str, Any]] = {}

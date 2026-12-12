@@ -92,7 +92,9 @@ from .repair import (
 from .review_pack import (
     AcceptanceError,
     generate_review_pack,
+    generate_scene_review_pack,
     verify_acceptance,
+    verify_scene_acceptance,
 )
 from .retime import CURVES, retime
 from .templates import MOTION_LAYER_PROFILES, STYLE_HELP, TEMPLATES, init_motion_plan_for_spec, list_templates, scaffold
@@ -1655,6 +1657,59 @@ def cmd_scene_check(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_scene_review_pack(a: argparse.Namespace) -> int:
+    spec, bdir = load_scene_spec(a.scene)
+    rendered = render_scene_layers(spec, base_dir=bdir)
+    comp_frames, lframes = composite_scene_frames(spec, rendered)
+    vp_path = Path(a.visual_plan).resolve() if getattr(a, "visual_plan", None) else None
+    vp = load_visual_plan(vp_path) if vp_path else None
+    qa_rep = None
+    if getattr(a, "qa", True):
+        qa_rep = evaluate_scene_qa(
+            spec,
+            comp_frames,
+            layer_frames=lframes,
+            layer_meta=rendered["layer_meta"],
+            visual_plan=vp,
+            detail_telemetry=rendered,
+            base_dir=bdir,
+            plan_dir=vp_path.parent if vp_path else None,
+            ignored_codes=getattr(a, "ignore", None) or (),
+        )
+    out_dir = Path(a.out) if a.out else (bdir / "out" / "review_pack")
+    meta = generate_scene_review_pack(
+        spec,
+        comp_frames,
+        out_dir,
+        scene_path=a.scene,
+        base_dir=bdir,
+        layer_frames=lframes,
+        layer_meta=rendered["layer_meta"],
+        qa_report=qa_rep,
+        visual_plan_path=vp_path,
+        include_layer_frames=not bool(getattr(a, "no_layer_frames", False)),
+    )
+    if a.json:
+        _print(json.dumps(meta, indent=2))
+    else:
+        _print(
+            f"scene review-pack -> {meta['index_html']} "
+            f"(assets={meta['unique_embedded_assets']}, hashes={meta['input_hashes_count']})"
+        )
+    return 0
+
+
+def cmd_scene_verify_acceptance(a: argparse.Namespace) -> int:
+    spec, bdir = load_scene_spec(a.scene)
+    vp_path = Path(a.visual_plan).resolve() if getattr(a, "visual_plan", None) else None
+    res = verify_scene_acceptance(a.scene, spec, a.acceptance, base_dir=bdir, visual_plan_path=vp_path)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(f"scene verify-acceptance: {res['state']} [{res['code']}] {res['message']}")
+    return 0 if res["state"] == "PASS" else 1
+
+
 def cmd_package_verify(a: argparse.Namespace) -> int:
     res = verify_output_package(a.out_dir, aseprite_exe=a.aseprite_cli)
     if a.json:
@@ -2180,6 +2235,23 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_check)
+
+    x = scs.add_parser("review-pack", help="generate self-contained HTML Scene Review Pack (pixelsmith-scene/1)")
+    x.add_argument("scene", help="path to scene.json (pixelsmith-scene/1)")
+    x.add_argument("-o", "--out", help="output review_pack directory (default: <scene_dir>/out/review_pack)")
+    x.add_argument("--visual-plan", help="optional visual_plan.json")
+    x.add_argument("--no-qa", dest="qa", action="store_false", default=True, help="skip running Scene QA")
+    x.add_argument("--no-layer-frames", action="store_true", help="embed composite frames only (smaller HTML)")
+    x.add_argument("--ignore", action="append", metavar="CODE")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_scene_review_pack)
+
+    x = scs.add_parser("verify-acceptance", help="verify hash-bound pixelsmith-scene-acceptance/1 JSON")
+    x.add_argument("scene", help="path to scene.json")
+    x.add_argument("acceptance", help="path to scene_acceptance.json")
+    x.add_argument("--visual-plan", help="optional visual_plan.json")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_scene_verify_acceptance)
 
     s = sub.add_parser("package", help="Verify OD-F three-form output packages (composite + layers + .aseprite)")
     pks = s.add_subparsers(dest="pkcmd", required=True)

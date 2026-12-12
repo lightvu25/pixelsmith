@@ -17,7 +17,7 @@ When `spec.json` sets `"motion_plan": "motion_plan.json"` (or a frame sets `"ove
 
 1. **Pass 1 (Primary):** Pass 1a `cycle_driver` moves primary rig parts (`move_part`), then Pass 1b `fs.patch` applies discrete hand-authored poses and contact swaps.
 2. **Pass 2 (Procedural Motion Ops):**
-   - Pass 2a: `motion_field` (`wind`, `gravity`, `impulse`, `water_current`) and displacement-space RK4 `spring_follow` (two-parameter damping `zeta_rel` / `zeta_drag`, 5 ms quantization lattice).
+   - Pass 2a: `motion_field` (`wind`, `gravity`, `impulse`, `water_current` — also shared as top-level `scene.fields[]` with spatial descriptors `direction_deg`, `origin_xy`, `wavelength_px` for coherent multi-object scene wind/water) and displacement-space RK4 `spring_follow` (two-parameter damping `zeta_rel` / `zeta_drag`, 5 ms quantization lattice).
    - Pass 2b: `anchored_shear`, `squash_stretch`, and `wave_ripple` (with locked anchor lines and slope clamp).
    - Pass 2c: Palette-locked `micro_motion` (`cluster_shift`, `ramp_shimmer`, `micro_beat`, and `pixel_pulse`). Supports legacy integer `phase_offset` alongside optional continuous periodic controls (`cycles_per_loop`, `phase_rad`, `phase_spread_rad`) and targeted `coords` / `region` selectors (including 1–2px thin details tracked on moving parts via trace-independent multi-hop Pass-1-snapshot Frame-0 `master_origin`).
 3. **Pass 3 (Isolate Polish):** Per-frame `fs.override_patch` runs after Pass 2 without propagating along `FrameSpec.base`.

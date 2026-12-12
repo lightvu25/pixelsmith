@@ -104,6 +104,219 @@ def sample_continuous_field_accel(
     return total
 
 
+def _field_theta_and_origin(fld: Dict[str, Any]) -> Tuple[float, float, float]:
+    """Return `(theta_rad, origin_x, origin_y)` for a canonical motion field definition."""
+    if fld.get("direction_deg") is not None:
+        theta = math.radians(float(fld["direction_deg"]))
+    else:
+        kind = fld.get("kind")
+        axis = fld.get("axis", "y" if kind == "gravity" else "x")
+        theta = 0.0 if axis == "x" else (math.pi * 0.5)
+    orig = fld.get("origin_xy")
+    if orig is not None:
+        ox, oy = float(orig[0]), float(orig[1])
+    else:
+        ox, oy = 0.0, 0.0
+    return theta, ox, oy
+
+
+def _localize_field_for_point(
+    fld: Dict[str, Any],
+    x: float,
+    y: float,
+    *,
+    axis: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Project a spatial motion field onto a fixed rest point `(x, y)` (and optional axis).
+
+    Preserves exact mathematical equivalence with travelling-wave phase
+    `phi(x, y, t) = 2*pi*(f*t - ((x-x0)*cos(theta) + (y-y0)*sin(theta))/wavelength) + phi0`
+    so existing RK4 cyclic/one-shot spring integrators evaluate spatial fields cleanly.
+    """
+    theta, ox, oy = _field_theta_and_origin(fld)
+    kind = fld.get("kind")
+
+    # Axis projection / filtering
+    scale = 1.0
+    if axis is not None:
+        if fld.get("direction_deg") is not None:
+            scale = math.cos(theta) if axis == "x" else math.sin(theta)
+            if abs(scale) <= 1e-12:
+                return None
+        else:
+            f_axis = fld.get("axis", "y" if kind == "gravity" else "x")
+            if f_axis != axis:
+                return None
+
+    spatial_phase = 0.0
+    wl_raw = fld.get("wavelength_px")
+    if wl_raw is not None:
+        wl = float(wl_raw)
+        if wl <= 0.0:
+            raise MotionPlanError(f"field {fld.get('id')!r}: wavelength_px must be > 0 (got {wl})", code="invalid-spec-field")
+        proj = (float(x) - ox) * math.cos(theta) + (float(y) - oy) * math.sin(theta)
+        spatial_phase = -2.0 * math.pi * (proj / wl)
+
+    loc = dict(fld)
+    loc["phase_rad"] = float(fld.get("phase_rad", 0.0)) + spatial_phase
+    if scale != 1.0:
+        if "strength" in loc and loc["strength"] is not None:
+            loc["strength"] = float(loc["strength"]) * scale
+        if "gust_amp" in loc and loc["gust_amp"] is not None:
+            loc["gust_amp"] = float(loc["gust_amp"]) * scale
+    return loc
+
+
+def sample_field_at(
+    fields: Sequence[Dict[str, Any]],
+    t: float,
+    *,
+    x: float,
+    y: float,
+    t_loop: Optional[float] = None,
+    axis: Optional[str] = None,
+) -> float:
+    """Evaluate spatial field scalar value at scene/world coordinates `(x, y)` and time `t`.
+
+    Backward-compatible: when `wavelength_px` is omitted and `axis is None`, yields
+    identical output to `sample_continuous_field_accel(fields, t, t_loop=t_loop)`.
+    """
+    total = 0.0
+    for fld in fields:
+        loc = _localize_field_for_point(fld, x, y, axis=axis)
+        if loc is None:
+            continue
+        kind = loc.get("kind")
+        if kind == "impulse":
+            tau = float(loc.get("tau_s", 0.0))
+            if tau <= 0.0 or loc.get("time_ms") is None:
+                continue
+            te = (float(loc["time_ms"]) + float(loc.get("offset_ms", 0.0))) / 1000.0
+            amp = float(loc.get("strength", loc.get("gust_amp", 0.0)))
+            rec = loc.get("recurrence", "periodic" if (t_loop is not None and t_loop > 0.0) else "one_shot")
+            if rec == "periodic" and t_loop is not None and t_loop > 0.0:
+                dt = (float(t) - te) % float(t_loop)
+                # Sum periodic wrap-around exponential tail until < 1e-12
+                p_back = 0
+                while True:
+                    age = dt + p_back * float(t_loop)
+                    if age / tau > 28.0:
+                        break
+                    total += amp * math.exp(-age / tau)
+                    p_back += 1
+                    if p_back > 64:
+                        break
+            else:
+                dt = float(t) - te
+                if dt >= 0.0 and (dt / tau) <= 28.0:
+                    total += amp * math.exp(-dt / tau)
+        else:
+            total += sample_continuous_field_accel([loc], t, t_loop=t_loop)
+    return total
+
+
+def sample_field_vector_at(
+    fields: Sequence[Dict[str, Any]],
+    t: float,
+    *,
+    x: float,
+    y: float,
+    t_loop: Optional[float] = None,
+) -> Tuple[float, float]:
+    """Evaluate aggregate 2D spatial field vector `(fx, fy)` at `(x, y)` and time `t`."""
+    fx = 0.0
+    fy = 0.0
+    for fld in fields:
+        theta, _ox, _oy = _field_theta_and_origin(fld)
+        mag = sample_field_at([fld], t, x=x, y=y, t_loop=t_loop, axis=None)
+        fx += mag * math.cos(theta)
+        fy += mag * math.sin(theta)
+    return fx, fy
+
+
+def solve_scene_field_spring_series(
+    fields: Sequence[Dict[str, Any]],
+    durs_ms: Sequence[float],
+    *,
+    x: float,
+    y: float,
+    axis: str = "x",
+    loop: bool = True,
+    omega0: float = 10.0,
+    zeta_rel: float = 0.25,
+    zeta_drag: float = 0.15,
+    gain: float = 1.0,
+    max_disp_px: int = 3,
+    hysteresis_px: float = 0.25,
+    dt_max_ms: float = 5.0,
+    dt_q_ms: Optional[float] = 5.0,
+    eps_conv_px: float = 1e-3,
+    p_max: int = 20,
+) -> Dict[str, Any]:
+    """Reuse canonical RK4 cyclic/one-shot spring solver at spatial point `(x, y)` for scenes.
+
+    Never duplicates ODE integration or convergence logic: localizes spatial fields to `(x, y)`
+    and delegates directly to `solve_spring_cyclic_rk4` / `solve_spring_oneshot_rk4`.
+    """
+    n = len(durs_ms)
+    if n == 0:
+        return {"converged": True, "seam_closed": True, "q": [], "rel": [], "y": [], "u": [], "periods": 0}
+    loc_fields: List[Dict[str, Any]] = []
+    imp_events: List[Tuple[float, float, float]] = []
+    for fld in fields:
+        loc = _localize_field_for_point(fld, x, y, axis=axis)
+        if loc is None:
+            continue
+        if loc.get("kind") == "impulse":
+            tau = float(loc.get("tau_s", 0.0))
+            if tau > 0.0 and loc.get("time_ms") is not None:
+                te = (float(loc["time_ms"]) + float(loc.get("offset_ms", 0.0))) / 1000.0
+                amp = float(loc.get("strength", loc.get("gust_amp", 0.0)))
+                imp_events.append((te, amp, tau))
+        else:
+            loc_fields.append(loc)
+
+    p_knots = [0.0] * n
+    dt_max_s = float(dt_max_ms) / 1000.0
+    dt_q_s = (float(dt_q_ms) / 1000.0) if dt_q_ms is not None else None
+    if loop:
+        res = solve_spring_cyclic_rk4(
+            p_knots,
+            durs_ms,
+            float(omega0),
+            float(zeta_rel),
+            float(zeta_drag),
+            float(gain),
+            float(max_disp_px),
+            h=float(hysteresis_px),
+            periodic_events=imp_events or None,
+            fields=loc_fields,
+            dt_max=dt_max_s,
+            dt_q=dt_q_s,
+            eps_conv=float(eps_conv_px),
+            p_max=int(p_max),
+        )
+        res["seam_closed"] = bool(res.get("converged", False))
+        return res
+
+    res = solve_spring_oneshot_rk4(
+        p_knots,
+        durs_ms,
+        float(omega0),
+        float(zeta_rel),
+        float(zeta_drag),
+        float(gain),
+        float(max_disp_px),
+        h=float(hysteresis_px),
+        events=imp_events or None,
+        fields=loc_fields,
+        dt_max=dt_max_s,
+        dt_q=dt_q_s,
+    )
+    res["seam_closed"] = False
+    return res
+
+
 def _integrate_segment_rk4(
     y: float,
     u: float,
@@ -342,9 +555,18 @@ def solve_spring_pingpong_rk4(
     """
     n = len(p_knots)
     if n < 3:
+        start_s = [0.0]
+        for d in durs_ms[:-1]:
+            start_s.append(start_s[-1] + float(d) / 1000.0)
+        pevs: List[Tuple[float, float, float]] = [
+            (start_s[fidx] + off_s, amp, tau)
+            for fidx, off_s, amp, tau, _pp_mode in (frame_events or ())
+            if 0 <= fidx < n
+        ]
         return solve_spring_cyclic_rk4(
             p_knots, durs_ms, omega0, zeta_rel, zeta_drag, gain, max_disp,
-            h=h, dt_max=dt_max, dt_q=dt_q, eps_conv=eps_conv, p_max=p_max,
+            h=h, periodic_events=pevs or None, fields=fields,
+            dt_max=dt_max, dt_q=dt_q, eps_conv=eps_conv, p_max=p_max,
         )
 
     fwd_indices = list(range(n))

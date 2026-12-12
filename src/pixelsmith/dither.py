@@ -1,7 +1,8 @@
-"""Pure-NumPy ordered Bayer dithering (layer-anchored UVs) and ramp-bound ambient operators.
+"""Pure-NumPy ordered Bayer dithering (object/plane/screen anchored UVs) and ramp-bound ambient operators.
 
-Bayer matrices are indexed by layer-anchored pixel coordinates `(x - dx) % N, (y - dy) % N`
-so translating layers never exhibit pixel-crawl shimmer.
+Bayer matrices are indexed by anchored pixel coordinates `(x - dx) % N, (y - dy) % N`
+supporting explicit `"object"`, `"plane"`, and `"screen"` anchor spaces alongside
+backward-compatible `anchor_uv` (`True` -> `"object"`, `False` -> `"screen"`).
 """
 from __future__ import annotations
 
@@ -12,6 +13,8 @@ import numpy as np
 
 from .anatomy import SpecError
 from .palette import RGB, nearest_indices
+
+DITHER_ANCHOR_SPACES = frozenset({"object", "plane", "screen"})
 
 _BAYER_2 = np.array(
     [
@@ -73,6 +76,96 @@ def _anchored_threshold_grid(
     return mat[ys[:, None], xs[None, :]]
 
 
+def resolve_dither_anchor(
+    cfg: Optional[Dict[str, Any]],
+    *,
+    label: str = "dither",
+) -> Tuple[str, Tuple[int, int], bool]:
+    """Resolve and validate `(anchor_space, plane_offset, legacy_local_screen)`.
+
+    Supports explicit `anchor_space` in `{"object", "plane", "screen"}` and optional
+    `plane_offset: [px, py]`, while staying 100% backward-compatible with legacy
+    `anchor_uv: bool`. Contradictory combinations raise `SpecError(code="invalid-spec-field")`.
+    """
+    if cfg is None:
+        return ("object", (0, 0), False)
+    has_space = "anchor_space" in cfg and cfg.get("anchor_space") is not None
+    has_uv = "anchor_uv" in cfg and cfg.get("anchor_uv") is not None
+
+    if has_uv and not isinstance(cfg["anchor_uv"], bool):
+        raise SpecError(f"{label}.anchor_uv must be a boolean", code="invalid-field-type")
+
+    if has_space:
+        raw_space = cfg["anchor_space"]
+        if not isinstance(raw_space, str) or raw_space not in DITHER_ANCHOR_SPACES:
+            raise SpecError(
+                f"{label}.anchor_space must be one of {sorted(DITHER_ANCHOR_SPACES)} (got {raw_space!r})",
+                code="invalid-spec-field",
+            )
+        space = raw_space
+        if has_uv:
+            auv = bool(cfg["anchor_uv"])
+            if (not auv and space == "object") or (auv and space == "screen"):
+                raise SpecError(
+                    f"{label}: conflicting anchor_uv={auv!r} and anchor_space={space!r}",
+                    code="invalid-spec-field",
+                )
+        legacy_local_screen = False
+    elif has_uv:
+        auv = bool(cfg["anchor_uv"])
+        space = "object" if auv else "screen"
+        legacy_local_screen = not auv
+    else:
+        space = "object"
+        legacy_local_screen = False
+
+    plane_offset = (0, 0)
+    if "plane_offset" in cfg and cfg.get("plane_offset") is not None:
+        po = cfg["plane_offset"]
+        if (
+            not isinstance(po, (list, tuple))
+            or len(po) != 2
+            or any(isinstance(v, bool) or not isinstance(v, int) for v in po)
+        ):
+            raise SpecError(
+                f"{label}.plane_offset must be [int, int] (got {po!r})",
+                code="invalid-spec-field",
+            )
+        plane_offset = (int(po[0]), int(po[1]))
+
+    return (space, plane_offset, legacy_local_screen)
+
+
+def compute_dither_uv_offset(
+    anchor_space: str,
+    *,
+    object_shift: Tuple[int, int] = (0, 0),
+    layer_offset: Tuple[int, int] = (0, 0),
+    plane_offset: Tuple[int, int] = (0, 0),
+    legacy_local_screen: bool = False,
+) -> Tuple[int, int]:
+    """Compute effective Bayer `uv_offset` `(dx, dy)` for `_anchored_threshold_grid`.
+
+    - `"object"`: locks pattern to the moving object (`(x - obj_dx, y - obj_dy) % N`).
+    - `"plane"`: locks pattern to a shared world plane (`(x + layer_ox - plane_ox, ...) % N`),
+      so sibling layers at different `layer_offset` align seamlessly at every scene pixel.
+    - `"screen"`: locks pattern to canvas/screen coords (`(x + layer_ox, y + layer_oy) % N`,
+      or legacy local `(0, 0)` when triggered solely by `anchor_uv=False`).
+    """
+    if anchor_space not in DITHER_ANCHOR_SPACES:
+        raise SpecError(
+            f"anchor_space must be one of {sorted(DITHER_ANCHOR_SPACES)} (got {anchor_space!r})",
+            code="invalid-spec-field",
+        )
+    if anchor_space == "object":
+        return (int(object_shift[0]), int(object_shift[1]))
+    if anchor_space == "plane":
+        return (int(plane_offset[0]) - int(layer_offset[0]), int(plane_offset[1]) - int(layer_offset[1]))
+    if legacy_local_screen:
+        return (0, 0)
+    return (-int(layer_offset[0]), -int(layer_offset[1]))
+
+
 def apply_ordered_dither_rgba(
     rgba: np.ndarray,
     *,
@@ -83,17 +176,31 @@ def apply_ordered_dither_rgba(
     palette: Optional[Sequence[RGB]] = None,
     dither_alpha: bool = False,
     uv_offset: Tuple[int, int] = (0, 0),
+    anchor_space: Optional[str] = None,
+    layer_offset: Tuple[int, int] = (0, 0),
+    plane_offset: Tuple[int, int] = (0, 0),
 ) -> np.ndarray:
     """Apply deterministic ordered Bayer dithering to an `(H, W, 4)` RGBA layer.
 
-    When `uv_offset=(dx, dy)` matches the layer's integer translation on a frame,
-    the Bayer pattern stays locked to the layer's local pixels (zero shimmer).
+    When `anchor_space` is omitted, `uv_offset=(dx, dy)` is used directly (exact legacy
+    behavior). When `anchor_space` is specified (`"object"`, `"plane"`, or `"screen"`),
+    the effective Bayer coordinate phase is resolved via `compute_dither_uv_offset`.
     """
     arr = np.asarray(rgba, dtype=np.uint8)
     if arr.ndim != 3 or arr.shape[2] != 4:
         raise SpecError(f"expected (H, W, 4) RGBA array, got {arr.shape}", code="invalid-spec-field")
     h, w = arr.shape[:2]
-    thresh = _anchored_threshold_grid(h, w, matrix_size, uv_offset=uv_offset)
+    eff_uv = (
+        uv_offset
+        if anchor_space is None
+        else compute_dither_uv_offset(
+            anchor_space,
+            object_shift=uv_offset,
+            layer_offset=layer_offset,
+            plane_offset=plane_offset,
+        )
+    )
+    thresh = _anchored_threshold_grid(h, w, matrix_size, uv_offset=eff_uv)
     st = max(0.0, float(strength))
     out = arr.copy()
     alpha = arr[..., 3]
@@ -143,6 +250,7 @@ def apply_scene_ambient_operator(
     op: Dict[str, Any],
     *,
     uv_shifts: Optional[Sequence[Tuple[int, int]]] = None,
+    layer_offset: Tuple[int, int] = (0, 0),
 ) -> List[np.ndarray]:
     """Execute R3 ambient operators (`dither_pulse`, `palette_cycle`, `ramp_shift`) across frames."""
     kind = str(op.get("kind", ""))
@@ -159,13 +267,20 @@ def apply_scene_ambient_operator(
         cyc = max(1, int(op.get("cycles_per_loop", 1)))
         ph = float(op.get("phase_rad", 0.0))
         dither_alpha = bool(op.get("dither_alpha", False))
-        anchor_uv = bool(op.get("anchor_uv", True))
+        space, plane_off, legacy_local_screen = resolve_dither_anchor(op, label="dither_pulse")
         pal = _parse_ramp_rgb(op["palette"], label="dither_pulse.palette") if op.get("palette") else None
         out: List[np.ndarray] = []
         for fi, fa in enumerate(frames_rgba):
             u = float(fi) / float(max(1, n_frames))
             b_val = bias_amp * math.sin(2.0 * math.pi * cyc * u + ph)
-            uv = shifts[fi] if (anchor_uv and fi < len(shifts)) else (0, 0)
+            obj_uv = shifts[fi] if fi < len(shifts) else (0, 0)
+            uv = compute_dither_uv_offset(
+                space,
+                object_shift=obj_uv,
+                layer_offset=layer_offset,
+                plane_offset=plane_off,
+                legacy_local_screen=legacy_local_screen,
+            )
             out.append(
                 apply_ordered_dither_rgba(
                     fa,

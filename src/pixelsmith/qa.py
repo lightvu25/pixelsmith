@@ -88,6 +88,7 @@ _TIER2_CODES = {
     "pin-violation",
     "underpaint-gap",
     "underpaint-coverage-gap",
+    "motion-coverage-tear",
     "underpaint-incomplete",
     "underpaint-overwrites-visible",
     "underpaint-outside-occluder",
@@ -5598,6 +5599,798 @@ def evaluate_scene_static_qa(
     return st_f, st_ind, static_summary
 
 
+# ---------------------------------------------------------------------------
+# Wave 1: Motion Coverage Integrity & Unified Temporal Pixel Churn / A-B-A
+# ---------------------------------------------------------------------------
+
+
+def _coverage_erode_mask(mask: np.ndarray, kernel: str = "cross4", radius: int = 1) -> np.ndarray:
+    """Deterministic morphological erosion for contour-reserve computation."""
+    if radius <= 0:
+        return np.asarray(mask, dtype=bool).copy()
+    m = np.asarray(mask, dtype=bool)
+    h, w = m.shape
+    padded = np.pad(m, radius, mode="constant", constant_values=False)
+    out = np.ones((h, w), dtype=bool)
+    use_euclid = kernel in ("cross4", "euclidean")
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            if use_euclid and (dx * dx + dy * dy) > radius * radius:
+                continue
+            out &= padded[radius + dy : radius + dy + h, radius + dx : radius + dx + w]
+    return out
+
+
+def evaluate_coverage_contract_frame(
+    *,
+    canonical_region_mask: np.ndarray,
+    actual_layer_mask: np.ndarray,
+    oracle_kind: str,
+    expected_mask: Optional[np.ndarray],
+    intentional_void_mask: Optional[np.ndarray] = None,
+    linked_backing_masks: Optional[Dict[str, np.ndarray]] = None,
+    unlinked_backdrop_mask: Optional[np.ndarray] = None,
+    reserve_kernel: str = "cross4",
+    contour_reserve_px: int = 1,
+    min_retained_ratio: float = 0.15,
+    min_retained_px: int = 4,
+    layer_allow_holes: bool = False,
+    explicit_protected_contract: bool = True,
+) -> Dict[str, Any]:
+    """Evaluate Motion Coverage Integrity for one frame under OD-17/21/22/25.
+
+    - Rejects vacuous/over-eroded contour reserve as `INDETERMINATE` (never silent `PASS`).
+    - Rejects missing/unsupported correspondence as `INDETERMINATE`.
+    - Marks renderer-identical pointwise non-rigid transport `SELF_REFERENTIAL_DIAGNOSTIC_ONLY`
+      (forbidden from emitting Tier 2 failures).
+    - Counts ONLY explicitly linked `linked_backing_masks` as valid semantic backing
+      (unrelated opaque sky/ground layers are tracked purely in `unrelated_backdrop_overlap_px`).
+    - Explicit protected contracts override layer-level `allow_holes=True`.
+    """
+    base_mask = np.asarray(canonical_region_mask, dtype=bool)
+    if intentional_void_mask is not None:
+        base_mask = base_mask & (~np.asarray(intentional_void_mask, dtype=bool))
+    orig_area = int(base_mask.sum())
+    protected_rest = _coverage_erode_mask(base_mask, reserve_kernel, int(contour_reserve_px))
+    if intentional_void_mask is not None:
+        protected_rest = protected_rest & (~np.asarray(intentional_void_mask, dtype=bool))
+    retained_area = int(protected_rest.sum())
+    retained_ratio = round(retained_area / orig_area, 4) if orig_area > 0 else 0.0
+
+    meta = {
+        "oracle_kind": oracle_kind,
+        "reserve_kernel": reserve_kernel,
+        "contour_reserve_px": int(contour_reserve_px),
+        "original_protected_area_px": orig_area,
+        "retained_area_px": retained_area,
+        "retained_area_ratio": retained_ratio,
+        "layer_allow_holes": bool(layer_allow_holes),
+        "explicit_protected_contract": bool(explicit_protected_contract),
+    }
+
+    if orig_area == 0 or retained_area == 0 or retained_area < int(min_retained_px) or retained_ratio < float(min_retained_ratio):
+        return {
+            **meta,
+            "status": "INDETERMINATE",
+            "tier": "indeterminate",
+            "reason": "vacuous_or_over_eroded_protected_mask",
+            "layer_missing_px": None,
+            "backed_px": None,
+            "unintended_exposure_px": None,
+            "sample_coords": [],
+        }
+
+    if oracle_kind == "UNSUPPORTED" or expected_mask is None:
+        return {
+            **meta,
+            "status": "INDETERMINATE",
+            "tier": "indeterminate",
+            "reason": "correspondence_unavailable",
+            "layer_missing_px": None,
+            "backed_px": None,
+            "unintended_exposure_px": None,
+            "sample_coords": [],
+        }
+
+    exp = np.asarray(expected_mask, dtype=bool)
+    act = np.asarray(actual_layer_mask, dtype=bool)
+
+    if oracle_kind == "SELF_REFERENTIAL":
+        missing = exp & (~act)
+        return {
+            **meta,
+            "status": "SELF_REFERENTIAL_DIAGNOSTIC_ONLY",
+            "tier": "tier3_advisory_forbidden_for_tier2",
+            "reason": "monotone_pointwise_warp_tautology",
+            "layer_missing_px": int(missing.sum()),
+            "backed_px": 0,
+            "unintended_exposure_px": int(missing.sum()),
+            "sample_coords": [],
+        }
+
+    layer_missing = exp & (~act)
+    layer_missing_px = int(layer_missing.sum())
+
+    backing_union = np.zeros_like(layer_missing, dtype=bool)
+    backing_attribution: Dict[str, int] = {}
+    if linked_backing_masks:
+        for bname, bmask in linked_backing_masks.items():
+            covered = layer_missing & np.asarray(bmask, dtype=bool)
+            cnt = int(covered.sum())
+            if cnt > 0:
+                backing_attribution[str(bname)] = cnt
+            backing_union |= covered
+
+    backed_px = int((layer_missing & backing_union).sum())
+    unintended = layer_missing & (~backing_union)
+    unintended_px = int(unintended.sum())
+
+    unrelated_backdrop_overlap_px = (
+        int((unintended & np.asarray(unlinked_backdrop_mask, dtype=bool)).sum())
+        if unlinked_backdrop_mask is not None
+        else 0
+    )
+
+    ys, xs = np.nonzero(unintended)
+    sample_coords = [[int(x), int(y)] for x, y in zip(xs[:32].tolist(), ys[:32].tolist())]
+    bbox = (
+        [int(xs.min()), int(ys.min()), int(xs.max() - xs.min() + 1), int(ys.max() - ys.min() + 1)]
+        if len(xs) > 0
+        else None
+    )
+
+    if unintended_px == 0:
+        status = "PASS_BACKED" if (layer_missing_px > 0 and backed_px == layer_missing_px) else "PASS"
+        tier = "pass"
+    elif explicit_protected_contract:
+        status = "TIER2_FAIL"
+        tier = "tier2_contracts"
+    elif layer_allow_holes:
+        status = "PASS_UNPROTECTED_ALLOWED"
+        tier = "pass"
+    else:
+        status = "TIER3_ADVISORY"
+        tier = "tier3_heuristics"
+
+    return {
+        **meta,
+        "status": status,
+        "tier": tier,
+        "layer_missing_px": layer_missing_px,
+        "backed_px": backed_px,
+        "backing_attribution": backing_attribution,
+        "unintended_exposure_px": unintended_px,
+        "unrelated_backdrop_overlap_px": unrelated_backdrop_overlap_px,
+        "bbox": bbox,
+        "sample_coords": sample_coords,
+    }
+
+
+def evaluate_scene_motion_coverage(
+    spec: Dict[str, Any],
+    *,
+    layer_frames: Optional[Dict[str, List[np.ndarray]]],
+    layer_meta: Optional[Sequence[Dict[str, Any]]],
+    detail_telemetry: Optional[Dict[str, Any]] = None,
+    base_dir: Optional[str | Path] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """Evaluate declared `coverage_contract` blocks across scene frames (Wave 1 W1-6)."""
+    if not layer_frames or not layer_meta:
+        return [], [], {}
+    from .masks import build_mask_from_spec
+    from .scene import _expand_bool_mask_to_canvas, _warp_bool_mask_rigid
+
+    w = int(spec["canvas"]["width"])
+    h = int(spec["canvas"]["height"])
+    n_frames = int(spec.get("frames", 1))
+    bdir = Path(base_dir).resolve() if base_dir is not None else None
+
+    m_total_map = (detail_telemetry or {}).get("layer_m_total") or {}
+    has_nr_map = (detail_telemetry or {}).get("layer_has_non_rigid") or {}
+    rest_mask0_map = (detail_telemetry or {}).get("layer_rest_mask0_canvas") or {}
+
+    # Map owner layer -> promoted child layers (for multi-part assembly union coverage)
+    promoted_children_by_owner: Dict[str, List[str]] = {}
+    meta_by_id: Dict[str, Dict[str, Any]] = {}
+    for meta in layer_meta:
+        lid = str(meta["id"])
+        meta_by_id[lid] = meta
+        owner = meta.get("promoted_from_layer")
+        if owner:
+            promoted_children_by_owner.setdefault(str(owner), []).append(lid)
+
+    findings: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
+    summary_by_layer: Dict[str, Any] = {}
+
+    for meta in layer_meta:
+        cc = meta.get("coverage_contract")
+        if not cc:
+            continue
+        lid = str(meta["id"])
+        if lid not in layer_frames or not layer_frames[lid]:
+            continue
+
+        ox, oy = int(meta.get("offset", [0, 0])[0]), int(meta.get("offset", [0, 0])[1])
+        lw, lh = int(meta.get("local_size", [w, h])[0]), int(meta.get("local_size", [w, h])[1])
+        child_ids = [cid for cid in promoted_children_by_owner.get(lid, []) if cid in layer_frames]
+
+        # Canonical rest region (canvas-space): explicit protected_mask or united assembly rest-pose silhouette.
+        # Prefer un-displaced rest-pose telemetry (`layer_rest_mask0_canvas`) over rendered frame 0 so
+        # non-zero Frame-0 cyclic spring displacements cannot shift or double-warp the canonical silhouette.
+        if cc.get("protected_mask") is not None:
+            canon_mask = build_mask_from_spec(cc["protected_mask"], w, h, base_dir=bdir) > 0
+        elif lid in rest_mask0_map and all(cid in rest_mask0_map for cid in child_ids):
+            canon_mask = np.asarray(rest_mask0_map[lid], dtype=bool).copy()
+            for cid in child_ids:
+                canon_mask |= np.asarray(rest_mask0_map[cid], dtype=bool)
+        else:
+            canon_mask = np.asarray(layer_frames[lid][0][..., 3] > 0, dtype=bool).copy()
+            for cid in child_ids:
+                canon_mask |= np.asarray(layer_frames[cid][0][..., 3] > 0, dtype=bool)
+
+        void_mask0: Optional[np.ndarray] = None
+        if cc.get("intentional_void_mask") is not None:
+            void_mask0 = build_mask_from_spec(cc["intentional_void_mask"], w, h, base_dir=bdir) > 0
+
+        reserve_px = int(cc.get("contour_reserve_px", 1))
+        reserve_kernel = str(cc.get("reserve_kernel", "cross4"))
+        min_retained_ratio = float(cc.get("min_retained_ratio", 0.15))
+        bulk_mode = str(cc.get("bulk_transform_mode", "common_ancestor"))
+        backing_ids = [str(bid) for bid in (cc.get("backing_layers") or []) if str(bid) in layer_frames]
+        backing_id_set = set(backing_ids) | {lid} | set(child_ids)
+
+        # Build protected rest core BEFORE warping through independent bulk transform
+        base_rest = canon_mask & (~void_mask0) if void_mask0 is not None else canon_mask
+        prot_rest = _coverage_erode_mask(base_rest, reserve_kernel, reserve_px)
+        if void_mask0 is not None:
+            prot_rest = prot_rest & (~void_mask0)
+
+        m_list = m_total_map.get(lid)
+        is_non_rigid = bool(has_nr_map.get(lid, False))
+
+        # Determine independent bulk oracle class
+        if bulk_mode == "none":
+            oracle_kind = "STATIC_ASSEMBLY_ORACLE"
+        elif is_non_rigid and not child_ids:
+            oracle_kind = "UNSUPPORTED"
+        elif m_list is not None and len(m_list) >= n_frames:
+            oracle_kind = "MULTI_PART_BULK_TRANSFORM" if child_ids else "RIGID_BULK_TRANSFORM"
+        else:
+            oracle_kind = "UNSUPPORTED"
+
+        worst_unintended = 0
+        worst_frame_res: Optional[Dict[str, Any]] = None
+        worst_fi = 0
+        ind_emitted = False
+        per_frame_summary: List[Dict[str, Any]] = []
+
+        for fi in range(n_frames):
+            # Actual coverage = union of layer + promoted assembly children on frame fi
+            act_mask = np.asarray(layer_frames[lid][fi][..., 3] > 0, dtype=bool).copy()
+            for cid in child_ids:
+                act_mask |= np.asarray(layer_frames[cid][fi][..., 3] > 0, dtype=bool)
+
+            # Expected coverage from independent bulk oracle (NEVER child differential transforms!)
+            exp_mask: Optional[np.ndarray] = None
+            if oracle_kind == "STATIC_ASSEMBLY_ORACLE":
+                exp_mask = prot_rest
+            elif oracle_kind in ("RIGID_BULK_TRANSFORM", "MULTI_PART_BULK_TRANSFORM") and m_list is not None:
+                # Crop canvas protected core into layer-local space, warp via validated rigid M, expand back
+                local_prot = np.zeros((lh, lw), dtype=bool)
+                sx0, sy0 = max(0, ox), max(0, oy)
+                dx0, dy0 = max(0, -ox), max(0, -oy)
+                cw, ch = min(w - sx0, lw - dx0), min(h - sy0, lh - dy0)
+                if cw > 0 and ch > 0:
+                    local_prot[dy0 : dy0 + ch, dx0 : dx0 + cw] = prot_rest[sy0 : sy0 + ch, sx0 : sx0 + cw]
+                warped_loc = _warp_bool_mask_rigid(local_prot, m_list[fi], lw, lh)
+                exp_mask = _expand_bool_mask_to_canvas(warped_loc, w, h, (ox, oy))
+
+            linked_b = {
+                bid: np.asarray(layer_frames[bid][fi][..., 3] > 0, dtype=bool)
+                for bid in backing_ids
+            }
+            # Unrelated opaque backdrop (strictly excluded from valid backing!)
+            unlinked = np.zeros((h, w), dtype=bool)
+            for other_id, oframes in layer_frames.items():
+                if other_id in backing_id_set or not oframes:
+                    continue
+                if meta_by_id.get(other_id, {}).get("visible", True):
+                    unlinked |= np.asarray(oframes[fi][..., 3] > 0, dtype=bool)
+
+            res = evaluate_coverage_contract_frame(
+                canonical_region_mask=canon_mask,
+                actual_layer_mask=act_mask,
+                oracle_kind=oracle_kind,
+                expected_mask=exp_mask,
+                intentional_void_mask=void_mask0,
+                linked_backing_masks=linked_b,
+                unlinked_backdrop_mask=unlinked,
+                reserve_kernel=reserve_kernel,
+                contour_reserve_px=reserve_px,
+                min_retained_ratio=min_retained_ratio,
+                layer_allow_holes=bool(meta.get("allow_holes", False)),
+                explicit_protected_contract=True,
+            )
+            per_frame_summary.append(
+                {
+                    "frame": fi,
+                    "status": res["status"],
+                    "layer_missing_px": res["layer_missing_px"],
+                    "backed_px": res["backed_px"],
+                    "unintended_exposure_px": res["unintended_exposure_px"],
+                    "unrelated_backdrop_overlap_px": res.get("unrelated_backdrop_overlap_px", 0),
+                }
+            )
+            if res["status"] == "INDETERMINATE" and not ind_emitted:
+                ind_emitted = True
+                indeterminate.append(
+                    {
+                        "check": "motion-coverage-integrity",
+                        "tier": "tier2_contracts",
+                        "layer": lid,
+                        "reason": f"layer {lid!r}: {res['reason']} (retained_ratio={res['retained_area_ratio']}, oracle={oracle_kind}).",
+                    }
+                )
+            elif (res.get("unintended_exposure_px") or 0) > worst_unintended:
+                worst_unintended = int(res["unintended_exposure_px"])
+                worst_frame_res = res
+                worst_fi = fi
+
+        summary_by_layer[lid] = {
+            "oracle_kind": oracle_kind,
+            "backing_layers": backing_ids,
+            "worst_unintended_exposure_px": worst_unintended,
+            "worst_frame": worst_fi,
+            "status": (
+                "INDETERMINATE"
+                if ind_emitted
+                else ("TIER2_FAIL" if worst_unintended > 0 else per_frame_summary[0]["status"])
+            ),
+            "per_frame": per_frame_summary,
+        }
+
+        if worst_frame_res is not None and worst_unintended > 0:
+            rec = _make_scene_diagnostic(
+                code="motion-coverage-tear",
+                tier="tier2_contracts",
+                level="fail",
+                qa_stage="QA-7",
+                enforcement_class="enforce",
+                disposition="confirmed_violation",
+                severity="high",
+                confidence="high",
+                category="temporal_integrity",
+                layer=lid,
+                bbox=worst_frame_res.get("bbox"),
+                coords=worst_frame_res.get("sample_coords"),
+                detection_method="motion_coverage_integrity_independent_oracle",
+                evidence={
+                    "frame": worst_fi,
+                    "oracle_kind": oracle_kind,
+                    "layer_missing_px": worst_frame_res["layer_missing_px"],
+                    "backed_px": worst_frame_res["backed_px"],
+                    "backing_attribution": worst_frame_res.get("backing_attribution", {}),
+                    "unintended_exposure_px": worst_unintended,
+                    "unrelated_backdrop_overlap_px": worst_frame_res.get("unrelated_backdrop_overlap_px", 0),
+                    "layer_allow_holes": bool(meta.get("allow_holes", False)),
+                },
+                message=(
+                    f"layer {lid!r} frame {worst_fi}: protected motion coverage tear of {worst_unintended} px "
+                    f"(missing={worst_frame_res['layer_missing_px']}, backed={worst_frame_res['backed_px']}, "
+                    f"unrelated_backdrop_overlap={worst_frame_res.get('unrelated_backdrop_overlap_px', 0)})."
+                ),
+                recommended_action=(
+                    "Add explicit underpainting linked via coverage_contract.backing_layers or unify moving part motion so interior coverage never opens."
+                ),
+            )
+            rec["frame"] = worst_fi
+            findings.append(rec)
+
+    return findings, indeterminate, summary_by_layer
+
+
+def evaluate_temporal_metrics_sequence(
+    frames_rgba: Sequence[np.ndarray],
+    *,
+    effect_class: str = "generic",
+    alpha_eps: int = 0,
+    alpha_thresh: int = 0,
+    color_thresh: int = 0,
+    include_seam: bool = True,
+    cel_opacities: Optional[Sequence[int]] = None,
+    validated_rigid_shifts: Optional[Sequence[Tuple[int, int]]] = None,
+    is_wrap: bool = False,
+) -> Dict[str, Any]:
+    """Unified visible-state Temporal Pixel Churn & A-B-A report (Wave 1 W1-7, OD-18/23).
+
+    Uses exact compositor `_mul_un8` integer premultiplication without mutating input buffers.
+    Report-only diagnostics: never applies universal churn fail thresholds.
+    """
+    from .compositor import _mul_un8
+
+    n = len(frames_rgba)
+    if n == 0:
+        return {"report_only": True, "frames": 0}
+    arr = np.stack([np.asarray(f, dtype=np.uint8) for f in frames_rgba], axis=0)
+    h, w = arr.shape[1], arr.shape[2]
+    steps = list(range(n)) if (include_seam and n >= 2) else list(range(max(0, n - 1)))
+
+    # Canonical non-mutating visible-state premultiplication via exact compositor `_mul_un8`
+    a = arr[..., 3]
+    vis = a > int(alpha_eps)
+    vis_a = np.where(vis, a, np.uint8(0)).astype(np.uint8)
+    pm_rgb = _mul_un8(arr[..., :3].astype(np.int32), vis_a[..., None].astype(np.int32)).astype(np.uint8)
+    pm_rgb = np.where(vis[..., None], pm_rgb, np.uint8(0))
+
+    raw_p = (
+        arr[..., 0].astype(np.uint32)
+        | (arr[..., 1].astype(np.uint32) << 8)
+        | (arr[..., 2].astype(np.uint32) << 16)
+        | (arr[..., 3].astype(np.uint32) << 24)
+    )
+    vis_state = (
+        pm_rgb[..., 0].astype(np.uint32)
+        | (pm_rgb[..., 1].astype(np.uint32) << 8)
+        | (pm_rgb[..., 2].astype(np.uint32) << 16)
+        | (vis_a.astype(np.uint32) << 24)
+    )
+    pm_only = (
+        pm_rgb[..., 0].astype(np.uint32)
+        | (pm_rgb[..., 1].astype(np.uint32) << 8)
+        | (pm_rgb[..., 2].astype(np.uint32) << 16)
+    )
+
+    ever_op = int((vis_a > 0).any(axis=0).sum())
+    canvas_px = int(h * w)
+
+    raw_steps: List[int] = []
+    a_steps: List[int] = []
+    c_steps: List[int] = []
+    comb_steps: List[int] = []
+    pu_denoms: List[int] = []
+    for i in steps:
+        j = (i + 1) % n
+        raw_steps.append(int((raw_p[i] != raw_p[j]).sum()))
+        pu = (vis_a[i] > 0) | (vis_a[j] > 0)
+        pu_denoms.append(int(pu.sum()))
+        ad = np.abs(vis_a[i].astype(np.int16) - vis_a[j].astype(np.int16)) > int(alpha_thresh)
+        cd = (np.abs(pm_rgb[i].astype(np.int16) - pm_rgb[j].astype(np.int16)).max(axis=-1) > int(color_thresh)) & pu
+        a_steps.append(int(ad.sum()))
+        c_steps.append(int(cd.sum()))
+        comb_steps.append(int((ad | cd).sum()))
+
+    def _aba_counts(packed: np.ndarray) -> Dict[str, int]:
+        if n < 3:
+            return {"event_occurrences": 0, "unique_coords": 0}
+        if include_seam:
+            p_prev = np.roll(packed, 1, axis=0)
+            p_curr = packed
+            p_next = np.roll(packed, -1, axis=0)
+        else:
+            p_prev = packed[:-2]
+            p_curr = packed[1:-1]
+            p_next = packed[2:]
+        m = (p_curr != p_prev) & (p_prev == p_next)
+        per_px = m.sum(axis=0)
+        return {"event_occurrences": int(per_px.sum()), "unique_coords": int((per_px > 0).sum())}
+
+    def _mean(xs: Sequence[int]) -> float:
+        return round(float(sum(xs)) / float(len(xs)), 2) if xs else 0.0
+
+    cel_ops = list(cel_opacities) if cel_opacities is not None else [255] * n
+    cel_op_changes = sum(1 for i in steps if int(cel_ops[i]) != int(cel_ops[(i + 1) % n]))
+
+    # Motion-compensated residual churn & object-space A-B-A ONLY with validated rigid shifts
+    if validated_rigid_shifts is not None and len(validated_rigid_shifts) == n and n >= 2:
+        unshifted_list: List[np.ndarray] = []
+        for i in range(n):
+            dx, dy = int(validated_rigid_shifts[i][0]), int(validated_rigid_shifts[i][1])
+            if is_wrap:
+                inv = np.roll(np.roll(vis_state[i], -dx, axis=1), -dy, axis=0)
+            else:
+                inv = np.zeros_like(vis_state[i])
+                sx0, sy0 = max(0, dx), max(0, dy)
+                dx0, dy0 = max(0, -dx), max(0, -dy)
+                cw, ch = min(w - sx0, w - dx0), min(h - sy0, h - dy0)
+                if cw > 0 and ch > 0:
+                    inv[dy0 : dy0 + ch, dx0 : dx0 + cw] = vis_state[i, sy0 : sy0 + ch, sx0 : sx0 + cw]
+            unshifted_list.append(inv)
+        unshifted_arr = np.stack(unshifted_list, axis=0)
+        mc_steps = [int((unshifted_arr[i] != unshifted_arr[(i + 1) % n]).sum()) for i in steps]
+        mc_info: Dict[str, Any] = {
+            "status": "VALIDATED_RIGID_CORRESPONDENCE",
+            "is_wrap": bool(is_wrap),
+            "residual_churn_mean_px": _mean(mc_steps),
+            "object_space_aba": _aba_counts(unshifted_arr),
+        }
+    else:
+        mc_info = {
+            "status": "INDETERMINATE",
+            "reason": "no_validated_source_pixel_correspondence",
+            "residual_churn_mean_px": None,
+            "object_space_aba": {"status": "INDETERMINATE", "reason": "no_validated_source_pixel_correspondence"},
+        }
+
+    raw_mean = _mean(raw_steps)
+    return {
+        "effect_class": effect_class,
+        "report_only": True,
+        "contract": {
+            "alpha_eps": int(alpha_eps),
+            "alpha_thresh": int(alpha_thresh),
+            "color_thresh": int(color_thresh),
+            "color_representation": "integer_premultiplied_mul_un8",
+            "include_seam": bool(include_seam),
+            "canvas_px": canvas_px,
+            "ever_opaque_union_px": ever_op,
+            "pair_union_mean_px": _mean(pu_denoms),
+        },
+        "screen_space_churn": {
+            "legacy_raw_rgba_mean_px": raw_mean,
+            "legacy_raw_rgba_ever_opaque_pct": round(100.0 * raw_mean / ever_op, 2) if ever_op > 0 else 0.0,
+            "alpha_churn_mean_px": _mean(a_steps),
+            "visible_premul_color_churn_mean_px": _mean(c_steps),
+            "visible_combined_churn_mean_px": _mean(comb_steps),
+            "per_step_visible_combined_px": comb_steps,
+        },
+        "cel_opacity_step_changes": int(cel_op_changes),
+        "screen_space_aba": {
+            "legacy_raw_rgba": _aba_counts(raw_p),
+            "visible_combined": _aba_counts(vis_state),
+            "visible_alpha_only": _aba_counts(vis_a.astype(np.uint32)),
+            "visible_premul_rgb_only": _aba_counts(pm_only),
+        },
+        "motion_compensation": mc_info,
+    }
+
+
+def evaluate_scene_temporal_metrics(
+    spec: Dict[str, Any],
+    composite_frames: Sequence[np.ndarray],
+    *,
+    layer_frames: Optional[Dict[str, List[np.ndarray]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Compute scene-wide report-only temporal churn & A-B-A metrics (composite + per-layer)."""
+    n_frames = len(composite_frames)
+    if n_frames < 2:
+        return {}, {}
+    direction = str(spec.get("direction", "forward"))
+    include_seam = bool(spec.get("loop", True)) and direction != "pingpong"
+
+    comp_rep = evaluate_temporal_metrics_sequence(
+        composite_frames,
+        effect_class="composite",
+        include_seam=include_seam,
+    )
+    churn_out: Dict[str, Any] = {
+        "report_only": True,
+        "include_seam": include_seam,
+        "composite": {
+            "contract": comp_rep["contract"],
+            "screen_space_churn": comp_rep["screen_space_churn"],
+        },
+        "layers": {},
+    }
+    aba_out: Dict[str, Any] = {
+        "report_only": True,
+        "include_seam": include_seam,
+        "composite": comp_rep["screen_space_aba"],
+        "layers": {},
+    }
+
+    if layer_frames and layer_meta:
+        for meta in layer_meta:
+            lid = str(meta["id"])
+            lframes = layer_frames.get(lid)
+            if not lframes or len(lframes) < 2:
+                continue
+            eff_cls = str(meta.get("semantic_role") or meta.get("kind") or "generic")
+            fshifts = meta.get("frame_shifts")
+            is_wrap = bool(meta.get("has_wrap_op", False))
+            lrep = evaluate_temporal_metrics_sequence(
+                lframes,
+                effect_class=eff_cls,
+                include_seam=include_seam,
+                cel_opacities=meta.get("cel_opacities"),
+                validated_rigid_shifts=fshifts if (isinstance(fshifts, list) and len(fshifts) == len(lframes)) else None,
+                is_wrap=is_wrap,
+            )
+            churn_out["layers"][lid] = {
+                "effect_class": eff_cls,
+                "contract": lrep["contract"],
+                "screen_space_churn": lrep["screen_space_churn"],
+                "cel_opacity_step_changes": lrep["cel_opacity_step_changes"],
+                "motion_compensation": {
+                    "status": lrep["motion_compensation"]["status"],
+                    "residual_churn_mean_px": lrep["motion_compensation"]["residual_churn_mean_px"],
+                },
+            }
+            aba_out["layers"][lid] = {
+                "effect_class": eff_cls,
+                "screen_space_aba": lrep["screen_space_aba"],
+                "motion_compensation_status": lrep["motion_compensation"]["status"],
+                "object_space_aba": lrep["motion_compensation"]["object_space_aba"],
+            }
+
+    return churn_out, aba_out
+
+
+def evaluate_scene_patch_diagnostics(
+    spec: Dict[str, Any],
+    *,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    base_dir: Optional[str | Path] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """Wave 3 (Rev 1.4.2 §8.3): Calibrated Tier-3 advisory `oversized-continuous-patch`.
+
+    Considers continuous scene role, repeated per-frame patch edits, total & per-frame patch
+    volume, and explicit `allow_manual_continuous_patches` exemption. Never hard-fails solely
+    on a raw line count.
+    """
+    _continuous_roles = frozenset({"sky", "water", "atmosphere", "vfx", "lighting", "particles", "fog", "clouds", "sunlight"})
+    findings: List[Dict[str, Any]] = []
+    exempt_audit: List[Dict[str, Any]] = []
+    stats_by_layer: Dict[str, Any] = {}
+    if not layer_meta or base_dir is None:
+        return findings, exempt_audit, stats_by_layer
+
+    bdir = Path(base_dir).resolve()
+    for meta in layer_meta:
+        if meta.get("kind") != "sprite":
+            continue
+        src_rel = meta.get("source")
+        if not isinstance(src_rel, str) or not src_rel.lower().endswith(".json"):
+            continue
+        lid = str(meta["id"])
+        role = str(meta.get("semantic_role") or "").lower().strip()
+        is_continuous = role in _continuous_roles
+        spec_p = (bdir / src_rel).resolve()
+        if not spec_p.is_file():
+            continue
+        try:
+            aspec = json.loads(spec_p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        aframes = aspec.get("frames") or []
+        patch_lines = 0
+        patch_bytes = 0
+        patched_frames = 0
+        for fr in aframes:
+            prel = fr.get("patch") if isinstance(fr, dict) else None
+            if not prel:
+                continue
+            pp = (spec_p.parent / str(prel)).resolve()
+            if pp.is_file():
+                txt = pp.read_text(encoding="utf-8", errors="replace")
+                lcnt = sum(1 for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#"))
+                if lcnt > 0:
+                    patched_frames += 1
+                    patch_lines += lcnt
+                    patch_bytes += pp.stat().st_size
+
+        mean_lines = round(patch_lines / float(max(1, patched_frames)), 1)
+        stats_by_layer[lid] = {
+            "semantic_role": role or "unspecified",
+            "is_continuous_role": is_continuous,
+            "patched_frames": patched_frames,
+            "total_patch_lines": patch_lines,
+            "mean_lines_per_patched_frame": mean_lines,
+            "total_patch_bytes": patch_bytes,
+            "exempt": bool(meta.get("allow_manual_continuous_patches", False)),
+        }
+        # Trigger ONLY when ALL conditions hold: continuous role + repeated frames (>=4) + heavy patch volume
+        triggers = is_continuous and patched_frames >= 4 and (patch_lines >= 4000 or mean_lines >= 400.0)
+        if not triggers:
+            continue
+        if bool(meta.get("allow_manual_continuous_patches", False)):
+            exempt_audit.append(
+                {
+                    "source": f"scene.layers[{lid}].allow_manual_continuous_patches",
+                    "key": "oversized-continuous-patch",
+                    "value": "exempt",
+                    "message": f"layer {lid!r} exempted from oversized-continuous-patch ({patch_lines} lines / {patched_frames} frames).",
+                }
+            )
+            continue
+        rec = _make_scene_diagnostic(
+            code="oversized-continuous-patch",
+            tier="tier3_heuristics",
+            level="warn",
+            qa_stage="QA-7",
+            enforcement_class="detect",
+            disposition="review_required",
+            severity="medium",
+            confidence="medium",
+            category="temporal_integrity",
+            layer=lid,
+            detection_method="continuous_role_patch_volume_heuristic",
+            evidence=stats_by_layer[lid],
+            message=(
+                f"layer {lid!r} (role={role!r}) uses {patch_lines} patch lines across {patched_frames} frames "
+                f"(mean {mean_lines}/frame); consider procedural scene operators (fields, wrap_drift, sunlight, planar_reflection) "
+                "or set allow_manual_continuous_patches=true if hand-animated frames are intentional."
+            ),
+            recommended_action="Replace repetitive continuous environmental patch dumps with declarative scene operators or declare allow_manual_continuous_patches=true.",
+        )
+        findings.append(rec)
+    return findings, exempt_audit, stats_by_layer
+
+
+def evaluate_motion_hierarchy_diagnostics(
+    visual_plan: Optional[Dict[str, Any]],
+    temporal_churn: Dict[str, Any],
+    *,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """Wave 3 (Rev 1.4.2 §8.2): Evaluate declared `visual_plan.motion.motion_hierarchy`."""
+    if not visual_plan or not isinstance(visual_plan.get("motion"), dict):
+        return [], [], {}
+    mh = visual_plan["motion"].get("motion_hierarchy")
+    if not isinstance(mh, dict):
+        return [], [], {}
+
+    findings: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
+    known_ids = {str(m["id"]) for m in (layer_meta or [])}
+    churn_layers = temporal_churn.get("layers") or {}
+    exempt = set(mh.get("exempt_layers") or [])
+
+    for grp in ("focal_layers", "primary_movers", "secondary_movers", "ambient_movers", "quiet_layers"):
+        for lid in (mh.get(grp) or []):
+            if lid not in known_ids:
+                indeterminate.append(
+                    {
+                        "check": "motion-hierarchy-reference",
+                        "tier": "tier3_heuristics",
+                        "layer": lid,
+                        "reason": f"motion_hierarchy.{grp} references layer {lid!r} not found in rendered scene layers.",
+                    }
+                )
+
+    quiet_violations: List[str] = []
+    for ql in (mh.get("quiet_layers") or []):
+        if ql in exempt or ql not in churn_layers:
+            continue
+        vchurn = float(churn_layers[ql]["screen_space_churn"]["visible_combined_churn_mean_px"])
+        cel_ch = int(churn_layers[ql].get("cel_opacity_step_changes", 0))
+        if vchurn > 0.0 or cel_ch > 0:
+            quiet_violations.append(ql)
+            findings.append(
+                _make_scene_diagnostic(
+                    code="quiet-layer-unexpected-motion",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-7",
+                    enforcement_class="detect",
+                    disposition="review_required",
+                    severity="low",
+                    confidence="high",
+                    category="temporal_integrity",
+                    layer=ql,
+                    detection_method="motion_hierarchy_quiet_zone_check",
+                    evidence={"visible_churn_mean_px": vchurn, "cel_opacity_step_changes": cel_ch},
+                    message=f"layer {ql!r} declared in motion_hierarchy.quiet_layers exhibits motion (churn={vchurn} px/f, cel_steps={cel_ch}).",
+                    recommended_action="Keep quiet_layers static to preserve focal clarity, or move layer to ambient_movers / exempt_layers.",
+                )
+            )
+
+    focal_ids = [lid for lid in (mh.get("focal_layers") or []) if lid in churn_layers]
+    focal_churn = sum(float(churn_layers[lid]["screen_space_churn"]["visible_combined_churn_mean_px"]) for lid in focal_ids)
+    ambient_ids = [lid for lid in churn_layers if lid not in set(focal_ids)]
+    ambient_churn = sum(float(churn_layers[lid]["screen_space_churn"]["visible_combined_churn_mean_px"]) for lid in ambient_ids)
+    summary = {
+        "focal_layers": list(mh.get("focal_layers") or []),
+        "quiet_layers": list(mh.get("quiet_layers") or []),
+        "quiet_violations": quiet_violations,
+        "focal_visible_churn_mean_px": round(focal_churn, 2),
+        "non_focal_visible_churn_mean_px": round(ambient_churn, 2),
+        "non_focal_to_focal_ratio": round(ambient_churn / max(0.01, focal_churn), 2) if focal_ids else None,
+    }
+    return findings, indeterminate, summary
+
+
 def evaluate_scene_qa(
     spec: Dict[str, Any],
     composite_frames: Sequence[np.ndarray],
@@ -5655,7 +6448,8 @@ def evaluate_scene_qa(
         return float(np.abs(a.astype(np.int16) - b.astype(np.int16)).mean())
 
     seam_metrics: Dict[str, Any] = {}
-    if is_loop and n_frames >= 3:
+    direction = str(spec.get("direction", "forward"))
+    if is_loop and direction != "pingpong" and n_frames >= 3:
         steps = [_mean_delta(composite_frames[i + 1], composite_frames[i]) for i in range(n_frames - 1)]
         seam = _mean_delta(composite_frames[0], composite_frames[-1])
         avg_step = sum(steps) / float(len(steps))
@@ -5732,13 +6526,16 @@ def evaluate_scene_qa(
                 continue
             is_wrap = bool(meta.get("has_wrap_op")) or ("wrap_drift" in (meta.get("operators") or []))
             worst_flip = 0.0
-            for fi in range(len(lframes) - 1):
-                dx = int(uv_shifts[fi + 1][0]) - int(uv_shifts[fi][0])
-                dy = int(uv_shifts[fi + 1][1]) - int(uv_shifts[fi][1])
+            dither_pairs = [(fi, fi + 1) for fi in range(len(lframes) - 1)]
+            if is_loop and direction != "pingpong" and len(lframes) >= 2:
+                dither_pairs.append((len(lframes) - 1, 0))
+            for fi, fj in dither_pairs:
+                dx = int(uv_shifts[fj][0]) - int(uv_shifts[fi][0])
+                dy = int(uv_shifts[fj][1]) - int(uv_shifts[fi][1])
                 if dx == 0 and dy == 0:
                     continue
                 a = np.asarray(lframes[fi], dtype=np.uint8)
-                b = np.asarray(lframes[fi + 1], dtype=np.uint8)
+                b = np.asarray(lframes[fj], dtype=np.uint8)
                 if is_wrap:
                     comp_a = np.roll(np.roll(a, dx, axis=1), dy, axis=0)
                     mask = (comp_a[..., 3] > 0) & (b[..., 3] > 0)
@@ -5760,7 +6557,12 @@ def evaluate_scene_qa(
                             flip = float(changed.sum()) / float(mask.sum())
                             worst_flip = max(worst_flip, flip)
             shimmer_metrics[lid] = round(worst_flip, 4)
-            if "dither_pulse" not in (meta.get("operators") or []) and worst_flip > 0.12:
+            d_anchor_space = (meta.get("dither") or {}).get("anchor_space") if isinstance(meta.get("dither"), dict) else None
+            if (
+                "dither_pulse" not in (meta.get("operators") or [])
+                and d_anchor_space != "plane"
+                and worst_flip > 0.12
+            ):
                 rec = _make_scene_diagnostic(
                     code="dither-shimmer",
                     tier="tier3_heuristics",
@@ -5977,6 +6779,41 @@ def evaluate_scene_qa(
                     rec["detail_ids"] = list(dids)
                     findings.append(rec)
 
+    # Wave 1 (W1-6): Contract-driven Motion Coverage Integrity (opt-in via coverage_contract)
+    cov_findings, cov_ind, cov_metrics = evaluate_scene_motion_coverage(
+        spec,
+        layer_frames=layer_frames,
+        layer_meta=layer_meta,
+        detail_telemetry=detail_telemetry,
+        base_dir=base_dir,
+    )
+    findings.extend(cov_findings)
+    indeterminate.extend(cov_ind)
+
+    # Wave 1 (W1-7): Unified visible-state Temporal Pixel Churn & A-B-A diagnostics (report-only)
+    temporal_churn_metrics, temporal_aba_metrics = evaluate_scene_temporal_metrics(
+        spec,
+        composite_frames,
+        layer_frames=layer_frames,
+        layer_meta=layer_meta,
+    )
+
+    # Wave 3 (Rev 1.4.2 §8.2 & §8.3): Calibrated oversized-continuous-patch & motion_hierarchy diagnostics
+    patch_findings, patch_exempt_audit, patch_diag_metrics = evaluate_scene_patch_diagnostics(
+        spec,
+        layer_meta=layer_meta,
+        base_dir=base_dir,
+    )
+    findings.extend(patch_findings)
+
+    mh_findings, mh_ind, mh_metrics = evaluate_motion_hierarchy_diagnostics(
+        visual_plan,
+        temporal_churn_metrics,
+        layer_meta=layer_meta,
+    )
+    findings.extend(mh_findings)
+    indeterminate.extend(mh_ind)
+
     # Additive frame metadata on whole-loop QA-7 findings + paired evidence records
     all_scene_frames = list(range(n_frames))
     for qa7_rec in findings[qa7_start_idx:]:
@@ -5999,7 +6836,7 @@ def evaluate_scene_qa(
     overridden = [
         {"source": "cli.--ignore", "key": c, "value": "ignored", "message": f"CLI ignored {c!r}"}
         for c in sorted(set(ignored_codes))
-    ]
+    ] + patch_exempt_audit
     findings = _filter_ignored_tier3(findings, ignored_codes)
     _populate_post_filter_evidence(findings, evidence_store, raw_ev_by_id, default_frame=0)
 
@@ -6024,6 +6861,11 @@ def evaluate_scene_qa(
             "frame_coverage": frame_coverage,
             "seam": seam_metrics,
             "dither_shimmer": shimmer_metrics,
+            "motion_coverage_integrity": cov_metrics,
+            "temporal_churn": temporal_churn_metrics,
+            "temporal_aba": temporal_aba_metrics,
+            "motion_hierarchy": mh_metrics,
+            "patch_diagnostics": patch_diag_metrics,
             "qa_stages": {
                 "QA-1_structural": "evaluated",
                 "QA-2_pixel_color": "evaluated",
