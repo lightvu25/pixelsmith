@@ -7,7 +7,7 @@ Produce richly structured pixel art at multiple detail scales and animate meanin
 - **AI Agent / Skill:** Analyze the requested theme, materials, structure, and lighting; design the adaptive multi-scale detail hierarchy; decide which components are `static`, `dynamic`, or `conditional`; and assign parent-child relationships and motion diversity.
 - **Pixelsmith CLI:** Deterministically extract sub-layer details, resolve pixel ownership and backfill, compose rigid parent-child transforms, execute reusable motion operators, export Form A/B/C packages, and enforce QA contracts.
 
-Never rely on fixed object lists (e.g. trees, gears, flames, water). Derive detail structure and motion behavior directly from each subject's physical construction, material properties, and scene atmosphere.
+Never rely on fixed decorative object lists when designing detail depth; derive detail scales from each subject's construction and material properties, while strictly following the physical motion categories, leaf/branch articulation hierarchy, and speed budgets in `references/natural-motion-and-taxonomy.md`.
 
 ## 2. Adaptive Multi-Scale Detail Hierarchy
 
@@ -47,7 +47,7 @@ Sub-layer `details[]` in `scene.json` execute within their owning layer's local 
 ## 5. Transform Inheritance & General-Purpose Operators
 
 - **Single-pass rigid inheritance:** Rigid operators (`oscillate`, `pivot_rotate`, `offset_frames`, `wrap_drift`) compose in declared order (`M_local = M_m ∘ ... ∘ M_1`, world `M_world = M_parent ∘ M_local`) and rasterize in **one** nearest-neighbor pass with exact right-angle snapping (`±90°`, `±180°`, `±270°`, `360°`) and zero antialiasing or subpixel blur.
-- **Leaf-only non-rigid ops:** `wave_sway` (bbox-normalized by default on `details[]`) and `pixel_pulse(mode="shift")` cannot have descendant details (`non-rigid-ancestor-unsupported`) and must precede rigid transforms on the same node (`invalid-operator-order`). Appearance-only `pixel_pulse(mode="brightness"|"ramp")` and `brightness_pulse` preserve normal parent-child inheritance.
+- **Leaf-only non-rigid ops:** `wave_sway` (bbox-normalized by default on `details[]`) and `pixel_pulse(mode="shift")` cannot have descendant details (`non-rigid-ancestor-unsupported`) and must precede rigid transforms on the same node (`invalid-operator-order`). For articulated vegetation (branches, clusters, individual leaves, fronds, vines), prefer `parent_id` + `pivot_rotate` anchored at joints/petioles or discrete articulated pose `sprite` sequences rather than whole-plant horizontal `wave_sway` row shifting (`references/natural-motion-and-taxonomy.md`). Appearance-only `pixel_pulse(mode="brightness"|"ramp")` and `brightness_pulse` preserve normal parent-child inheritance.
 - **Phase & motion diversity:** Vary amplitude, curve (`sine`, `triangle`, `step` + `duty_cycle`, `ease_in_out`), `cycles_per_loop`, `phase_rad`, and `phase_spread_rad` across dynamic siblings so scenes feel alive rather than mechanically uniform. Three or more dynamic siblings sharing identical normalized operator signatures (excluding spatial `pivot` coordinates) trigger the Tier-3 advisory `uniform-detail-motion` unless `"synchronized": true` is explicitly declared.
 
 ## 6. Sub-Layer vs. Promoted Layers & Form C Editability

@@ -3,7 +3,7 @@
 **Engine-agnostic AI pixel-art production CLI and agent skill for designing, animating, validating, and exporting crisp sprites and editable multi-layer `.aseprite` / Unity projects.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.2.0-brightgreen)
+![version](https://img.shields.io/badge/version-1.3.0-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![export](https://img.shields.io/badge/output-Form%20A%20%7C%20Form%20B%20%7C%20Form%20C%20.aseprite-orange)
@@ -39,61 +39,61 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <strong>Golden Hour Valley</strong> (<code>640x360</code>, 24f, 14 layers)<br>
-      <img src="examples/golden_hour_valley/out/golden_hour_valley.gif" width="400" alt="Golden Hour Valley 640x360 animated sunset">
-    </td>
-    <td align="center" width="50%">
-      <strong>Cyberpunk Neon Alley</strong> (<code>320x180</code>, 16f, 13 layers)<br>
-      <img src="examples/cyberpunk_neon_background/out/cyberpunk_neon_alley.gif" width="400" alt="Cyberpunk Neon Alley 320x180 animated rain scene">
+    <td align="center" colspan="2">
+      <strong>Botanical Research Biodome</strong> (<code>480x270</code>, 72f @ 12 FPS, 31 layers, 58 colors — 124 articulated botanical segments &amp; slow unidirectional mist)<br>
+      <img src="assets/botanical_biodome.gif" width="760" alt="Botanical Research Biodome 480x270 72-frame animated pixel-art conservatory scene">
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <strong>Clockwork Console</strong> (<code>80x64</code> @ 3x, 8f)<br>
-      <img src="assets/clockwork_console_demo.gif" width="240" alt="Clockwork Console Demo">
+      <strong>Golden Hour Valley</strong> (<code>640x360</code>, 24f, 14 layers)<br>
+      <img src="assets/golden_hour_valley.gif" width="400" alt="Golden Hour Valley 640x360 animated sunset">
     </td>
     <td align="center" width="50%">
-      <strong>Botanical Greenhouse</strong> (<code>96x64</code> @ 3x, 8f)<br>
-      <img src="assets/greenhouse_demo.gif" width="240" alt="Greenhouse Demo">
+      <strong>Cyberpunk Neon Alley</strong> (<code>320x180</code>, 16f, 13 layers)<br>
+      <img src="assets/cyberpunk_neon_alley.gif" width="400" alt="Cyberpunk Neon Alley 320x180 animated rain scene">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>Clockwork Console</strong> (<code>80x64</code> @ 3x, 8f)<br>
+      <img src="assets/clockwork_console_demo.gif" width="240" alt="Clockwork Console Demo">
     </td>
   </tr>
 </table>
 
-### Rigged Characters & Sprites (`M1` / `M2` / `M3-A`)
+### Multi-Scale Character Animation Showcases (`16x16` – `128x128`)
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <strong>Rigged Player — Sword Slash</strong> (<code>32x32</code>)<br>
-      <img src="examples/player_rigged/anims/sword_slash/out/sword_slash.gif" width="112" alt="Rigged player sword slash">
-      &nbsp;&nbsp;
-      <img src="examples/player_rigged/out/layers_preview/layers_preview_5panel.png" width="220" alt="Player rigged 5-panel layer preview">
+      <strong>Celestial Archmage</strong> (<code>128x128</code>, 11 animations)<br>
+      <img src="assets/celestial_archmage.gif" width="400" alt="Celestial Archmage 128x128 11-animation showcase reel">
     </td>
     <td align="center" width="50%">
-      <strong>Tree Enemy — Hide-Layer Underpaint Parity</strong> (<code>48x48</code>)<br>
-      <img src="examples/tree_enemy_remediated/anims/claw_strike_vslice/out/claw_strike_vslice.gif" width="112" alt="Tree enemy claw strike">
-      &nbsp;&nbsp;
-      <img src="examples/tree_enemy_remediated/anims/claw_strike_vslice/out/hidden_front_arms/claw_strike_vslice.gif" width="112" alt="Tree enemy with front_arms hidden revealing torso underpainting">
+      <strong>Moonblade Sentinel</strong> (<code>64x64</code> lineless, 10 animations)<br>
+      <img src="assets/moonblade_sentinel.gif" width="400" alt="Moonblade Sentinel 64x64 lineless 10-animation showcase grid">
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <strong>Reference Cleaning</strong> (<code>pixelsmith clean</code>)<br>
-      <img src="assets/forge_logo_master.png" width="104" alt="32x32 master sprite">
-      &nbsp;&nbsp;
-      <img src="assets/clean_before_after.png" height="104" alt="Noisy image cleaned into an indexed sprite">
+      <strong>Arcane Mechanist</strong> (<code>32x32</code>, 8 animations)<br>
+      <img src="assets/arcane_mechanist.gif" width="400" alt="Arcane Mechanist 32x32 8-animation showcase grid">
     </td>
     <td align="center" width="50%">
-      <strong>Timing &amp; Easing</strong> (<code>pixelsmith anim lint</code>)<br>
-      <img src="assets/slime_idle_choppy.gif" width="104" alt="Choppy 4-frame slime idle">
-      &nbsp;&nbsp;
-      <img src="assets/slime_idle.gif" width="104" alt="Smooth 6-frame slime idle">
+      <strong>Clockwork Beetle Knight</strong> (<code>16x16</code>, 9 animations)<br>
+      <img src="assets/clockwork_beetle_knight.gif" width="340" alt="Clockwork Beetle Knight 16x16 9-animation showcase grid">
+    </td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2">
+      <strong>Shadow Rogue</strong> (<code>16x16</code> lineless, 7 animations)<br>
+      <img src="assets/shadow_rogue.gif" width="460" alt="Shadow Rogue 16x16 lineless 7-animation showcase grid">
     </td>
   </tr>
 </table>
 
-Explore all runnable examples under [`examples/`](examples/) (`golden_hour_valley`, `cyberpunk_neon_background`, `clockwork_console_demo`, `greenhouse_demo`, `morning_park_sunrise`, `tree_enemy_remediated`, `player_rigged`, `player`, `slime`).
+Explore runnable example sources under [`examples/`](examples/) (`golden_hour_valley`, `cyberpunk_neon_background`, `clockwork_console_demo`, `tree_enemy_remediated`, `player_rigged`, `player`, `slime`).
 
 ---
 

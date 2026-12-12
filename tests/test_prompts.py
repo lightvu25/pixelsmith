@@ -140,6 +140,35 @@ def test_skill_references_exist_and_use_valid_cli_commands():
         assert bad_commands(ref_file.read_text(encoding="utf-8")) == [], ref_file.name
 
 
+def test_natural_motion_taxonomy_skill_discovery_and_sections():
+    skill_dir = ROOT / "skills" / "pixelsmith"
+    skill = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    ref_rel = "references/natural-motion-and-taxonomy.md"
+    assert ref_rel in skill, "SKILL.md must expose natural-motion-and-taxonomy.md for agent discovery"
+    doc = (skill_dir / ref_rel).read_text(encoding="utf-8")
+    for required in (
+        "Articulated Motion",
+        "Environmental Drift",
+        "Mechanical Motion",
+        "Fluid Motion",
+        "Individual Leaf Anatomy",
+        "Six-Tier Hierarchical Vegetation Model",
+        "Explicitly Prohibited Vegetation Shortcuts",
+        "0.5%–1.5%",
+        "Clouds vs. Fog/Mist vs. Steam",
+        "Mandatory Animation Quality Gates",
+    ):
+        assert required in doc, f"missing required section/rule {required!r} in {ref_rel}"
+    for cross_ref in (
+        "references/scene-animation.md",
+        "references/animation-principles.md",
+        "references/detail-and-micro-animation.md",
+        "references/motion-operators.md",
+        "references/pixel-art-failure-modes.md",
+    ):
+        assert ref_rel in (skill_dir / cross_ref).read_text(encoding="utf-8"), cross_ref
+
+
 VISUAL_CATEGORIES = frozenset({
     "UI", "Background", "Tilemap", "ColorPalette", "Material Rendering",
     "Pixel Clusters Shading", "Silhouette and Shape Language",

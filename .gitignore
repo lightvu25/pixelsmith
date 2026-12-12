@@ -36,8 +36,16 @@ out/
 build-out/
 runs/
 previews/
+comparisons/
+deliverables/
+exports/
 review_pack/
 *_review_pack/
+before_translation_baseline/
+/evidence/
+evidence_*/
+tmp/
+temp/
 .ps_stage_*/
 .ps_backup_*/
 .ps_tmp_*
@@ -49,6 +57,10 @@ ratings.csv
 confidence_map.npy
 ref_analysis_4panel.png
 export_digest.json
+qa_report*.json
+build_and_qa*.json
+forensic_metrics*.json
+package_verify*.json
 
 # Local reference archives & untracked previews (OD-05 / M1A)
 skills/pixelsmith/references/visual.zip

@@ -1,6 +1,6 @@
 # Pixelsmith Motion Operator System (`pixelsmith-motion-plan/1`)
 
-Layered, physics-grounded secondary motion and procedural detail evaluated cleanly on top of Pixelsmith's discrete poses, `anatomy.json`, and `layers.json`.
+Layered, physics-grounded secondary motion and procedural detail evaluated cleanly on top of Pixelsmith's discrete poses, `anatomy.json`, and `layers.json`. Pair these mechanisms with the object-specific motion taxonomy, vegetation articulation rules, cloud drift speed budgets, and quality checklist in `references/natural-motion-and-taxonomy.md`.
 
 ## 1. Authoring & CLI Commands
 

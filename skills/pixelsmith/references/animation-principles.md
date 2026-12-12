@@ -1,5 +1,7 @@
 # Animation principles for pixel sprites
 
+For object-specific environmental motion rules (Articulated vegetation/leaves/branches, slow Environmental Drift clouds/mist, Mechanical spins, Fluid/steam, speed budgets, and mandatory quality gates), also load the single source of truth: `references/natural-motion-and-taxonomy.md`.
+
 ## Styles
 
 | Style | Use for | Built as |

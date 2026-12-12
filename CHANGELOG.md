@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+Spatial motion intelligence, depth-aware scene lighting/shadows/reflections, temporal scene QA & interactive scene review packs, and the upgraded natural-motion agent skill.
+
+- **Spatial Motion Fields & Deterministic Cyclic Kinematics (`scene.py`, `motion_ops.py`)**: Extended top-level `scene.fields[]` (`wind`, `water_current`, `gravity`, `impulse` with `direction_deg`, `origin_xy`, `wavelength_px`, `cycles_per_loop`, `strength`, `gust_amp`), per-object RK4 cyclic spring binding (`response_mode: "spring"`, `omega0`, `zeta_drag`, `hysteresis_px`), `pivot_rotate` deterministic angle hysteresis (`angle_step_deg`, `angle_hysteresis_deg`), and plane-anchored ordered Bayer dithering (`anchor_space: "object"|"plane"|"screen"`, `fog.period_x_px`) eliminating mist shimmer.
+- **Scene Dependency DAG, Lighting, Shadows & Reflections (`scene.py`)**: Added cycle-checked topological layer evaluation independent of visual `z`-order (`scene-layer-cycle`), `occlude_by_layers` (+ `rim_preserve_px`), `cast_shadow`, and source-linked `planar_reflection` with ripple fields while preserving exact Form A/B/C OD-F parity.
+- **Motion Coverage Integrity, Temporal Scene QA & Scene Review Packs (`qa.py`, `review_pack.py`, `cli.py`)**: Added contract-driven `coverage_contract` (`backing_layers`, `contour_reserve_px`, `reserve_kernel`, `motion-coverage-tear`, rest-pose coverage verification), unified visible-state temporal churn and A-B-A metrics (`_mul_un8` premultiplied), `visual_plan.motion.motion_hierarchy` (`quiet-layer-unexpected-motion`), calibrated Tier-3 `oversized-continuous-patch`, and `pixelsmith scene review-pack` / `scene verify-acceptance`.
+- **Natural-Motion Skill Taxonomy & Quality Gates (`skills/pixelsmith/`)**: Added canonical `references/natural-motion-and-taxonomy.md` (4-category motion taxonomy, 6-tier hierarchical vegetation & leaf anatomy rules prohibiting horizontal pixel-row shifting and rigid canopy sliding, `0.5–1.5%` frame-width atmospheric cloud/mist drift budgets, cloud-vs-fog-vs-steam differentiation, and pre-delivery visual quality gates) linked across `SKILL.md` and all animation/scene/QA references.
+- **Showcase Gallery (`assets/`, `README.md`)**: Added six new production showcases spanning `480×270` multi-layer scenes (`Botanical Research Biodome`) and `16×16`–`128×128` multi-animation character sheets (`Celestial Archmage`, `Moonblade Sentinel`, `Arcane Mechanist`, `Clockwork Beetle Knight`, `Shadow Rogue`).
+
 ## 1.2.0
 
 Universal high-detail artistry & micro-animation standard (theme-agnostic sub-layer details, rigid transform inheritance, reusable motion operators, adaptive QA, and three-form Form A/B/C packaging).
