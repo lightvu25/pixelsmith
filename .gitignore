@@ -55,6 +55,36 @@ skills/pixelsmith/references/visual.zip
 references/visual_raw/
 examples/tree_enemy/master_x4.png
 
+# Internal forensic baselines, planning history & wave reports
+# (Keep docs/plans/README.md and docs/plans/product-improvement/evidence/gate-q/ for CI tests)
+FORENSIC_BASELINE.md
+docs/plans/wave0/
+docs/plans/*.md
+!docs/plans/README.md
+docs/plans/product-improvement/*.md
+docs/plans/product-improvement/evidence/*.md
+
+# One-off experiment, benchmark & audit scripts
+# (Keep scripts/build_release.py and scripts/build_morning_park_v2.py for CI tests)
+scripts/wave*_*.py
+scripts/exp_*.py
+scripts/build_wave3_*.py
+scripts/build_owner_visual_acceptance.py
+scripts/aggregate_human_reviews.py
+scripts/forensic_scene_audit.py
+scripts/reconcile_wave0_metrics.py
+scripts/repro_canopy_frame16.py
+scripts/verify_*.py
+
+# Heavy local-only example assets & regenerated intermediates
+examples/morning_park_sunrise/
+examples/golden_hour_valley/previews/
+examples/golden_hour_valley/out/composite_frames/
+examples/golden_hour_valley/out/layers/
+examples/golden_hour_valley/out/*.apng
+examples/golden_hour_valley/out/*.aseprite
+examples/golden_hour_valley/out/*_sheet.png
+
 # Unity (keep *.meta tracked for unity/ UPM package)
 [Ll]ibrary/
 [Tt]emp/
