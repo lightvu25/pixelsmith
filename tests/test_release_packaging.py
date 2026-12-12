@@ -163,3 +163,37 @@ def test_release_workflow_depends_on_ci_and_guards_publish():
     assert "github.event_name == 'push' && github.ref_type == 'tag'" in rel_yml
     assert "--expect-tag" in rel_yml
     assert "sha256sum -c SHA256SUMS.txt" in rel_yml
+
+
+def test_skill_zip_handles_crlf_checkout_cross_platform(tmp_path: Path):
+    """Ubuntu LF skill ZIP must verify cleanly against a Windows CRLF git checkout and stay tamper-sensitive."""
+    import shutil
+
+    mod = _load_release_mod()
+    version = mod.read_project_version(ROOT)
+
+    repo_lf = tmp_path / "repo_lf"
+    repo_crlf = tmp_path / "repo_crlf"
+    shutil.copytree(ROOT / "skills" / "pixelsmith", repo_lf / "skills" / "pixelsmith")
+    shutil.copytree(ROOT / "skills" / "pixelsmith", repo_crlf / "skills" / "pixelsmith")
+
+    # Force LF in repo_lf and CRLF in repo_crlf across all markdown skill docs
+    for md in (repo_lf / "skills" / "pixelsmith").rglob("*.md"):
+        md.write_bytes(md.read_bytes().replace(b"\r\n", b"\n"))
+    for md in (repo_crlf / "skills" / "pixelsmith").rglob("*.md"):
+        md.write_bytes(md.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+    zip_lf = mod.build_skill_zip(repo_lf, tmp_path / "out_lf", version)
+    zip_crlf = mod.build_skill_zip(repo_crlf, tmp_path / "out_crlf", version)
+
+    # Cross-platform deterministic build: identical bytes regardless of checkout line endings
+    assert zip_lf.read_bytes() == zip_crlf.read_bytes()
+    # Cross-platform verification: LF-built ZIP passes on CRLF Windows checkout
+    mod.verify_skill_zip(zip_lf, repo_crlf)
+    mod.verify_skill_zip(zip_crlf, repo_lf)
+
+    # Real content drift MUST still fail verification
+    skill_md = repo_crlf / "skills" / "pixelsmith" / "SKILL.md"
+    skill_md.write_bytes(skill_md.read_bytes() + b"\r\nextra tampered line\r\n")
+    with pytest.raises(ValueError, match="content mismatch for pixelsmith/SKILL.md"):
+        mod.verify_skill_zip(zip_lf, repo_crlf)

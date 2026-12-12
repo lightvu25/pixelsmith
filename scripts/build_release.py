@@ -32,6 +32,7 @@ FORBIDDEN_ARCHIVE_SEGMENTS = frozenset({
 FORBIDDEN_WHEEL_SEGMENTS = FORBIDDEN_ARCHIVE_SEGMENTS | frozenset({"skills", "unity"})
 FORBIDDEN_SKILL_SEGMENTS = FORBIDDEN_ARCHIVE_SEGMENTS | frozenset({"unity", "src"})
 SKIP_BASENAMES = frozenset({".DS_Store", "Thumbs.db"})
+TEXT_SKILL_SUFFIXES = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".hex", ".pgrid", ".patch"})
 CORE_RUNTIME_MODULES = (
     "pixelsmith",
     "pixelsmith.anatomy",
@@ -139,6 +140,14 @@ def _write_deterministic_zip(zip_path: Path, entries: list[tuple[str, bytes]]) -
     return zip_path
 
 
+def _canonical_skill_bytes(path: Path) -> bytes:
+    """Read skill file bytes with canonical LF line endings for text files (exact bytes for binaries)."""
+    raw = path.read_bytes()
+    if path.suffix.lower() in TEXT_SKILL_SUFFIXES:
+        return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return raw
+
+
 def _collect_tree_entries(src_root: Path, arc_prefix: str) -> list[tuple[str, bytes]]:
     entries: list[tuple[str, bytes]] = []
     for path in sorted(src_root.rglob("*")):
@@ -148,7 +157,7 @@ def _collect_tree_entries(src_root: Path, arc_prefix: str) -> list[tuple[str, by
         if "__pycache__" in rel_parts or path.name in SKIP_BASENAMES:
             continue
         arcname = f"{arc_prefix}/{'/'.join(rel_parts)}"
-        entries.append((arcname, path.read_bytes()))
+        entries.append((arcname, _canonical_skill_bytes(path)))
     return entries
 
 
@@ -450,7 +459,7 @@ def verify_skill_zip(zip_path: Path, repo_root: Path) -> dict:
             arcname = f"pixelsmith/{rel}"
             if arcname not in names:
                 raise ValueError(f"{zip_path.name} missing {arcname}")
-            if zf.read(arcname) != (skill_src / rel).read_bytes():
+            if zf.read(arcname) != _canonical_skill_bytes(skill_src / rel):
                 raise ValueError(f"{zip_path.name} content mismatch for {arcname}")
 
         if "pixelsmith/INSTALL.txt" not in names:
