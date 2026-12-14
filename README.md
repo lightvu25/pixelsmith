@@ -29,7 +29,7 @@
 1. **Compile Intent & Lock Contracts:** Compile EN/VI prompts into non-blocking `work_order.json` deliverables via `pixelsmith spec compile` / `spec resolve` (enforcing `12+` frames, `volumetric_2d`, HD native downscaling, and Aseprite handoff-only policy), then lock `brief.json` and `visual_plan.json`.
 2. **Author, Draft & Rig Deterministically:** Paint or clean master `.pgrid` sprites, scaffold `12+` frame animations (`anim new --with-contracts`), draft eased key-to-key in-betweens (`anim draft`), rotate limbs (`rotate_part`), stamp ephemeral combat VFX (`vfx_*`), or rasterize 2.5D articulated rigs (`rig init` / `rig draft`) and multi-layer scenes (`scene.json`).
 3. **Validate & Gate Delivery:** Run 4-tier hybrid QA (`QA-1`..`QA-7`) including whole-body anti-stiffness, 3D depth/ground-contact, `--evidence-dir` crops, HTML review packs, and the read-only Definition-of-Done gate (`pixelsmith gate --profile deliver`).
-4. **Export Verified Three-Form Packages:** Every build outputs **Form A** (native `1x` PNG, GIF, APNG, spritesheet + optional `--export-scale K` sidecars), **Form B** (independent per-layer PNGs + SHA-256 `manifest.json`), and **Form C** (native editable multi-layer `.aseprite`) verified via `pixelsmith package verify`.
+4. **Export Verified Three-Form Packages:** Scene builds (`pixelsmith scene build`) output **Form A** (native `1x` PNG/GIF, plus optional `--apng`, `--sheet`, and `--export-scale K` sidecars), **Form B** (per-layer PNGs + SHA-256 `manifest.json` verified via `pixelsmith package verify`), and **Form C** (native editable `.aseprite`), while layered `anim build --aseprite` exports `layers/` + `pixelsmith-layer-manifest/1` verified via `pixelsmith layers check-manifest`.
 
 ---
 
@@ -146,7 +146,7 @@ pixelsmith plan check visual_plan.json --strict
 pixelsmith clean raw_ref.png -o sprites/hero.pgrid --brief brief.json
 pixelsmith anim new idle --brief brief.json --master sprites/hero.pgrid --out anims/idle --with-contracts
 pixelsmith anim draft anims/idle/spec.json --curve ease-in-out --arc-lift 2
-pixelsmith anim build anims/idle/spec.json --export-scale 4 && pixelsmith anim lint anims/idle/spec.json --style smooth
+pixelsmith anim build anims/idle/spec.json --export-scale 4
 pixelsmith rig init hero_rig.json --archetype humanoid && pixelsmith rig draft hero_rig.json --action attack --out anims/attack
 pixelsmith gate anims/idle/spec.json --profile deliver --report VALIDATION_REPORT.md
 
@@ -177,6 +177,6 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 ## Notes & License
 
 - **Visual review stays essential:** Automated QA checks structure, coverage, and temporal stability, not artistic taste—always inspect native 1x playback, review packs, and blind comparisons ([`evals/blind_pack.py`](evals/README.md)).
-- **Platform & handoff:** Exports native 32-bit RGBA `.aseprite` directly (live `--aseprite-cli` 0px parity verification is optional). Tested on Windows with Python 3.14 alongside POSIX trust-boundary checks.
+- **Platform & handoff:** Exports native 32-bit RGBA `.aseprite` directly (live `--aseprite-cli` 0px parity verification is optional). Verified locally on Windows (Python 3.14); CI targets `ubuntu-latest`, `windows-latest`, and `macos-latest` on Python 3.12.
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [`prompts/`](prompts/README.md).
 - **License:** MIT
