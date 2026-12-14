@@ -17,7 +17,7 @@ Core visual reasoning principles for sprites, props, tilesets, UI, and complete 
 Apply to any environment or large asset containing multiple regions across depth:
 
 1. **Compare comparable regions:** Compare areas at similar depth, scale, material, and focal importance to spot unexplained richness gaps (e.g., one half of a midground ridge richly sculpted while an adjacent same-depth ridge stays an unfinished flat polygon).
-2. **Preserve near-to-far hierarchy:** Detail frequency, edge sharpness, and value contrast should generally diminish with atmospheric distance from foreground to midground to background.
+2. **Preserve near-to-far hierarchy (`VR-005`):** Detail frequency, edge sharpness, and value contrast must scale across three distinct depth planes (**BG < MG < FG**): keep far **BG** planes low-contrast, sky-tinted, and free of dark ink outlines; reserve crisp, medium-contrast silhouettes for playable **MG** terrain and actors; and use highest-contrast **FG** framing elements only at edges/corners without obscuring playable MG lanes.
 3. **Follow structural and geological form:** Distribute cracks, ridges, strata, grass tufts, erosion, and surface accents along terrain contours, slopes, and ridges rather than scattering dots arbitrarily.
 4. **Prevent detail cliffs and dead patches:** Flag large unintended featureless blocks sitting abruptly next to hyper-detailed patches (`uneven-detail-distribution` provides a diagnostic cue, never an automatic rule).
 5. **Protect intentional negative space:** Open sky corridors, calm water lanes, clear gameplay paths, and deliberate quiet framing areas are valid compositional negative space—equal depth does **not** require mechanically uniform detail density.
@@ -37,9 +37,13 @@ Dithering must serve an explicit purpose—tonal transition, atmospheric gradien
   - *Roofs / masonry:* Course lines, tiles, or bricks oriented consistently along the roof or wall plane perspective.
 - **False-positive discipline:** Intentional Bayer dithering on sky gradients, fog, or declared `dither_layers` and intentional architectural tiling (`texture_conventions.allow_repetition: true`) are valid.
 
-## 4. Material & Form Definition
+## 4. Material & Form Definition (`VR-004`)
 
 Validate that every distinct material remains recognizable through the combined signal of **shape structure**, **silhouette**, **value/color hierarchy**, **highlight & shadow placement**, **texture grammar**, **surface orientation**, and **contact with neighboring materials**. Two adjacent materials (e.g., stone wall vs. timber beam, grass bank vs. foliage canopy, rock vs. shadow) must not become visually indistinguishable merely because they share nearby palette values.
+
+- **3D volumetric form construction (4-plane discipline):** Shade solid volumes using coherent **top** (brightest lit), **front** (key midtone), **side** (cool shadow mid), and **under** (deepest core shadow) planes aligned with `visual_plan.palette_light.lighting`—never flat pillow shading.
+- **Overhang cast shadows:** Shelves, brims, eaves, belts, shoulder pads, and foliage canopies cast crisp, directional shadow bands onto the front/under planes directly beneath them to lock structural depth.
+- **Foreshortening & receding limb depth:** When limbs or weapons angle toward or away from the camera, compress axial length using overlapping cylindrical cuffs while preserving cross-sectional thickness, and darken receding far limbs (~25–35% lower value than near limbs) so silhouettes read cleanly in 3D space.
 
 ## 5. Geometry, Attachment, Occlusion & Grounding
 

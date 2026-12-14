@@ -22,6 +22,7 @@ Use `pixelsmith-scene/1` (`scene.json`) when composing static or animated multi-
   - `brightness_pulse` (harmonic RGB `min_gain`/`max_gain` + optional `tint_color`/`tint_strength`, preserving exact alpha).
   - `pixel_pulse` (deterministic staggered 4-connected cluster or explicit-pixel `mode`: `brightness|shift|ramp` with `phase_spread_rad`, `cycles_per_loop`).
 - **Sub-layer `details[]` (`references/detail-and-micro-animation.md`):** Attach same-layer hierarchical details to any layer via `mask` / `pixels` / `colors` extraction or standalone `source` / `color`, deterministic `backfill` (`transparent|neighbor|solid|underpaint`), optional `promote_to_layer: true` (default `false`), and `motion_role` / `motion_kind` / `synchronized` metadata.
+- **3-plane BG/MG/FG atmospheric separation & 3D volume craft (`references/visual-index.md` `VR-004`, `VR-005`):** Assign background `layers[]` explicit depth contrast discipline (**BG < MG < FG** value contrast and edge sharpness, sky-tinted outline-free far BG, readable playable MG silhouettes, high-contrast edge-framing FG) and consistent 3D volumetric form shading (`top`/`front`/`side`/`under` planes, directional overhang `cast_shadow` layers, and foreshortened receding-limb value darkening on animated actors).
 
 ## 2. Adaptive Exhaustive Multi-Frame & Temporal Scene QA (`evaluate_scene_qa`)
 
