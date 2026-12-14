@@ -384,6 +384,86 @@ def _map_scene_resolution(w: int, h: int) -> Tuple[List[int], int, List[int], Op
     return [w, h], 1, [w, h], None
 
 
+def _apply_size_spec(
+    deliverable: Dict[str, Any],
+    size_pair: Tuple[int, int],
+    assumptions: List[str],
+    *,
+    preserve_scale: bool = False,
+) -> None:
+    w, h = int(size_pair[0]), int(size_pair[1])
+    if deliverable["kind"] == "scene_background":
+        ns, esc, tes, hd_note = _map_scene_resolution(w, h)
+        deliverable["native_size"] = ns
+        deliverable["export_scale"] = esc
+        deliverable["target_export_size"] = tes
+        if hd_note and hd_note not in assumptions:
+            assumptions.append(hd_note)
+        return
+    scale = int(deliverable["export_scale"]) if preserve_scale else 1
+    deliverable["native_size"] = [w, h]
+    deliverable["export_scale"] = scale
+    deliverable["target_export_size"] = [w * scale, h * scale]
+
+
+def _sync_min_frames_note(
+    assumptions: List[str],
+    kind: str,
+    subject: str,
+    new_note: Optional[str],
+) -> None:
+    prefix_set = f"min_frames: set {kind} ({subject})"
+    prefix_upg = "min_frames: upgraded requested "
+    suffix_upg = f" on {kind} ({subject}) to production floor {MIN_CHARACTER_ANIM_FRAMES}"
+    assumptions[:] = [
+        a for a in assumptions
+        if not (a.startswith(prefix_set) or (a.startswith(prefix_upg) and suffix_upg in a))
+    ]
+    if new_note and new_note not in assumptions:
+        assumptions.append(new_note)
+
+
+def _apply_animation_spec(
+    deliverable: Dict[str, Any],
+    animations: Sequence[str],
+    requested_frames: Optional[int],
+    global_hints: Dict[str, Any],
+    assumptions: List[str],
+) -> None:
+    if deliverable["kind"] == "scene_background":
+        return
+    for anim in animations:
+        if anim not in deliverable["animations"]:
+            deliverable["animations"].append(anim)
+    if requested_frames is not None:
+        prev_req = deliverable.get("requested_min_frames")
+        deliverable["requested_min_frames"] = (
+            int(requested_frames)
+            if prev_req is None
+            else max(int(prev_req), int(requested_frames))
+        )
+    if deliverable["animations"] and deliverable["kind"] in ("character_sprite", "enemy_sprite"):
+        eff_req = deliverable.get("requested_min_frames")
+        if eff_req is not None:
+            deliverable["min_frames"] = max(MIN_CHARACTER_ANIM_FRAMES, int(eff_req))
+            if int(eff_req) < MIN_CHARACTER_ANIM_FRAMES:
+                note: Optional[str] = (
+                    f"min_frames: upgraded requested {eff_req} frame(s) on {deliverable['kind']} "
+                    f"({deliverable['subject']}) to production floor {MIN_CHARACTER_ANIM_FRAMES}"
+                )
+            else:
+                note = None
+        else:
+            deliverable["min_frames"] = MIN_CHARACTER_ANIM_FRAMES
+            note = (
+                f"min_frames: set {deliverable['kind']} ({deliverable['subject']}) "
+                f"animation floor to {MIN_CHARACTER_ANIM_FRAMES} frames"
+            )
+        _sync_min_frames_note(assumptions, deliverable["kind"], deliverable["subject"], note)
+    if deliverable["animations"] and deliverable.get("animation_style") is None:
+        deliverable["animation_style"] = global_hints.get("animation_style")
+
+
 def _make_deliverable(
     *,
     kind: str,
@@ -395,62 +475,35 @@ def _make_deliverable(
     existing_brief: Optional[dict],
     assumptions: List[str],
 ) -> Dict[str, Any]:
-    native_size: Optional[List[int]] = None
-    export_scale = 1
-    target_export_size: Optional[List[int]] = None
-
-    if size_pair is not None:
-        w, h = size_pair
-        if kind == "scene_background":
-            native_size, export_scale, target_export_size, hd_note = _map_scene_resolution(w, h)
-            if hd_note:
-                assumptions.append(hd_note)
-        else:
-            native_size = [w, h]
-            export_scale = 1
-            target_export_size = [w, h]
-    elif isinstance(existing_brief, dict) and (existing_brief.get("general") or {}).get("size"):
-        sz = existing_brief["general"]["size"]
-        native_size, export_scale, target_export_size, hd_note = _map_scene_resolution(int(sz[0]), int(sz[1])) if kind == "scene_background" else ([int(sz[0]), int(sz[1])], 1, [int(sz[0]), int(sz[1])], None)
-        if hd_note:
-            assumptions.append(hd_note)
-
-    min_frames: Optional[int] = None
-    if kind in ("character_sprite", "enemy_sprite") and animations:
-        if requested_frames is not None:
-            min_frames = max(MIN_CHARACTER_ANIM_FRAMES, requested_frames)
-            if requested_frames < MIN_CHARACTER_ANIM_FRAMES:
-                assumptions.append(
-                    f"min_frames: upgraded requested {requested_frames} frame(s) on {kind} ({subject}) to production floor {MIN_CHARACTER_ANIM_FRAMES}"
-                )
-        else:
-            min_frames = MIN_CHARACTER_ANIM_FRAMES
-            assumptions.append(
-                f"min_frames: set {kind} ({subject}) animation floor to {MIN_CHARACTER_ANIM_FRAMES} frames"
-            )
-
     deliverable: Dict[str, Any] = {
         "id": "",  # populated once ordered
         "kind": kind,
         "subject": subject,
         "dir_name": "",  # populated once ordered
-        "native_size": native_size,
-        "export_scale": export_scale,
-        "target_export_size": target_export_size,
+        "native_size": None,
+        "export_scale": 1,
+        "target_export_size": None,
         "palette": global_hints["palette"],
         "form_mode": DEFAULT_FORM_MODE,
-        "animations": list(animations),
-        "min_frames": min_frames,
-        "requested_min_frames": requested_frames,
+        "animations": [],
+        "min_frames": None,
+        "requested_min_frames": None,
         "camera_view": global_hints["camera_view"],
         "direction": global_hints["direction"],
         "outline": global_hints["outline"],
         "detail": global_hints["detail"],
-        "animation_style": global_hints["animation_style"] if animations else None,
+        "animation_style": None,
         "brief_path": None,
         "visual_plan_path": None,
         "materialized": False,
     }
+    eff_size = size_pair
+    if eff_size is None and isinstance(existing_brief, dict) and (existing_brief.get("general") or {}).get("size"):
+        sz = existing_brief["general"]["size"]
+        eff_size = (int(sz[0]), int(sz[1]))
+    if eff_size is not None:
+        _apply_size_spec(deliverable, eff_size, assumptions)
+    _apply_animation_spec(deliverable, animations, requested_frames, global_hints, assumptions)
     return deliverable
 
 
@@ -532,30 +585,12 @@ def _extract_deliverables(
                 )
             )
         elif raw_items:
-            # Modifier-only trailing sentence attaches animations/sizes to prior character/deliverable
+            # Modifier-only trailing sentence attaches animations, frame counts, or sizes to prior deliverable
             target = raw_items[-1]
-            if anims and target["kind"] != "scene_background":
-                for a in anims:
-                    if a not in target["animations"]:
-                        target["animations"].append(a)
-                if target["min_frames"] is None:
-                    target["min_frames"] = max(MIN_CHARACTER_ANIM_FRAMES, req_frames or MIN_CHARACTER_ANIM_FRAMES)
-                    target["requested_min_frames"] = req_frames
-                    if req_frames is not None and req_frames < MIN_CHARACTER_ANIM_FRAMES:
-                        assumptions.append(
-                            f"min_frames: upgraded requested {req_frames} frame(s) on {target['kind']} ({target['subject']}) to production floor {MIN_CHARACTER_ANIM_FRAMES}"
-                        )
+            if anims or req_frames is not None:
+                _apply_animation_spec(target, anims, req_frames, global_hints, assumptions)
             if sizes and target["native_size"] is None:
-                if target["kind"] == "scene_background":
-                    ns, esc, tes, hd_note = _map_scene_resolution(*sizes[0])
-                    target["native_size"] = ns
-                    target["export_scale"] = esc
-                    target["target_export_size"] = tes
-                    if hd_note:
-                        assumptions.append(hd_note)
-                else:
-                    target["native_size"] = [sizes[0][0], sizes[0][1]]
-                    target["target_export_size"] = [sizes[0][0], sizes[0][1]]
+                _apply_size_spec(target, sizes[0], assumptions)
 
     if not raw_items:
         anims = _extract_animations(prompt)
@@ -702,16 +737,7 @@ def _apply_question_value(
             d["palette"] = val_str
         elif key == "general.size":
             w, h = _parse_size_str(val_str)
-            if d["kind"] == "scene_background":
-                ns, esc, tes, hd_note = _map_scene_resolution(w, h)
-                d["native_size"] = ns
-                d["export_scale"] = esc
-                d["target_export_size"] = tes
-                if hd_note and hd_note not in wo["assumptions"]:
-                    wo["assumptions"].append(hd_note)
-            else:
-                d["native_size"] = [w, h]
-                d["target_export_size"] = [w * int(d["export_scale"]), h * int(d["export_scale"])]
+            _apply_size_spec(d, (w, h), wo["assumptions"], preserve_scale=True)
         elif key == "guidance.camera_view":
             d["camera_view"] = val_str.lower()
             if d.get("direction") is None:
@@ -867,6 +893,10 @@ def validate_work_order(raw: Any) -> Dict[str, Any]:
         for pkey in ("brief_path", "visual_plan_path"):
             if d.get(pkey) is not None:
                 validate_rel_posix_syntax(d[pkey], max_leading_up=0, err_cls=SpecError)
+        for skey in ("palette", "camera_view", "direction", "outline", "detail", "animation_style"):
+            if d.get(skey) is not None:
+                if not isinstance(d[skey], str) or not d[skey].strip():
+                    raise SpecError(f"invalid-field-type: {ctx}.{skey} must be non-empty string", code="invalid-field-type")
 
     qs = obj["questions"]
     if not isinstance(qs, list):
@@ -874,9 +904,13 @@ def validate_work_order(raw: Any) -> Dict[str, Any]:
     for idx, raw_q in enumerate(qs):
         qctx = f"work_order.questions[{idx}]"
         q = check_closed_keys(raw_q, _WO_Q_REQ, _WO_Q_OPT, qctx, err_cls=SpecError)
-        for skey in ("id", "key", "question"):
+        for skey in ("id", "key", "question", "recommended_default"):
             if not isinstance(q[skey], str) or not q[skey].strip():
                 raise SpecError(f"invalid-field-type: {qctx}.{skey} must be non-empty string", code="invalid-field-type")
+        for opt_skey in ("target", "answer"):
+            if q.get(opt_skey) is not None:
+                if not isinstance(q[opt_skey], str) or not q[opt_skey].strip():
+                    raise SpecError(f"invalid-field-type: {qctx}.{opt_skey} must be non-empty string", code="invalid-field-type")
         if q.get("answered") is not None and not isinstance(q["answered"], bool):
             raise SpecError(f"invalid-field-type: {qctx}.answered must be bool", code="invalid-field-type")
         if q.get("options") is not None:

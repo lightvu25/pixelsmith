@@ -208,6 +208,71 @@ def test_work_order_closed_schema_and_no_approval_keys(tmp_path: Path):
     with pytest.raises(SpecError):
         validate_work_order(bad_bool_int)
 
+    # Negative: invalid scalar types on optional deliverable strings & question fields
+    for bad_field, bad_val in (
+        ("palette", {"nested": 1}),
+        ("camera_view", True),
+        ("outline", ""),
+        ("animation_style", 123),
+    ):
+        bad_deliv = json.loads(json.dumps(wo))
+        bad_deliv["deliverables"][0][bad_field] = bad_val
+        with pytest.raises(SpecError, match="invalid-field-type"):
+            validate_work_order(bad_deliv)
+
+    wo_q = compile_prompt_to_work_order(
+        "Create a knight with idle",
+        out_path=tmp_path / "wo_q.json",
+        non_interactive=False,
+    )
+    for q_field, bad_q_val in (
+        ("recommended_default", None),
+        ("recommended_default", True),
+        ("recommended_default", {"k": "v"}),
+        ("target", 42),
+        ("answer", False),
+    ):
+        bad_q = json.loads(json.dumps(wo_q))
+        bad_q["questions"][0][q_field] = bad_q_val
+        with pytest.raises(SpecError, match="invalid-field-type"):
+            validate_work_order(bad_q)
+
+
+def test_trailing_modifier_clause_updates_frame_count_and_animation_style(tmp_path: Path):
+    wo_1 = compile_prompt_to_work_order(
+        "Create a knight with idle. At least 16 frames.",
+        out_path=tmp_path / "wo1.json",
+        non_interactive=True,
+    )
+    assert len(wo_1["deliverables"]) == 1
+    d1 = wo_1["deliverables"][0]
+    assert d1["animations"] == ["idle"]
+    assert d1["requested_min_frames"] == 16
+    assert d1["min_frames"] == 16
+
+    wo_2 = compile_prompt_to_work_order(
+        "Create a snappy knight with idle. Add attack with 16 frames and 64x64.",
+        out_path=tmp_path / "wo2.json",
+        non_interactive=True,
+    )
+    d2 = wo_2["deliverables"][0]
+    assert d2["animations"] == ["idle", "attack"]
+    assert d2["requested_min_frames"] == 16
+    assert d2["min_frames"] == 16
+    assert d2["native_size"] == [64, 64]
+    assert d2["animation_style"] == "snappy"
+
+    wo_3 = compile_prompt_to_work_order(
+        "Create a snappy knight. Add attack.",
+        out_path=tmp_path / "wo3.json",
+        non_interactive=True,
+    )
+    d3 = wo_3["deliverables"][0]
+    assert d3["animations"] == ["attack"]
+    assert d3["min_frames"] == 12
+    assert d3["animation_style"] == "snappy"
+    assert any("12" in a for a in wo_3["assumptions"])
+
 
 def test_brief_additive_keys_and_ask_include_defaults(tmp_path: Path, capsys):
     f = tmp_path / "brief.json"
