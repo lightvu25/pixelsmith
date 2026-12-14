@@ -67,6 +67,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.review_pack",
     "pixelsmith.safety",
     "pixelsmith.scene",
+    "pixelsmith.spec_compiler",
     "pixelsmith.templates",
     "pixelsmith.visual_plan",
 )

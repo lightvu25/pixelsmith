@@ -40,6 +40,16 @@ OPTIONS: Dict[str, List[str]] = {
     "animation.type": list_templates(),
     "animation.style": ["sketch", "limited", "smooth", "snappy"],
     "animation.playback": ["loop", "once", "pingpong"],
+    "asset_role": [
+        "character_sprite",
+        "enemy_sprite",
+        "scene_background",
+        "prop",
+        "tileset",
+        "ui",
+        "vfx",
+        "game_sprite",
+    ],
 }
 
 # Defaults offered to the user when a field is unset. Fields in REQUIRED have no default.
@@ -76,10 +86,16 @@ HELP: Dict[str, str] = {
     "animation.playback": "loop, once, or pingpong",
     "animation.fps": "override timing with a constant frame rate (leave unset to use eased timing)",
     "animation.inbetweens": "in-between frames inserted between key poses (smooth style)",
+    "asset_role": "deliverable kind (character_sprite, enemy_sprite, scene_background, prop, tileset, ui, vfx, game_sprite)",
+    "animations": "comma-separated animation names, e.g. run,idle,attack,death",
+    "export_scale": "integer nearest-neighbor scale factor for final export (default 1)",
 }
 
 ALIASES: Dict[str, str] = {
     "description": "description", "desc": "description", "prompt": "description",
+    "asset_role": "asset_role", "role": "asset_role",
+    "animations": "animations", "anims": "animations",
+    "export_scale": "export_scale",
     "camera": "guidance.camera_view", "camera_view": "guidance.camera_view", "view": "guidance.camera_view",
     "direction": "guidance.direction", "dir": "guidance.direction", "facing": "guidance.direction",
     "outline": "guidance.outline", "detail": "guidance.detail", "details": "guidance.detail",
@@ -94,7 +110,7 @@ ALIASES: Dict[str, str] = {
 }
 
 _INT_FIELDS = {"general.ppu", "animation.frames", "animation.fps", "animation.inbetweens",
-               "general.advanced.seed", "general.advanced.colors"}
+               "general.advanced.seed", "general.advanced.colors", "export_scale"}
 _BOOL_FIELDS = {"general.remove_background"}
 
 
@@ -102,6 +118,9 @@ def new_brief() -> dict:
     """A brief with every field unset (null)."""
     return {
         "description": None,
+        "asset_role": None,
+        "animations": None,
+        "export_scale": None,
         "guidance": {"camera_view": None, "direction": None, "outline": None, "detail": None},
         "init_image": {"use": None, "path": None},
         "general": {"output": None, "remove_background": None, "size": None, "palette": None, "ppu": None,
@@ -171,6 +190,20 @@ def set_value(brief: dict, key: str, raw: str) -> str:
             raise BriefError(f"{dotted} must be at least 1")
     elif dotted in _BOOL_FIELDS:
         value = _parse_bool(raw)
+    elif dotted == "animations":
+        if raw.strip().startswith("["):
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise BriefError(f"animations must be a comma-separated list or JSON array: {exc}") from exc
+            if not isinstance(parsed, list) or not all(isinstance(x, str) and x.strip() for x in parsed):
+                raise BriefError("animations JSON array must contain non-empty strings")
+            value = [x.strip().lower() for x in parsed]
+        else:
+            items = [part.strip().lower() for part in raw.split(",") if part.strip()]
+            if not items:
+                raise BriefError("animations must contain at least one animation name")
+            value = items
     elif dotted in OPTIONS:
         value = raw.lower()
         if value not in OPTIONS[dotted]:
@@ -199,6 +232,9 @@ def load_brief(path: str) -> dict:
     for section in ("guidance", "init_image", "general", "animation"):
         base[section].update(raw.get(section, {}) or {})
     base["description"] = raw.get("description")
+    base["asset_role"] = raw.get("asset_role")
+    base["animations"] = raw.get("animations")
+    base["export_scale"] = raw.get("export_scale")
     return base
 
 
@@ -261,7 +297,16 @@ def _field_name(dotted: str) -> str:
     return dotted
 
 
-def render_ask(brief: dict, required_only: bool = False) -> str:
+_RECOMMENDED_DEFAULTS: Dict[str, Any] = {
+    "asset_role": "character_sprite",
+    "general.size": "32x32",
+    "general.palette": "sweetie16",
+    "export_scale": 1,
+    **DEFAULTS,
+}
+
+
+def render_ask(brief: dict, required_only: bool = False, include_defaults: bool = False) -> str:
     """Compact text an agent can relay to the user: one line per unset field."""
     lines: List[str] = []
     for key, required in missing(brief):
@@ -279,6 +324,16 @@ def render_ask(brief: dict, required_only: bool = False) -> str:
         elif default is not None:
             parts.append(f"default: {default}")
         lines.append(" - ".join(p for p in parts if p))
+    if include_defaults:
+        if not lines:
+            lines.append("brief is complete")
+        default_pairs = []
+        for k, val in _RECOMMENDED_DEFAULTS.items():
+            label = "init" if k == "init_image.use" else _field_name(k)
+            shown = "none" if k == "init_image.use" else val
+            default_pairs.append(f"{label}={shown}")
+        lines.append("recommended defaults: " + ", ".join(default_pairs))
+        return "\n".join(lines)
     if not lines:
         return "brief is complete"
     return "\n".join(lines)
@@ -348,6 +403,15 @@ def format_effective(brief: dict) -> str:
     adv_items = [f"{k}={v}" for k, v in sorted(adv.items()) if v is not None]
     if adv_items:
         lines.append("advanced: " + " ".join(adv_items))
+    extras = []
+    if b.get("asset_role"):
+        extras.append(f"asset_role={b['asset_role']}")
+    if b.get("animations"):
+        extras.append("animations=" + ",".join(b["animations"]))
+    if b.get("export_scale") is not None:
+        extras.append(f"export_scale={b['export_scale']}")
+    if extras:
+        lines.append("compiler: " + " ".join(extras))
     todo = [k for k, req in missing(brief) if req]
     if todo:
         lines.append("still required: " + ", ".join(_field_name(k) for k in todo))

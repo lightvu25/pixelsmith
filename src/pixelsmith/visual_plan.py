@@ -267,8 +267,14 @@ def init_visual_plan_from_brief(
     anatomy_ref: Optional[str] = None,
     layers_ref: Optional[str] = None,
     profile: str = "standard",
+    form_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Derive a starter 9-domain visual_plan.json from brief.json / style.json."""
+    if form_mode is not None and form_mode not in _FORM_MODES:
+        raise VisualPlanError(
+            f"invalid-spec-field: form_mode must be one of {sorted(_FORM_MODES)} (got {form_mode!r})",
+            code="invalid-spec-field",
+        )
     style: dict = {}
     if style_path and Path(style_path).exists():
         sp = Path(style_path)
@@ -278,6 +284,7 @@ def init_visual_plan_from_brief(
             style = json.loads(sp.read_text(encoding="utf-8"))
 
     subject = "game sprite"
+    role = "game_sprite"
     canvas = style.get("size")
     palette_src = "sweetie16"
     if style.get("palette"):
@@ -293,29 +300,32 @@ def init_visual_plan_from_brief(
     if brief_path:
         b = effective_brief(load_brief(brief_path))
         subject = str(b.get("description") or subject)
+        if b.get("asset_role"):
+            role = str(b["asset_role"])
         if b["general"].get("size"):
             canvas = list(b["general"]["size"])
         if b["general"].get("palette"):
             palette_src = str(b["general"]["palette"])
         if b["guidance"].get("outline") in _OUTLINE_MODES:
             outline = str(b["guidance"]["outline"])
-        if b["animation"].get("type"):
+        if b["animation"].get("type") or b.get("animations"):
             motion_mode = "static_anim_ready" if profile == "quick" else "animated"
         brief_rel = Path(brief_path).name
 
     plane_mode = "layered" if layers_ref else ("not_applicable" if profile == "quick" else "flat")
     anat_mode = "rigged" if anatomy_ref else ("not_applicable" if profile == "quick" else "none")
-    form_mode = "not_applicable" if profile == "quick" else "flat_cel"
+    resolved_form_mode = form_mode if form_mode is not None else ("not_applicable" if profile == "quick" else "flat_cel")
 
     return new_visual_plan(
         subject=subject,
+        role=role,
         canvas=canvas,
         palette_source=palette_src,
         light_dir=light_dir,
         outline_mode=outline,
         plane_mode=plane_mode,
         anatomy_mode=anat_mode,
-        form_mode=form_mode,
+        form_mode=resolved_form_mode,
         motion_mode=motion_mode,
         brief_ref=brief_rel,
         style_ref=Path(style_path).name if style_path else None,

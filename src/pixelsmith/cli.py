@@ -98,6 +98,11 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
+from .spec_compiler import (
+    compile_prompt_to_work_order,
+    format_work_order_summary,
+    resolve_work_order,
+)
 from .templates import MOTION_LAYER_PROFILES, STYLE_HELP, TEMPLATES, init_motion_plan_for_spec, list_templates, scaffold
 from .visual_plan import (
     VisualPlanError,
@@ -842,7 +847,13 @@ def cmd_brief_show(a: argparse.Namespace) -> int:
 
 def cmd_brief_ask(a: argparse.Namespace) -> int:
     brief = briefmod.apply_style(briefmod.load_brief(_brief_path(a)), _load_style(a.style) if a.style else None)
-    _print(briefmod.render_ask(brief, required_only=a.required_only))
+    _print(
+        briefmod.render_ask(
+            brief,
+            required_only=a.required_only,
+            include_defaults=bool(getattr(a, "include_defaults", False)),
+        )
+    )
     return 0
 
 
@@ -1736,6 +1747,43 @@ def cmd_package_verify(a: argparse.Namespace) -> int:
     return 0 if res["passed"] else 1
 
 
+def cmd_spec_compile(a: argparse.Namespace) -> int:
+    prompt = a.prompt if a.prompt is not None else a.prompt_opt
+    if prompt is None:
+        raise SpecError("invalid-prompt: prompt is required", code="invalid-spec-field")
+    existing = briefmod.load_brief(a.brief) if getattr(a, "brief", None) else None
+    wo = compile_prompt_to_work_order(
+        prompt,
+        out_path=a.out,
+        existing_brief=existing,
+        non_interactive=bool(getattr(a, "non_interactive", False)),
+    )
+    if a.json:
+        _print(json.dumps(wo, indent=2, ensure_ascii=False))
+    else:
+        _print(format_work_order_summary(wo, a.out))
+    return 0
+
+
+def cmd_spec_resolve(a: argparse.Namespace) -> int:
+    answers = {}
+    for pair in getattr(a, "answers", None) or []:
+        if "=" not in pair:
+            raise SpecError(f"expected KEY=VALUE for --answer, got {pair!r}", code="invalid-spec-field")
+        k, v = pair.split("=", 1)
+        answers[k] = v
+    wo = resolve_work_order(
+        a.work_order,
+        answers=answers or None,
+        accept_defaults=bool(getattr(a, "accept_defaults", False)),
+    )
+    if a.json:
+        _print(json.dumps(wo, indent=2, ensure_ascii=False))
+    else:
+        _print(format_work_order_summary(wo, a.work_order))
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -1773,6 +1821,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.set_defaults(func=cmd_brief_show)
     x = _bf(bs.add_parser("ask", help="list unset fields as questions to put to the user"))
     x.add_argument("--required-only", action="store_true")
+    x.add_argument("--include-defaults", action="store_true", help="include recommended default values summary")
     x.add_argument("--style", help="style.json (or folder) to fill size/palette/ppu from")
     x.set_defaults(func=cmd_brief_ask)
     x = _bf(bs.add_parser("check", help="exit 1 if a required field is unset"))
@@ -2271,6 +2320,24 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_package_verify)
+
+    s = sub.add_parser("spec", help="compile natural-language prompts into pixelsmith-work-order/1 deliverables")
+    sps = s.add_subparsers(dest="spcmd", required=True)
+    x = sps.add_parser("compile", help="compile prompt to work_order.json with non-blocking questions or defaults")
+    x.add_argument("prompt", nargs="?", help="natural-language prompt (EN or VI)")
+    x.add_argument("--prompt", dest="prompt_opt", help="optional prompt flag alternative")
+    x.add_argument("-o", "--out", "--output", dest="out", default="work_order.json", help="output work_order.json path")
+    x.add_argument("--brief", help="optional existing brief.json")
+    x.add_argument("--non-interactive", action="store_true", help="apply recommended defaults and materialize subdirs immediately")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_spec_compile)
+
+    x = sps.add_parser("resolve", help="apply clarification answers/defaults and materialize deliverable subdirs")
+    x.add_argument("work_order", help="path to work_order.json")
+    x.add_argument("--answer", dest="answers", action="append", metavar="KEY=VALUE", help="answer a question (repeatable)")
+    x.add_argument("--accept-defaults", action="store_true", help="accept recommended defaults for remaining open questions")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_spec_resolve)
     return p
 
 
