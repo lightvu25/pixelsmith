@@ -136,3 +136,144 @@ def test_score_9axis_approved_median_floor_anchor_exclusion_and_indeterminate(tm
         aggregate_9axis_scores(key_data, [r1, r2, _rev("rev4", {}, author=True)])
     with pytest.raises(ValueError, match="duplicate"):
         aggregate_9axis_scores(key_data, [r1, r2, r2])
+
+
+def test_blind_pack_and_score_9axis_static_scene_not_applicable(tmp_path: Path):
+    from PIL import Image
+
+    scene_png = tmp_path / "village_static.png"
+    im = Image.new("RGBA", (48, 27), (40, 70, 110, 255))
+    im.save(scene_png)
+
+    manifest = [
+        {
+            "id": "SCENE_STATIC_V15",
+            "kind": "scene",
+            "image_path": str(scene_png),
+            "candidate": "V15_SCENE",
+            "role": "candidate",
+            "run_id": "S1",
+        },
+        {
+            "id": "ANIM_CLIP_V15",
+            "kind": "animation",
+            "spec_path": str(ROOT / "examples" / "slime" / "anims" / "idle" / "spec.json"),
+            "workspace_root": str(ROOT),
+            "candidate": "V15_ANIM",
+            "role": "candidate",
+            "run_id": "A1",
+        },
+    ]
+    pack_dir = tmp_path / "scene_pack"
+    key_p = tmp_path / "priv_scene" / "key.json"
+    meta = build_9axis_blind_pack(manifest, pack_dir, seed=2026, diag_scale=3, private_key_out=key_p)
+
+    html = Path(meta["index_html"]).read_text(encoding="utf-8")
+    assert "Native 1x" in html
+    assert "Diagnostic Only" in html
+    for secret in ("SCENE_STATIC_V15", "ANIM_CLIP_V15", "V15_SCENE", "V15_ANIM"):
+        assert secret not in html
+
+    key_data = json.loads(key_p.read_text(encoding="utf-8"))
+    by_entry = {c["entry_id"]: c for c in key_data["clips"]}
+    assert by_entry["SCENE_STATIC_V15"]["kind"] == "scene"
+    assert by_entry["SCENE_STATIC_V15"]["is_static"] is True
+    assert by_entry["ANIM_CLIP_V15"]["kind"] == "animation"
+
+    cid_scene = by_entry["SCENE_STATIC_V15"]["clip_id"]
+    cid_anim = by_entry["ANIM_CLIP_V15"]["clip_id"]
+
+    # 3 independent reviewers score the 4 static visual axes on scene (omitting or setting NOT_APPLICABLE on animation_readability)
+    # and all 5 human axes on the animation clip.
+    revs = []
+    for i, rid in enumerate(("rev_a", "rev_b", "rev_c")):
+        ar_val = "NOT_APPLICABLE" if i == 2 else None
+        scene_row = {
+            "visual_quality": 5 if i < 2 else 4,
+            "silhouette_recognizability": 4,
+            "anatomy_attachment": 5,
+            "pixel_cleanliness": 5,
+        }
+        if ar_val is not None:
+            scene_row["animation_readability"] = ar_val
+        revs.append({
+            "reviewer_id": rid,
+            "is_author_of_b_or_c": False,
+            "ratings": {
+                cid_scene: scene_row,
+                cid_anim: {
+                    "visual_quality": 4,
+                    "silhouette_recognizability": 4,
+                    "anatomy_attachment": 4,
+                    "pixel_cleanliness": 4,
+                    "animation_readability": 5,
+                },
+            },
+        })
+
+    summary = aggregate_9axis_scores(key_data, revs)
+    scene_sum = summary["candidates"]["V15_SCENE"]["visual_quality_summary"]
+    assert scene_sum["status"] == "COMPLETE"
+    assert scene_sum["candidate_median"] == 5.0
+    scene_rec = summary["candidates"]["V15_SCENE"]["clips"][0]
+    assert scene_rec["axes"]["visual_quality"]["status"] == "COMPLETE"
+    assert scene_rec["axes"]["animation_readability"]["human_review"]["status"] == "NOT_APPLICABLE"
+    assert scene_rec["axes"]["animation_readability"]["human_review"]["median"] is None
+
+    anim_rec = summary["candidates"]["V15_ANIM"]["clips"][0]
+    assert anim_rec["axes"]["visual_quality"]["status"] == "COMPLETE"
+    assert anim_rec["axes"]["animation_readability"]["human_review"]["status"] == "COMPLETE"
+
+
+def test_score_9axis_animation_missing_animation_readability_stays_indeterminate():
+    key_data = {
+        "schema": "pixelsmith-blind-9axis-key/1",
+        "clips": [
+            {
+                "clip_id": "clip_01",
+                "entry_id": "ANIM_ONLY",
+                "kind": "animation",
+                "is_static": False,
+                "candidate": "CAND_ANIM",
+                "role": "candidate",
+                "run_id": "R1",
+            },
+            {
+                "clip_id": "clip_02",
+                "entry_id": "SCENE_ANIMATED",
+                "kind": "scene",
+                "is_static": False,
+                "candidate": "CAND_SCENE_ANIM",
+                "role": "candidate",
+                "run_id": "R2",
+            },
+        ],
+    }
+
+    revs = []
+    for i, rid in enumerate(("r1", "r2", "r3")):
+        # Deliberately omit animation_readability (or pass "NOT_APPLICABLE") on non-static clips
+        row_anim = {
+            "visual_quality": 5,
+            "silhouette_recognizability": 5,
+            "anatomy_attachment": 5,
+            "pixel_cleanliness": 5,
+        }
+        if i == 0:
+            row_anim["animation_readability"] = "NOT_APPLICABLE"
+        revs.append({
+            "reviewer_id": rid,
+            "is_author_of_b_or_c": False,
+            "ratings": {
+                "clip_01": dict(row_anim),
+                "clip_02": dict(row_anim),
+            },
+        })
+
+    summary = aggregate_9axis_scores(key_data, revs)
+    anim_rec = summary["candidates"]["CAND_ANIM"]["clips"][0]
+    assert anim_rec["axes"]["animation_readability"]["human_review"]["status"] == "INDETERMINATE"
+    assert anim_rec["axes"]["animation_readability"]["human_review"]["median"] is None
+
+    anim_scene_rec = summary["candidates"]["CAND_SCENE_ANIM"]["clips"][0]
+    assert anim_scene_rec["axes"]["animation_readability"]["human_review"]["status"] == "INDETERMINATE"

@@ -1,0 +1,84 @@
+[
+  {
+    "id": "hv15_01_rigged_walk_12f_clean",
+    "pair": "p1_rigged_walk_12f",
+    "variant": "clean",
+    "kind": "animation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "notes": "12f rigged M2 ranger walk with torso bob, counterbalance arms, lantern grip, and leg stride."
+  },
+  {
+    "id": "hv15_02_rigged_walk_12f_frozen_torso",
+    "pair": "p1_rigged_walk_12f",
+    "variant": "defect",
+    "kind": "animation",
+    "expect_warn": true,
+    "expect_codes": [
+      "frozen-torso-in-active-motion",
+      "single-limb-only-motion"
+    ],
+    "notes": "12f rigged M2 ranger walk shifting only legs while torso and arms remain frozen."
+  },
+  {
+    "id": "hv15_03_attack_vfx_12f_clean",
+    "pair": "p2_attack_vfx_12f",
+    "variant": "clean",
+    "kind": "animation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "notes": "12f rigged M2 blademaster attack_hero with anticipation, rotate_part arc, and vfx_smear_arc."
+  },
+  {
+    "id": "hv15_04_attack_vfx_12f_missing",
+    "pair": "p2_attack_vfx_12f",
+    "variant": "defect",
+    "kind": "animation",
+    "expect_warn": true,
+    "expect_codes": [
+      "attack-missing-vfx-or-arc"
+    ],
+    "notes": "12f rigged M2 blademaster attack_hero with tiny 1px shift, zero rotation arc, and zero VFX."
+  },
+  {
+    "id": "hv15_05_scene_depth_clean",
+    "pair": "p3_bg_3d_depth",
+    "variant": "clean",
+    "kind": "scene",
+    "expect_warn": false,
+    "expect_codes": [],
+    "notes": "48x32 layered scene with atmospheric background contrast compression and grounded obelisk with contact shadow."
+  },
+  {
+    "id": "hv15_06_scene_depth_flat_defect",
+    "pair": "p3_bg_3d_depth",
+    "variant": "defect",
+    "kind": "scene",
+    "expect_warn": true,
+    "expect_codes": [
+      "bg-flat-depth-planes",
+      "bg-missing-ground-contact"
+    ],
+    "notes": "48x32 layered scene with loud checkerboard far background and floating unshadowed obelisk."
+  },
+  {
+    "id": "hv15_07_advcase_motion_12f_clean",
+    "pair": "p4_advcase_static_inflation",
+    "variant": "clean",
+    "kind": "animation",
+    "expect_warn": false,
+    "expect_codes": [],
+    "notes": "12f unseen crystal golem animation with genuine eased multi-pixel core shift."
+  },
+  {
+    "id": "hv15_08_advcase_static_inflation_12f_defect",
+    "pair": "p4_advcase_static_inflation",
+    "variant": "defect",
+    "kind": "animation",
+    "expect_warn": true,
+    "expect_codes": [
+      "high-frame-static-inflation"
+    ],
+    "notes": "AdvCase A: 12f golem_walk statue toggling only 2px while claiming active walk motion."
+  }
+]

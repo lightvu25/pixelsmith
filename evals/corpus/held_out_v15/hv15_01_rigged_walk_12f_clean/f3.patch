@@ -1,0 +1,6 @@
+layer fg_limbs
+move_part arm_r by 0,1 --with-children --over
+move_part leg_r by 1,0 --self-only --over
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+move_part leg_l by -1,0 --self-only --over

@@ -18,11 +18,15 @@ import random
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
+
+import numpy as np
+from PIL import Image
 
 from pixelsmith.anim import load_spec, resolve_frames, write_contact_sheet
 from pixelsmith.choreo import write_silhouette_strip
 from pixelsmith.review_pack import escape_json_for_html_script
+from pixelsmith.scene import composite_scene_frames, load_scene_spec, render_scene_layers
 
 HUMAN_AXES = (
     ("visual_quality", "Visual Quality (1-5, overall fidelity & appeal at 1x)"),
@@ -41,6 +45,35 @@ def _img_to_b64(img) -> str:
 
 def _file_to_b64(path: Path) -> str:
     return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def _write_rgba_diag_strips(
+    rgba_frames: Sequence[np.ndarray],
+    contact_path: Path,
+    sil_path: Path,
+    dscale: int,
+) -> None:
+    """Render nearest-neighbor contact & alpha-silhouette strips for static PNG or scene entries."""
+    h, w = rgba_frames[0].shape[:2]
+    n = len(rgba_frames)
+    cw, ch = w * dscale, h * dscale
+    bg_rgba = (236, 236, 242, 255)
+    contact = Image.new("RGBA", (cw * n, ch), bg_rgba)
+    sil = Image.new("RGBA", (cw * n, ch), bg_rgba)
+    for i, arr in enumerate(rgba_frames):
+        im = Image.fromarray(arr.astype(np.uint8), "RGBA")
+        zoomed = im.resize((cw, ch), Image.Resampling.NEAREST)
+        contact.alpha_composite(zoomed, dest=(i * cw, 0))
+
+        alpha_mask = (arr[..., 3] > 0)
+        s_arr = np.zeros((h, w, 4), dtype=np.uint8)
+        s_arr[..., :3] = (236, 236, 242)
+        s_arr[..., 3] = 255
+        s_arr[alpha_mask] = (28, 32, 48, 255)
+        s_img = Image.fromarray(s_arr, "RGBA").resize((cw, ch), Image.Resampling.NEAREST)
+        sil.paste(s_img, (i * cw, 0))
+    contact.save(contact_path)
+    sil.save(sil_path)
 
 
 def build_9axis_blind_pack(
@@ -70,31 +103,74 @@ def build_9axis_blind_pack(
         tmp = Path(td)
         for idx, entry in enumerate(pool):
             cid = f"clip_{idx + 1:02d}"
-            spec_p = Path(entry["spec_path"]).resolve()
-            ws_root = entry.get("workspace_root")
-            spec = load_spec(str(spec_p), workspace_root=ws_root)
-            frames = resolve_frames(spec)
-            g0 = frames[0].grid
-
             contact_p = tmp / f"{cid}_contact.png"
             sil_p = tmp / f"{cid}_silhouettes.png"
-            write_contact_sheet(list(frames), contact_p, dscale)
-            write_silhouette_strip(frames, sil_p, scale=dscale)
 
-            frame_payload = [
-                {
-                    "duration_ms": int(rf.spec.duration_ms),
-                    "img_1x": _img_to_b64(rf.grid.to_image(1)),
-                }
-                for rf in frames
-            ]
+            img_ref = entry.get("image_path") or entry.get("png_path")
+            scene_ref = entry.get("scene_path")
+            spec_ref = entry.get("spec_path")
+            raw_kind = entry.get("kind")
 
+            if img_ref and not spec_ref:
+                entry_kind = str(raw_kind or "scene").strip().lower()
+                src_p = Path(img_ref).resolve()
+                with Image.open(src_p) as raw_im:
+                    im = raw_im.convert("RGBA")
+                    w, h = im.size
+                    arr = np.asarray(im, dtype=np.uint8)
+                _write_rgba_diag_strips([arr], contact_p, sil_p, dscale)
+                frame_payload = [{"duration_ms": 1000, "img_1x": _img_to_b64(im)}]
+                is_loop = False
+                direction = "static"
+            elif scene_ref and not spec_ref:
+                src_p = Path(scene_ref).resolve()
+                sc, bdir = load_scene_spec(str(src_p))
+                rendered = render_scene_layers(sc, base_dir=bdir)
+                comp_frames, _ = composite_scene_frames(sc, rendered)
+                h, w = comp_frames[0].shape[:2]
+                _write_rgba_diag_strips(comp_frames, contact_p, sil_p, dscale)
+                dur_ms = int(sc.get("duration_ms", 100))
+                frame_payload = [
+                    {
+                        "duration_ms": dur_ms,
+                        "img_1x": _img_to_b64(Image.fromarray(cf.astype(np.uint8), "RGBA")),
+                    }
+                    for cf in comp_frames
+                ]
+                is_loop = bool(sc.get("loop", False)) if len(frame_payload) > 1 else False
+                direction = "static" if len(frame_payload) <= 1 else "forward"
+                entry_kind = str(raw_kind or "scene").strip().lower()
+            else:
+                if not spec_ref:
+                    raise ValueError(f"manifest entry {entry.get('id', cid)!r} missing spec_path, scene_path, or image_path")
+                entry_kind = str(raw_kind or "animation").strip().lower()
+                src_p = Path(spec_ref).resolve()
+                ws_root = entry.get("workspace_root")
+                spec = load_spec(str(src_p), workspace_root=ws_root)
+                frames = resolve_frames(spec)
+                g0 = frames[0].grid
+                w, h = g0.width, g0.height
+                write_contact_sheet(list(frames), contact_p, dscale)
+                write_silhouette_strip(frames, sil_p, scale=dscale)
+                frame_payload = [
+                    {
+                        "duration_ms": int(rf.spec.duration_ms),
+                        "img_1x": _img_to_b64(rf.grid.to_image(1)),
+                    }
+                    for rf in frames
+                ]
+                is_loop = bool(spec.loop)
+                direction = spec.direction
+
+            is_static = len(frame_payload) <= 1
             reviewer_clips.append({
                 "clip_id": cid,
-                "width": g0.width,
-                "height": g0.height,
-                "loop": bool(spec.loop),
-                "direction": spec.direction,
+                "kind": entry_kind,
+                "is_static": is_static,
+                "width": w,
+                "height": h,
+                "loop": is_loop,
+                "direction": direction,
                 "frames": frame_payload,
                 "contact_diag": _file_to_b64(contact_p),
                 "silhouettes_diag": _file_to_b64(sil_p),
@@ -104,39 +180,54 @@ def build_9axis_blind_pack(
                 "clip_id": cid,
                 "presentation_index": idx + 1,
                 "entry_id": entry.get("id", cid),
+                "kind": entry_kind,
+                "is_static": is_static,
                 "candidate": entry.get("candidate", "unknown"),
                 "role": entry.get("role", "candidate"),
                 "run_id": entry.get("run_id", cid),
-                "spec_path": str(spec_p),
+                "spec_path": str(src_p),
             })
 
     cards_html: List[str] = []
     for rc in reviewer_clips:
         cid = rc["clip_id"]
         w, h = rc["width"], rc["height"]
+        is_static_scene = rc["kind"] == "scene" and rc["is_static"]
         axes_rows = []
         for ax_key, ax_label in HUMAN_AXES:
-            opts = (
-                '<option value="">-- select --</option>'
-                '<option value="5">5</option><option value="4">4</option>'
-                '<option value="3">3</option><option value="2">2</option>'
-                '<option value="1">1</option><option value="ABSTAIN">ABSTAIN</option>'
-            )
-            axes_rows.append(
-                f'<label class="ax-row"><span>{html.escape(ax_label)}</span>'
-                f'<select class="score-sel" data-clip="{cid}" data-axis="{ax_key}">{opts}</select></label>'
-            )
-        cards_html.append(f"""
-<div class="card" id="card_{cid}">
-  <div class="card-head">
-    <h2>{cid}</h2>
-    <div class="controls">
+            if ax_key == "animation_readability" and is_static_scene:
+                axes_rows.append(
+                    f'<label class="ax-row"><span>{html.escape(ax_label)} (Static Scene)</span>'
+                    f'<select class="score-sel" data-clip="{cid}" data-axis="{ax_key}" disabled>'
+                    f'<option value="NOT_APPLICABLE" selected>NOT_APPLICABLE</option></select></label>'
+                )
+            else:
+                opts = (
+                    '<option value="">-- select --</option>'
+                    '<option value="5">5</option><option value="4">4</option>'
+                    '<option value="3">3</option><option value="2">2</option>'
+                    '<option value="1">1</option><option value="ABSTAIN">ABSTAIN</option>'
+                )
+                axes_rows.append(
+                    f'<label class="ax-row"><span>{html.escape(ax_label)}</span>'
+                    f'<select class="score-sel" data-clip="{cid}" data-axis="{ax_key}">{opts}</select></label>'
+                )
+        controls_html = (
+            '<div class="controls"><span class="flbl">static scene (1f)</span></div>'
+            if is_static_scene
+            else f"""<div class="controls">
       <button onclick="togglePlay('{cid}', this)">Pause</button>
       <button onclick="toggleSlow('{cid}', this)">1.0x</button>
       <button onclick="stepFrame('{cid}', -1)">&lt;</button>
       <button onclick="stepFrame('{cid}', 1)">&gt;</button>
       <span class="flbl" id="lbl_{cid}"></span>
-    </div>
+    </div>"""
+        )
+        cards_html.append(f"""
+<div class="card" id="card_{cid}">
+  <div class="card-head">
+    <h2>{cid}</h2>
+    {controls_html}
   </div>
   <div class="stages">
     <div>
@@ -224,12 +315,13 @@ function drawClip(cid) {{
   cv1.clearRect(0, 0, c.width, c.height); cv1.drawImage(im, 0, 0, c.width, c.height);
   cvd.clearRect(0, 0, c.width * DATA.diag_scale, c.height * DATA.diag_scale);
   cvd.drawImage(im, 0, 0, c.width * DATA.diag_scale, c.height * DATA.diag_scale);
-  document.getElementById('lbl_' + cid).textContent = `f${{s.idx+1}}/${{c.frames.length}} (${{c.frames[s.idx].duration_ms}}ms)`;
+  const lbl = document.getElementById('lbl_' + cid);
+  if (lbl) lbl.textContent = `f${{s.idx+1}}/${{c.frames.length}} (${{c.frames[s.idx].duration_ms}}ms)`;
 }}
 function tickClip(cid) {{
   const s = state[cid];
   if (s.timer) clearTimeout(s.timer);
-  if (!s.playing) return;
+  if (!s.playing || s.clip.frames.length <= 1) return;
   const ms = Math.max(20, Math.round(s.clip.frames[s.idx].duration_ms / s.slow));
   s.timer = setTimeout(() => {{ s.idx = (s.idx + 1) % s.clip.frames.length; drawClip(cid); tickClip(cid); }}, ms);
 }}
@@ -255,7 +347,7 @@ function exportRatings() {{
     const row = {{}};
     DATA.axes.forEach(ax => {{
       const v = document.querySelector(`.score-sel[data-clip="${{c.clip_id}}"][data-axis="${{ax}}"]`).value;
-      if (v === 'ABSTAIN') row[ax] = 'ABSTAIN';
+      if (v === 'ABSTAIN' || v === 'NOT_APPLICABLE') row[ax] = v;
       else if (v !== '') row[ax] = parseInt(v, 10);
     }});
     row.notes = document.querySelector(`.notes-in[data-clip="${{c.clip_id}}"]`).value;

@@ -1,0 +1,2 @@
+layer fg_weapon
+rotate_part blade by 24 --self-only --over

@@ -12,12 +12,12 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v1.4.0; run `pytest -q` for the current test count)
+## What exists today (v1.5.0; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|
 | `anatomy.py` | M1 semantic part/joint specs (`pixelsmith-anatomy/1`), rig locks, containment & SHA-256 helpers |
-| `anim.py` | spec loading, frame resolution (key / in-between frames built by patching), sheet/GIF/contact/diff/JSON exports, `keys_only`, `STYLES`, `STYLE_CHECKS` |
+| `anim.py` | spec loading, frame resolution (key / in-between frames built by patching), sheet/GIF/contact/diff/JSON exports, `keys_only`, `STYLES`, `STYLE_CHECKS`, `--export-scale` |
 | `animlint.py` | animation checks, `reversal_frames`, `lint_png_frames` for loose PNG frames |
 | `aseprite_io.py` | binary `.aseprite` writer & importer (`import-aseprite`, `--aseprite`) |
 | `brief.py` | `brief.json` settings: set/ask/check/show/prompt/fill |
@@ -28,7 +28,9 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `dither.py` | Bayer matrix and material-aware ordered dithering helpers |
 | `export_layers.py` | M3-A layered export (`manifest.json` `pixelsmith-layer-manifest/1`) and 0px RGBA parity checks |
 | `game_workflows.py` | specialized checks for tilesets (`tile`), UI 9-slice (`ui`), parallax backgrounds (`bg`), and VFX (`vfx`) |
+| `gate.py` | unified read-only Definition-of-Done gate (`pixelsmith-gate-report/1`, `deliver`/`review` profiles, 12+ frame floor) |
 | `grid.py` | `.pgrid` indexed text format (one char per pixel, `.` transparent), `Grid`, `load_grid`, `region_text` rulers |
+| `inbetween.py` | eased key-to-key in-between drafter (`pixelsmith anim draft`) with parabolic arc lift & secondary lag |
 | `kinematics.py` | diagnostic-only 2-bone kinematics, 3-space foot-plant & half-open `[start, end)` contact helpers |
 | `layers.py` | M2 render layers, segments (`pixelsmith-layers/1`), underpainting contracts, isolated replay |
 | `lint.py` | static checks on one sprite (orphan pixels, fragments, near-duplicate colors) |
@@ -37,22 +39,27 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `motion_plan.py` | `pixelsmith-motion-plan/1` schema loading & validation |
 | `output_package.py` | OD-F 3-form output package builder & 9-check `pixelsmith package verify` |
 | `palette.py` | presets (`sweetie16`, `pico8`, `gameboy`, `1bit`), Lab nearest-color, palette extraction (heuristic) |
-| `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `layer`, `move_segment` |
+| `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `rotate_part`, `vfx_*`, `deform_clear`, `layer`, `move_segment` |
 | `profiles.py` | workflow routing (`pixelsmith plan route`) and complexity/escalation profiles |
 | `provenance.py` | per-pixel lineage tracking (`BuildOpTable`, MC-diff sheets, trace queries) |
-| `qa.py` | four-tier epistemic QA (`pixelsmith-qa-report/1`: Tier 1..4 + `INDETERMINATE` + overrides) |
+| `qa.py` | four-tier epistemic QA (`pixelsmith-qa-report/1`: Tier 1..4 + `INDETERMINATE` + overrides, anti-stiffness & depth QA) |
 | `qa_evidence.py` | annotated visual QA crop and overview generator (`--evidence-dir`) |
 | `ref_intel.py` | reference intelligence (`ref analyze`, `ref convert`, `ref pick`) |
 | `repair.py` | Level-1 layer scope locks & Level-2 `FrameSpec.base` DAG regression verification (`pixelsmith-repair-scope/1`) |
 | `retime.py` | rewrite `duration_ms` only: `--hold-extremes`, `--curve`, `--fps` |
 | `review_pack.py` | self-contained HTML look-round & scene review packs + hash-bound `acceptance.json` |
+| `rig25d.py` | 2.5D rig schema (`pixelsmith-rig25d/1`), 4 archetype presets, non-clamping IK, Z-buffered M2 emitter (`pixelsmith rig init|check|draft`) |
+| `rotate.py` | deterministic palette-locked pixel-art pivot rotation and joint seam welding (`rotate_part` / `rotate_segment`) |
 | `safety.py` | workspace trust-root boundary & isolated export session guards |
 | `scene.py` | declarative multi-layer scenes (`pixelsmith-scene/1`) and unified scene QA/build |
-| `templates.py` | animation templates (`idle walk run attack hurt death custom`), `scaffold()`, motion layer profiles |
+| `spec_compiler.py` | non-blocking EN/VI prompt compiler (`pixelsmith-work-order/1`, `pixelsmith spec compile|resolve`) |
+| `templates.py` | animation templates (`idle walk run jump attack attack_hero attack_enemy hurt death power_up custom`), `scaffold()`, 12+ frame defaults |
+| `vfx_ops.py` | deterministic attack/motion VFX primitives (`vfx_smear_arc`, `vfx_swoosh`, `vfx_impact`, `vfx_dust`, `vfx_clear`) |
 | `visual_plan.py` | 9-domain visual coherence plans (`pixelsmith-visual-plan/1`) and master acceptance gate |
 
 Other pieces: `skills/pixelsmith/` (`SKILL.md` <= 110 lines plus `references/`), `unity/` (gitignored local C# importer files),
-`examples/` (`slime/`, `player/`, `player_rigged/`, `tree_enemy/`, `tree_enemy_remediated/`, `cyberpunk_neon_background/`, `golden_hour_valley/`, `greenhouse_demo/`), `evals/` (synthetic corpus `corpus/`, benchmark v3 registry & runner in `evals/benchmark_v3/`, `blind_pack.py`, `collect.py`, `score_ratings.py`),
+`examples/` (`slime/`, `player/`, `player_rigged/`, `tree_enemy/`, `tree_enemy_remediated/`, `cyberpunk_neon_background/`, `golden_hour_valley/`, `greenhouse_demo/`, `clockwork_console_demo/`),
+`evals/` (synthetic corpora `corpus/` including `held_out/` & `held_out_v15/`, `short_prompt_cases.json`, `short_prompt_bench.py`, `blind_pack.py`, `blind_pack_9axis.py`, `score_9axis.py`, `collect.py`, `score_ratings.py`, `benchmark_v3/`),
 `tests/`, `.github/workflows/ci.yml` and `release.yml`.
 
 Animation lint codes: `redraw-suspected baseline-moved sliding silhouette-drift flicker duplicate-frame loop-duplicate loop-seam
@@ -101,8 +108,8 @@ proves little about whether it looks better (Goodhart's law). Nobody has yet wat
 
 ## Known gaps and open problems
 
-- No published blind human 9-axis visual evaluation of live agent runs yet (`evals/corpus/` holds synthetic calibration/held-out fixtures; `evals/benchmark_v3/` holds partially unmaterialized stubs).
-- Procedural motion operators (`motion_ops.py`), Choreo V1 (`choreo.py`), and derived offline kinematic/contact diagnostics (`kinematics.py`) exist, while automatic multi-bone solving and interval-scoped contacts remain outside closed V1 schemas.
+- No published blind human 9-axis visual evaluation of live agent runs yet (`evals/corpus/` including `held_out_v15/` holds synthetic calibration/held-out fixtures, `evals/short_prompt_bench.py` is offline deterministic, and `evals/benchmark_v3/` holds partially unmaterialized stubs).
+- Procedural motion operators (`motion_ops.py`), Choreo V1 (`choreo.py`), derived offline kinematic/contact diagnostics (`kinematics.py`), and 2.5D Z-buffered rig presets (`rig25d.py`) exist, while automatic whole-body IK solving across arbitrary custom rigs and interval-scoped contacts remain outside closed V1 schemas.
 - `--despeckle` is blunt; palette extraction is heuristic; the Unity C# importer is uncompiled in Python-only CI; live Aseprite CLI round-trip verification requires external `aseprite` binary.
 - Thresholds (`max_changed_ratio`, `silhouette_tolerance`, `ease_hold_factor`, etc.) should be tested with positive and negative fixtures before hardening into gates.
 - Brief fields `init_image.*`, `general.output`, `general.advanced.*` and `animation.fps` are advisory/metadata unless explicitly consumed by the command invoked.

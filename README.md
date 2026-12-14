@@ -3,7 +3,7 @@
 **Engine-agnostic AI pixel-art production CLI and agent skill for designing, animating, validating, and exporting crisp sprites and editable multi-layer `.aseprite` / Unity projects.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.4.0-brightgreen)
+![version](https://img.shields.io/badge/version-1.5.0-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![export](https://img.shields.io/badge/output-Form%20A%20%7C%20Form%20B%20%7C%20Form%20C%20.aseprite-orange)
@@ -26,10 +26,10 @@
 
 ## How Pixelsmith Works
 
-1. **Plan & Lock Contracts:** Capture intent in `brief.json` and `visual_plan.json` (palette, depth planes, materials, attachments, and lighting rules).
-2. **Author & Animate Deterministically:** Paint or clean master `.pgrid` sprites, rig multi-layer characters (`anatomy.json` + verified underpainting in `layers.json`), or compose multi-layer scenes (`scene.json`) with shared spatial wind/water fields, RK4 spring physics, depth-occluded lighting, cast shadows, planar reflections, and anchored Bayer dithering.
-3. **Validate & Repair:** Run 4-tier hybrid QA (`QA-1`..`QA-7`) for deterministic invariants, motion-coverage integrity, and temporal churn/A-B-A diagnostics, backed by nearest-neighbor `--evidence-dir` crops, HTML review packs, pixel-lineage `trace`, and bounded `repair`.
-4. **Export Verified Three-Form Packages:** Every build outputs **Form A** (native PNG, GIF, APNG, spritesheet), **Form B** (independent per-layer PNGs + SHA-256 `manifest.json`), and **Form C** (native editable multi-layer `.aseprite`) verified via `pixelsmith package verify`.
+1. **Compile Intent & Lock Contracts:** Compile EN/VI prompts into non-blocking `work_order.json` deliverables via `pixelsmith spec compile` / `spec resolve` (enforcing `12+` frames, `volumetric_2d`, HD native downscaling, and Aseprite handoff-only policy), then lock `brief.json` and `visual_plan.json`.
+2. **Author, Draft & Rig Deterministically:** Paint or clean master `.pgrid` sprites, scaffold `12+` frame animations (`anim new --with-contracts`), draft eased key-to-key in-betweens (`anim draft`), rotate limbs (`rotate_part`), stamp ephemeral combat VFX (`vfx_*`), or rasterize 2.5D articulated rigs (`rig init` / `rig draft`) and multi-layer scenes (`scene.json`).
+3. **Validate & Gate Delivery:** Run 4-tier hybrid QA (`QA-1`..`QA-7`) including whole-body anti-stiffness, 3D depth/ground-contact, `--evidence-dir` crops, HTML review packs, and the read-only Definition-of-Done gate (`pixelsmith gate --profile deliver`).
+4. **Export Verified Three-Form Packages:** Every build outputs **Form A** (native `1x` PNG, GIF, APNG, spritesheet + optional `--export-scale K` sidecars), **Form B** (independent per-layer PNGs + SHA-256 `manifest.json`), and **Form C** (native editable multi-layer `.aseprite`) verified via `pixelsmith package verify`.
 
 ---
 
@@ -136,15 +136,19 @@ cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
 ### Core CLI Flow
 
 ```bash
-# Project & visual contract
+# Compile natural-language prompt or initialize project & visual contract
+pixelsmith spec compile "Create a knight with walk and a 1920x1080 village scene" -o work_order.json --non-interactive
 pixelsmith init . --palette sweetie16 --size 32x32 --ppu 32
 pixelsmith brief init && pixelsmith plan init --brief brief.json --style style.json -o visual_plan.json
 pixelsmith plan check visual_plan.json --strict
 
-# Clean/inspect master sprite & animate via patches
+# Clean/inspect master sprite, draft 12+f animation or 2.5D rig, and run DoD gate
 pixelsmith clean raw_ref.png -o sprites/hero.pgrid --brief brief.json
-pixelsmith anim new idle --brief brief.json --master sprites/hero.pgrid --out anims/idle
-pixelsmith anim build anims/idle/spec.json && pixelsmith anim lint anims/idle/spec.json --style smooth
+pixelsmith anim new idle --brief brief.json --master sprites/hero.pgrid --out anims/idle --with-contracts
+pixelsmith anim draft anims/idle/spec.json --curve ease-in-out --arc-lift 2
+pixelsmith anim build anims/idle/spec.json --export-scale 4 && pixelsmith anim lint anims/idle/spec.json --style smooth
+pixelsmith rig init hero_rig.json --archetype humanoid && pixelsmith rig draft hero_rig.json --action attack --out anims/attack
+pixelsmith gate anims/idle/spec.json --profile deliver --report VALIDATION_REPORT.md
 
 # Build multi-layer scene, run QA + review pack, verify three-form package
 pixelsmith scene build examples/clockwork_console_demo/scene.json -o out/clockwork --apng --sheet --qa
@@ -160,12 +164,12 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 
 | Command | Purpose |
 |---|---|
-| `init`, `brief`, `plan`, `palette`, `ref` | Initialize project style, briefs, 9-domain `visual_plan.json`, palettes, and references |
+| `init`, `spec`, `brief`, `plan`, `palette`, `ref` | Initialize project style, compile prompts (`spec compile` / `resolve`), manage briefs, 9-domain `visual_plan.json`, palettes, and references |
 | `clean`, `to-grid`, `from-grid`, `patch`, `show`, `lint`, `diff` | Convert, clean, inspect, lint, and coordinate-patch `.pgrid` sprites |
-| `anim`, `motion`, `choreo` | Scaffold/build/retime/lint `.patch` animations, bake procedural motion, generate choreography & review packs |
+| `anim`, `motion`, `choreo`, `rig` | Scaffold/draft/build/retime/lint `12+`f `.patch` animations (`anim draft`), bake procedural motion, manage choreography, and init/check/draft `pixelsmith-rig25d/1` rigs |
 | `anatomy`, `layers` | Rig multi-part `anatomy.json` locks and verify `layers.json` underpainting & 5-panel previews |
-| `scene check / build`, `package verify`, `import-aseprite` | Build & verify `pixelsmith-scene/1` Form A/B/C `.aseprite` packages and import `.aseprite` files |
-| `qa`, `trace`, `repair` | Unified 4-tier QA with `--evidence-dir` crops, pixel provenance tracing, and bounded repair checks |
+| `scene check / build`, `package verify`, `import-aseprite` | Build & verify `pixelsmith-scene/1` Form A/B/C `.aseprite` packages (with optional `--export-scale`) and import `.aseprite` files |
+| `qa`, `gate`, `trace`, `repair` | Unified 4-tier QA with `--evidence-dir` crops, read-only Definition-of-Done `gate`, pixel provenance tracing, and bounded repair checks |
 | `tile check`, `bg check`, `ui check`, `vfx check` | Domain validators for tilesets, parallax depth separation, nine-slice UI contrast, and VFX ramps |
 
 ---

@@ -1,0 +1,71 @@
+{
+  "schema": "pixelsmith-short-prompt-cases/1",
+  "notes": "Task 10 offline Short vs Long prompt compilation cases T1-T5 (with verbatim bilingual T5).",
+  "cases": [
+    {
+      "id": "T1",
+      "title": "Locomotion character (idle + walk)",
+      "short": "Create a 32x32 knight with idle and walk animations.",
+      "long": "Create a 32x32 side-view knight character in sweetie16 palette with selective outline, smooth 12-frame idle breathing and 12-frame walk cycle animations.",
+      "expected": {
+        "deliverable_kinds": ["character_sprite"],
+        "animations": ["idle", "walk"],
+        "min_character_frames": 12,
+        "aseprite_policy": "local_only"
+      }
+    },
+    {
+      "id": "T2",
+      "title": "Hero action character (run + jump + attack)",
+      "short": "Create a warrior with run, jump, and attack animations.",
+      "long": "Create a 48x48 side-view warrior character using sweetie16 palette and selective outline with snappy 12-frame run, 12-frame jump, and 12-frame sword attack animations.",
+      "expected": {
+        "deliverable_kinds": ["character_sprite"],
+        "animations": ["run", "jump", "attack"],
+        "min_character_frames": 12,
+        "aseprite_policy": "local_only"
+      }
+    },
+    {
+      "id": "T3",
+      "title": "Enemy boss multi-action (idle + attack + death)",
+      "short": "Make a 64x64 goblin boss enemy with idle, attack, and death.",
+      "long": "Make a 64x64 side-view goblin enemy boss in sweetie16 palette with selective outline, smooth 12-frame idle, 16-frame attack, and 14-frame death animations.",
+      "expected": {
+        "deliverable_kinds": ["enemy_sprite"],
+        "animations": ["idle", "attack", "death"],
+        "min_character_frames": 12,
+        "aseprite_policy": "local_only"
+      }
+    },
+    {
+      "id": "T4",
+      "title": "HD animated/layered background scene (1920x1080 -> 480x270 @ 4x)",
+      "short": "Create a 1920x1080 forest village background scene.",
+      "long": "Create a 1920x1080 layered forest village background scene with atmospheric depth separation, ground contact shadows, sweetie16 palette, and 4x export scale.",
+      "expected": {
+        "deliverable_kinds": ["scene_background"],
+        "animations": [],
+        "scene_native_size": [480, 270],
+        "scene_export_scale": 4,
+        "scene_target_export_size": [1920, 1080],
+        "aseprite_policy": "local_only"
+      }
+    },
+    {
+      "id": "T5",
+      "title": "Bilingual EN/VI swordsman + HD village scene + Aseprite handoff-only",
+      "short": "Kết nối MCP Aseprite, sử dụng Pixelsmith Skill, tạo kiếm sĩ với run, idle, attack, die, mỗi animation ít nhất 8 frame; đồng thời tạo một cảnh làng quê 1920×1080.",
+      "long": "Connect to MCP Aseprite, use Pixelsmith Skill locally and export via Aseprite handoff only: create a 48x48 side-view swordsman character in sweetie16 palette with selective outline and smooth run, idle, attack, and die animations (at least 12 frames each); also create a 1920x1080 village scene background at 480x270 native resolution with 4x export scale.",
+      "expected": {
+        "deliverable_kinds": ["character_sprite", "scene_background"],
+        "animations": ["run", "idle", "attack", "death"],
+        "min_character_frames": 12,
+        "scene_native_size": [480, 270],
+        "scene_export_scale": 4,
+        "scene_target_export_size": [1920, 1080],
+        "aseprite_policy": "handoff_only"
+      }
+    }
+  ]
+}
