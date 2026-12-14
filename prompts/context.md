@@ -12,7 +12,7 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v1.3.0; run `pytest -q` for the current test count)
+## What exists today (v1.4.0; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|

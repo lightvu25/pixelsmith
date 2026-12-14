@@ -3,7 +3,7 @@
 **Engine-agnostic AI pixel-art production CLI and agent skill for designing, animating, validating, and exporting crisp sprites and editable multi-layer `.aseprite` / Unity projects.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.3.0-brightgreen)
+![version](https://img.shields.io/badge/version-1.4.0-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![export](https://img.shields.io/badge/output-Form%20A%20%7C%20Form%20B%20%7C%20Form%20C%20.aseprite-orange)

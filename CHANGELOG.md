@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.0
+
+Diagnostic character kinematics, key-pose acceptance scope separation, motion QA parity fixes, and native-1x 9-axis blind human evaluation tooling.
+
+- **Diagnostic Two-Bone Kinematics & Contact Analysis (`kinematics.py`)**: Added opt-in diagnostic-only analytical 2-bone solver (no silent clamping, explicit singular/unreachable/degenerate handling, requested vs. effective override residuals), source-bound landmark registration & staleness validation, three-space (`ground`/`root`/`canvas`) half-open `[start_frame, end_frame)` foot-plant checks, and temporal contact-interval checks; registered `pixelsmith.kinematics` in `scripts/build_release.py`.
+- **Key-Pose Acceptance Gate & Separate Diagnostic Review Overlay (`review_pack.py`, `anim.py`, `cli.py`)**: Added `KEYS_ONLY_EVALUATION_SCOPE = "keys_only_gate"` with `expected_scope` enforcement in `verify_acceptance()` (`acceptance-scope-mismatch`, `is_complete_animation_acceptance`), `pixelsmith choreo review-pack --keys-only`, `pixelsmith choreo verify-acceptance --expected-scope`, and separate `*_kinematic_diag.png` review-pack overlays leaving production frame pixels unchanged.
+- **Motion QA Parity Fix (`cli.py`)**: Wired `grip_contracts` from `choreo["motion_contract"]["grip_contacts"]` into `pixelsmith motion check`, achieving bit-exact Tier-2 JSON parity with `pixelsmith qa`.
+- **Native-1x 9-Axis Blind Human Eval Tooling (`evals/blind_pack_9axis.py`, `evals/score_9axis.py`)**: Added standalone offline native-`1x` blind 9-axis HTML review pack generator (separate private key output, zero candidate leaks, zero external CDN dependencies) and non-collapsing 9-axis aggregator (minimum 3 independent non-author reviewers, `4.0` floor, `INDETERMINATE` on missing/`ABSTAIN`, calibration anchor excluded from candidate medians/denominators), preserving existing `evals/blind_pack.py` and `evals/score_ratings.py`.
+- **Skill, Prompts & Repo Hygiene (`skills/pixelsmith/references/anatomy-and-layers.md`, `prompts/`, `.gitignore`)**: Documented `choreo review-pack --keys-only`, updated prompt context (`prompts/context.md`, `prompts/1-plan.md`, rebuilt `prompts/MEGA-PROMPT.md`), and updated `.gitignore` so local blind review packs, ratings, and internal planning artifacts stay untracked.
+- **Compatibility & Preview Status**: Existing M1 (`pixelsmith-anatomy/1`), M2 (`pixelsmith-layers/1`), and Choreography V1 (`pixelsmith-choreography/1`) schemas and M1/M2 rendering remain unchanged; `kinematics.py` is diagnostic-only; Tier-4 blind human visual scoring and held-out generalization evaluations remain pending human review.
+
 ## 1.3.0
 
 Spatial motion intelligence, depth-aware scene lighting/shadows/reflections, temporal scene QA & interactive scene review packs, and the upgraded natural-motion agent skill.

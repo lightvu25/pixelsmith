@@ -27,7 +27,7 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v1.3.0; run `pytest -q` for the current test count)
+## What exists today (v1.4.0; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|
@@ -142,7 +142,7 @@ trusting the author's taste. Also make sure the settings file (the brief) and th
 
 Candidate areas (you must evaluate them, then choose a coherent subset; do not plan to do everything):
 
-- **A. Audit and harden the current version (v1.3.0).** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
+- **A. Audit and harden the current version (v1.4.0).** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
 - **B. In-between assistance.** Tooling that drafts in-betweens (for example eased fractional part offsets rounded in a pixel-art-aware way, row resampling for squash and stretch, a lag/overlap helper) so smoothness no longer depends entirely on the agent's hand-written patches.
 - **C. Better motion analysis.** Per-part or per-region motion instead of one whole-sprite centroid; detect pops, jitter, and arcs.
 - **D. Evaluation.** Make the evals protocol runnable end to end, with a labelled corpus and a way to compare checks against blind human ratings.
