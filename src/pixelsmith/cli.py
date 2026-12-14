@@ -1426,8 +1426,12 @@ def cmd_ref_convert(a: argparse.Namespace) -> int:
 
 
 def cmd_ref_pick(a: argparse.Namespace) -> int:
-    idx_p = a.index or str(Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md")
-    res = pick_visual_references(a.task, index_path=idx_p, max_results=a.max)
+    from .ref_intel import _default_visual_index_path
+
+    idx_p = a.index or _default_visual_index_path()
+    if idx_p is None:
+        idx_p = Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md"
+    res = pick_visual_references(a.task, index_path=str(idx_p), max_results=a.max)
     if a.json:
         _print(json.dumps(res, indent=2))
     else:

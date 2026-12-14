@@ -262,3 +262,17 @@ def test_knowledge_to_capability_doc_check_linkage():
     # Also verify SKILL.md stays <= 110 lines
     skill_lines = (ROOT / "skills" / "pixelsmith" / "SKILL.md").read_text(encoding="utf-8").splitlines()
     assert len(skill_lines) <= 110, f"SKILL.md exceeded 110-line cap ({len(skill_lines)} lines)"
+
+
+def test_default_visual_index_path_cwd_fallback_for_non_editable_installs(tmp_path: Path, monkeypatch):
+    """Non-editable wheel installs in site-packages resolve skills/pixelsmith/references/visual-index.md from cwd ancestors."""
+    import pixelsmith.ref_intel as ref_intel_mod
+
+    fake_pkg = tmp_path / "venv" / "Lib" / "site-packages" / "pixelsmith" / "ref_intel.py"
+    fake_pkg.parent.mkdir(parents=True, exist_ok=True)
+    fake_pkg.write_text("# stub\n", encoding="utf-8")
+
+    monkeypatch.setattr(ref_intel_mod, "__file__", str(fake_pkg))
+    monkeypatch.chdir(ROOT / "tests")
+    resolved = ref_intel_mod._default_visual_index_path()
+    assert resolved == (ROOT / "skills" / "pixelsmith" / "references" / "visual-index.md").resolve()

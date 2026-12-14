@@ -178,7 +178,7 @@ def _resolve_flat_master(
         if os.path.isabs(master_rel):
             cand = Path(master_rel)
         else:
-            validate_rel_posix_syntax(master_rel, max_leading_up=2, err_cls=SpecError)
+            validate_rel_posix_syntax(master_rel, max_leading_up=32, err_cls=SpecError)
             cand = res_dir_flat / master_rel
         cand_abs = Path(os.path.abspath(cand))
         cur = cand_abs

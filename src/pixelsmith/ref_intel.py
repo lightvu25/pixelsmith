@@ -688,8 +688,15 @@ def pick_visual_references(
 
 
 def _default_visual_index_path() -> Optional[Path]:
-    cand = Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md"
-    return cand if cand.is_file() else None
+    pkg_cand = Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md"
+    if pkg_cand.is_file():
+        return pkg_cand
+    cwd = Path.cwd().resolve()
+    for base in (cwd, *cwd.parents):
+        cand = base / "skills" / "pixelsmith" / "references" / "visual-index.md"
+        if cand.is_file():
+            return cand
+    return None
 
 
 _L1_CATEGORY_RULES: Dict[str, Tuple[str, str]] = {

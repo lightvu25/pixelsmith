@@ -300,3 +300,13 @@ def test_custom_smooth_variable_frames_and_brief_inbetweens_preserved(tmp_path: 
     sp_b = json.loads((out_b / "spec.json").read_text(encoding="utf-8"))
     assert len(sp_b["frames"]) == 18
 
+
+def test_standalone_deep_same_drive_relpath_master_loads_cleanly(tmp_path: Path, block_master: Path):
+    """Standalone flat specs outside a repo load valid non-symlink same-drive master >2 '..' levels up."""
+    deep_out = tmp_path / "a" / "b" / "c" / "d" / "out"
+    scaffold("deep_idle", "idle", str(block_master), str(deep_out), with_contracts=True)
+    raw = json.loads((deep_out / "spec.json").read_text(encoding="utf-8"))
+    assert str(raw["master"]).startswith("../../../../")
+    sp = load_spec(str(deep_out / "spec.json"))
+    assert sp.motion_plan_spec is not None
+

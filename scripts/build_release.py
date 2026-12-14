@@ -181,7 +181,7 @@ def build_wheel(
         stale.unlink()
 
     build_probe = subprocess.run(
-        [sys.executable, "-c", "import build"],
+        [sys.executable, "-c", "import build.__main__"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
