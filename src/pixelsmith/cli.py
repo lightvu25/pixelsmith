@@ -48,6 +48,7 @@ from .choreo import (
 )
 from .export_layers import verify_standalone_manifest
 from .grid import Grid, GridError, load_grid
+from .inbetween import draft_inbetweens
 from .layers import (
     LayerError,
     check_layers_f0,
@@ -542,6 +543,26 @@ def cmd_anim_retime(a: argparse.Namespace) -> int:
     _print("before: " + " ".join(str(v) for v in res["before"]) + f"  (total {sum(res['before'])}ms)")
     _print("after:  " + " ".join(str(v) for v in res["after"]) + f"  (total {sum(res['after'])}ms)")
     _print("(dry run, nothing written)" if a.dry_run else f"updated {a.spec}")
+    return 0
+
+
+def cmd_anim_draft(a: argparse.Namespace) -> int:
+    rep = draft_inbetweens(
+        a.spec,
+        curve=a.curve,
+        arc_lift_px=a.arc_lift,
+        overwrite=bool(a.overwrite),
+        workspace_root=getattr(a, "workspace_root", None),
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"drafted {rep['drafted_count']} in-between(s) "
+            f"(skipped_nonempty={rep['skipped_nonempty']}, curve={rep['curve']}, arc_lift_px={rep['arc_lift_px']})"
+        )
+        for d in rep["diagnostics"]:
+            _print(f"{d['level'].upper()} [{d['code']}] {d['message']}")
     return 0
 
 
@@ -1971,6 +1992,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--total-ms", type=float, help="total time of the eased segment (default: keep it)")
     x.add_argument("--dry-run", action="store_true")
     x.set_defaults(func=cmd_anim_retime)
+    x = asub.add_parser("draft", help="populate unfilled in-between patches between key poses")
+    x.add_argument("spec")
+    x.add_argument("--curve", choices=list(CURVES), default="ease-in-out", help="easing curve across each gap")
+    x.add_argument("--arc-lift", type=int, default=0, metavar="PX", help="parabolic vertical arc lift in pixels at midpoint")
+    x.add_argument("--overwrite", action="store_true", help="overwrite non-empty in-between patches")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_draft)
     x = asub.add_parser("lint", help="consistency checks across frames")
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")
