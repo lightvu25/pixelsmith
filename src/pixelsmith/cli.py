@@ -1323,7 +1323,7 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
     qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
     if choreo is not None:
-        ch_rep = evaluate_choreo_qa(choreo, spec, all_frames)
+        ch_rep = evaluate_choreo_qa(choreo, spec, all_frames, op_table=op_table)
         seen_ch = {
             (str(f.get("tier") or ""), str(f.get("code") or ""), f.get("frame"), str(f.get("message") or ""))
             for f in qa_rep["findings"]

@@ -1819,10 +1819,10 @@ def _part_mask_on_resolved_frame(rf: ResolvedFrame, part_idx: int, spec: AnimSpe
     if rf.m2_state is not None and spec.layers_spec is not None:
         m = np.zeros((rf.grid.height, rf.grid.width), dtype=bool)
         for ld in spec.layers_spec.vis_layers_desc:
-            m |= rf.m2_state.layer_parts[ld.id] == part_idx
+            m |= (rf.m2_state.layer_parts[ld.id] == part_idx) & (rf.m2_state.layer_colors[ld.id] >= 0)
         return m
     if rf.m1_state is not None:
-        return rf.m1_state.part_grid == part_idx
+        return (rf.m1_state.part_grid == part_idx) & (rf.grid.data >= 0)
     return np.zeros((rf.grid.height, rf.grid.width), dtype=bool)
 
 
@@ -1925,11 +1925,24 @@ def _did_part_articulate(
                 moved = True
         if int((m0 ^ mk).sum()) >= max(4, int(area0 * 0.03)):
             moved = True
-        inter = m0 & mk
-        if inter.any():
-            internal_diff = int((rf.grid.data[inter] != f0.grid.data[inter]).sum())
-            if internal_diff >= max(4, int(area0 * 0.04)):
-                moved = True
+        if rf.m2_state is not None and f0.m2_state is not None and spec.layers_spec is not None:
+            internal_diff = 0
+            for ld in spec.layers_spec.vis_layers_desc:
+                inter_l = (
+                    (f0.m2_state.layer_parts[ld.id] == pidx)
+                    & (rf.m2_state.layer_parts[ld.id] == pidx)
+                    & (f0.m2_state.layer_colors[ld.id] >= 0)
+                    & (rf.m2_state.layer_colors[ld.id] >= 0)
+                )
+                if inter_l.any():
+                    internal_diff += int(
+                        (rf.m2_state.layer_colors[ld.id][inter_l] != f0.m2_state.layer_colors[ld.id][inter_l]).sum()
+                    )
+        else:
+            inter = m0 & mk
+            internal_diff = int((rf.grid.data[inter] != f0.grid.data[inter]).sum()) if inter.any() else 0
+        if internal_diff >= max(4, int(area0 * 0.04)):
+            moved = True
 
     total_travel = sum(
         math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
@@ -2166,7 +2179,7 @@ def _evaluate_high_frame_static_inflation(
     max_step_px = max((int((nv_grids[i].data != nv_grids[i - 1].data).sum()) for i in range(1, len(nv_grids))), default=0)
     max_vs_f0_px = max((int((nv_grids[i].data != nv_grids[0].data).sum()) for i in range(1, len(nv_grids))), default=0)
     px_floor = max(4, int(0.015 * op0))
-    if (not bbox_changed) and (max_step_px < px_floor or max_vs_f0_px < px_floor):
+    if (not bbox_changed) and max_vs_f0_px < px_floor:
         return [{
             "level": "warn",
             "tier": "tier3_heuristics",
@@ -2178,7 +2191,7 @@ def _evaluate_high_frame_static_inflation(
             "threshold_px": px_floor,
             "message": (
                 f"{spec.name!r}: {len(frames)}-frame non-idle animation has zero silhouette bbox change "
-                f"and trivial pixel churn (max_step={max_step_px}px, max_vs_f0={max_vs_f0_px}px < floor {px_floor}px over {op0}px sprite)."
+                f"and trivial net pixel displacement (max_vs_f0={max_vs_f0_px}px < floor {px_floor}px over {op0}px sprite; max_step={max_step_px}px)."
             ),
         }]
     return []
@@ -2235,8 +2248,10 @@ def check_receding_limb_contrast(
     candidate_pairs: List[Tuple[str, str]] = []
     for pname in non_vfx:
         m_of = anatomy_spec.parts[pname].mirror_of
-        if m_of and m_of in anatomy_spec.part_to_idx and pname < m_of:
-            candidate_pairs.append((pname, m_of))
+        if m_of and m_of in anatomy_spec.part_to_idx and m_of != pname:
+            pair = (min(pname, m_of), max(pname, m_of))
+            if pair not in candidate_pairs:
+                candidate_pairs.append(pair)
     by_base: Dict[str, List[Tuple[str, str]]] = {}
     for pname in non_vfx:
         parsed = _paired_limb_base(pname)
@@ -2244,9 +2259,9 @@ def check_receding_limb_contrast(
             by_base.setdefault(parsed[1], []).append((parsed[0], pname))
     for grp in by_base.values():
         if len(grp) == 2 and grp[0][0] != grp[1][0]:
-            a, b = sorted((grp[0][1], grp[1][1]))
-            if (a, b) not in seen_pairs and (a, b) not in candidate_pairs:
-                candidate_pairs.append((a, b))
+            pair = (min(grp[0][1], grp[1][1]), max(grp[0][1], grp[1][1]))
+            if pair not in candidate_pairs:
+                candidate_pairs.append(pair)
 
     for pa, pb in candidate_pairs:
         key = (min(pa, pb), max(pa, pb))

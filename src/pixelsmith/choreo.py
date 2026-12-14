@@ -432,6 +432,8 @@ def evaluate_choreo_qa(
     choreo: Dict[str, Any],
     spec: AnimSpec,
     frames: Sequence[ResolvedFrame],
+    *,
+    op_table: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Evaluate Choreography V1 motion contracts (Tier 2 + Tier 3) without hardcoding to any rig."""
     anat = spec.anatomy_spec
@@ -635,7 +637,7 @@ def evaluate_choreo_qa(
                     ),
                 })
 
-    findings.extend(evaluate_whole_body_and_action_qa(spec, frames, choreo=choreo))
+    findings.extend(evaluate_whole_body_and_action_qa(spec, frames, choreo=choreo, op_table=op_table))
     t2_fails = [f for f in findings if f["tier"] == "tier2_contracts"]
     t3_warns = [f for f in findings if f["tier"] == "tier3_heuristics"]
     return {

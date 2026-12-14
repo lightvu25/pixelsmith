@@ -718,6 +718,59 @@ class _PosixPinnedExportSession:
                 except OSError:
                     pass
 
+    def prune_export_scale_dirs(self, keep_name: Optional[str] = None) -> List[str]:
+        """Remove stale `export_<K>x/` directories inside pinned root (safe against symlinks)."""
+        root_fd = self._dir_fds[()]
+        if not hasattr(os, "listdir"):
+            return []
+        try:
+            entries = os.listdir(root_fd)
+        except (OSError, TypeError, NotImplementedError):
+            return []
+        o_dir = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        removed: List[str] = []
+
+        def _rmdir_tree_at(parent_fd: int, dname: str) -> None:
+            try:
+                dfd = os.open(dname, o_dir, dir_fd=parent_fd)
+            except FileNotFoundError:
+                return
+            except OSError as exc:
+                if exc.errno in _POSIX_ESCAPE_ERRNOS:
+                    raise SpecError(
+                        f"path-escapes-trusted-root: symlink/non-dir at {dname!r}",
+                        code="path-escapes-trusted-root",
+                    ) from exc
+                raise
+            try:
+                for child in sorted(os.listdir(dfd)):
+                    st_c = os.stat(child, dir_fd=dfd, follow_symlinks=False)
+                    if stat.S_ISLNK(st_c.st_mode):
+                        raise SpecError(
+                            f"path-escapes-trusted-root: symlink inside {dname!r}",
+                            code="path-escapes-trusted-root",
+                        )
+                    if stat.S_ISDIR(st_c.st_mode):
+                        _rmdir_tree_at(dfd, child)
+                    else:
+                        os.unlink(child, dir_fd=dfd)
+            finally:
+                os.close(dfd)
+            os.rmdir(dname, dir_fd=parent_fd)
+
+        for name in sorted(entries):
+            if not re.fullmatch(r"export_\d+x", name) or name == keep_name:
+                continue
+            try:
+                st = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                continue
+            _rmdir_tree_at(root_fd, name)
+            removed.append(name)
+        return removed
+
     def _read_rel_bytes(self, rel_posix: str) -> bytes:
         segs = validate_rel_posix_syntax(rel_posix, max_leading_up=0, err_cls=SpecError)
         cur_fd = self._dir_fds[()]

@@ -259,10 +259,49 @@ def test_frozen_torso_and_single_limb_only_motion_vs_whole_body_participation(tm
     # Carve-out 1: body_participation_min == 0.0 exempts both
     ch_zero = copy.deepcopy(ch_bad)
     ch_zero["motion_contract"]["body_participation_min"] = 0.0
-    cre_zero = evaluate_choreo_qa(ch_zero, sp_bad, fr_bad)
+    cre_zero = evaluate_choreo_qa(ch_zero, sp_bad, fr_bad, op_table=ot_bad)
     assert cre_zero["tier2_state"] == "PASS", cre_zero["findings"]
     qa_zero = evaluate_anim_qa(sp_bad, fr_bad, op_table=ot_bad, choreo=ch_zero)
     assert not any(f["code"] in ("frozen-torso-in-active-motion", "single-limb-only-motion") for f in qa_zero["findings"])
+
+    # Occlusion regression (Important 1): M2 higher-z arm_r (z=20) swings over frozen torso (z=10)
+    occ_dir = ws_bad / "anims" / "walk_occluded_torso"
+    occ_dir.mkdir(parents=True)
+    occ_frames = [{"id": "f0", "base": "master", "duration_ms": 110, "kind": "key"}]
+    occ_beats = [{"frame_id": "f0", "phase": "neutral"}]
+    for fi in range(1, 12):
+        fid = f"f{fi}"
+        dx_arm = -3 if fi % 2 == 1 else 0
+        dx_leg = 1 if fi % 2 == 1 else 0
+        lines = []
+        if dx_arm or dx_leg:
+            lines.append("layer fg_limbs")
+            if dx_arm:
+                lines.append(f"move_part arm_r by {dx_arm},0 --self-only")
+            if dx_leg:
+                lines.append(f"move_part leg_r by {dx_leg},0 --self-only")
+            if dx_leg:
+                lines.append("layer bg_limbs")
+                lines.append(f"move_part leg_l by {-dx_leg},0 --self-only")
+        else:
+            lines.append("# hold")
+        (occ_dir / f"{fid}.patch").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        occ_frames.append({"id": fid, "base": "f0", "patch": f"{fid}.patch", "duration_ms": 100, "kind": "key"})
+        occ_beats.append({"frame_id": fid, "phase": ["anticipation", "strike", "recovery", "neutral"][(fi - 1) % 4]})
+    occ_choreo = copy.deepcopy(json.loads((sp_bad_p.parent / "choreography.json").read_text(encoding="utf-8")))
+    occ_choreo["beats"] = occ_beats
+    (occ_dir / "choreography.json").write_text(json.dumps(occ_choreo, indent=2), encoding="utf-8")
+    occ_spec = json.loads(sp_bad_p.read_text(encoding="utf-8"))
+    occ_spec["frames"] = occ_frames
+    (occ_dir / "spec.json").write_text(json.dumps(occ_spec, indent=2), encoding="utf-8")
+
+    sp_occ = load_spec(str(occ_dir / "spec.json"), workspace_root=str(ws_bad))
+    fr_occ, ot_occ = resolve_frames_with_trace(sp_occ)
+    ch_occ = load_choreography(occ_dir / "choreography.json", anatomy_spec=sp_occ.anatomy_spec, valid_frame_ids={f.spec.id for f in fr_occ})
+    qa_occ = evaluate_anim_qa(sp_occ, fr_occ, op_table=ot_occ, choreo=ch_occ)
+    assert "frozen-torso-in-active-motion" in {f["code"] for f in qa_occ["findings"] if f["tier"] == "tier2_contracts"}
+    cre_occ = evaluate_choreo_qa(ch_occ, sp_occ, fr_occ, op_table=ot_occ)
+    assert "frozen-torso-in-active-motion" in {f["code"] for f in cre_occ["findings"] if f["tier"] == "tier2_contracts"}
 
 
 def test_tree_enemy_remediated_quiet_trunk_and_b23_preserve_pass(tmp_path: Path):
@@ -354,6 +393,38 @@ def test_advcase_a_high_frame_static_inflation_vs_idle_eye_blink(tmp_path: Path)
     fr_idle, ot_idle = resolve_frames_with_trace(sp_idle)
     qa_idle = evaluate_anim_qa(sp_idle, fr_idle, op_table=ot_idle)
     assert not any(f["code"] == "high-frame-static-inflation" for f in qa_idle["findings"])
+
+    # Positive (Important 2): 48x48 12f enclosed smooth motion: max_step_px < px_floor (8 < 11), max_vs_f0_px >= px_floor (48 >= 11)
+    sm_dir = tmp_path / "enclosed_smooth"
+    sm_dir.mkdir()
+    gs0 = Grid.blank(48, 48, PAL_CHAR)
+    gs0.data[10:38, 10:38] = 1  # 28x28 = 784px -> px_floor = int(0.015 * 784) = 11
+    gs0.data[20:24, 14:20] = 2  # internal 4x6 core shifts 1px/frame inside fixed bbox
+    gs0.save(str(sm_dir / "master.pgrid"))
+    sm_frames = [{"id": "f0", "base": "master", "duration_ms": 90, "kind": "key"}]
+    offsets = [0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1]
+    for fi in range(1, 12):
+        dx = offsets[fi]
+        lines = []
+        # Reset base inner band to 1 and paint shifted 4x6 core at col 14+dx..20+dx -> 8px step delta < 11 floor!
+        for y in range(20, 24):
+            for x in range(14, 28):
+                col = 2 if (14 + dx <= x < 20 + dx) else 1
+                if (gs0.data[y, x] != col):
+                    lines.append(f"set {x},{y} {col}")
+        (sm_dir / f"f{fi}.patch").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        sm_frames.append({"id": f"f{fi}", "base": "f0", "patch": f"f{fi}.patch", "duration_ms": 90, "kind": "key"})
+    (sm_dir / "spec.json").write_text(json.dumps({
+        "name": "hero_walk_smooth_enclosed",
+        "master": "master.pgrid",
+        "loop": True,
+        "style": "smooth",
+        "frames": sm_frames,
+    }), encoding="utf-8")
+    sp_sm = load_spec(str(sm_dir / "spec.json"))
+    fr_sm, ot_sm = resolve_frames_with_trace(sp_sm)
+    qa_sm = evaluate_anim_qa(sp_sm, fr_sm, op_table=ot_sm)
+    assert not any(f["code"] == "high-frame-static-inflation" for f in qa_sm["findings"])
 
 
 # ---------------------------------------------------------------------------
@@ -558,6 +629,38 @@ def test_receding_limb_contrast_flat_vs_depth_separated(tmp_path: Path):
     c_sep[p == 2] = 3
     qa_sep = evaluate_static_qa(Grid(c_sep, pal), anatomy_spec=anat)
     assert not any(f["code"] == "receding-limb-contrast-flat" for f in qa_sep["findings"])
+
+    # Regression (Minor 1): one-way mirror_of with lexically larger owner name (wing_near -> wing_far)
+    ws_ow = tmp_path / "limb_oneway"
+    ws_ow.mkdir()
+    (ws_ow / "pyproject.toml").write_text('[project]\nname = "ow"\n', encoding="utf-8")
+    p_ow = np.full((16, 16), -1, dtype=np.int16)
+    p_ow[3:10, 5:10] = 0
+    p_ow[7:14, 7:10] = 1  # wing_near
+    p_ow[7:14, 5:7] = 2   # wing_far
+    save_parts_grid(str(ws_ow / "master.parts"), p_ow, ["torso", "wing_near", "wing_far"])
+    Grid(c_flat, pal).save(str(ws_ow / "master.pgrid"))
+    anat_ow_p = ws_ow / "anatomy.json"
+    anat_ow_p.write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8},
+            "wing_near": {"parent": "torso", "mirror_of": "wing_far", "topology": "single", "connectivity": 8},
+            "wing_far": {"parent": "torso", "mirror_of": "wing_near", "topology": "single", "connectivity": 8},
+        },
+        "joints": {
+            "j_wn": {"child": "wing_near", "connectivity": 4, "min_contact_edges": 2},
+            "j_wf": {"child": "wing_far", "connectivity": 4, "min_contact_edges": 2},
+        },
+    }), encoding="utf-8")
+    from dataclasses import replace
+    anat_ow = load_anatomy(str(anat_ow_p), workspace_root=str(ws_ow))
+    anat_ow.parts["wing_far"] = replace(anat_ow.parts["wing_far"], mirror_of=None)
+    qa_ow = evaluate_static_qa(anat_ow.master_grid, anatomy_spec=anat_ow)
+    assert any(f["code"] == "receding-limb-contrast-flat" for f in qa_ow["findings"])
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +884,11 @@ def test_export_scale_scene_and_anim_preserve_native_1x_and_reject_invalid(tmp_p
 
     with pytest.raises((SpecError, ValueError)):
         build(str(sp_anim), out_dir=str(tmp_path / "bad_anim"), workspace_root=str(ws_anim), export_scale=0)
+
+    # Re-exporting K=1 removes stale export_3x directory cleanly
+    summ_1x = build(str(sp_anim), out_dir=str(out_anim), workspace_root=str(ws_anim), export_scale=1)
+    assert summ_1x["files"]["export_scale_dir"] is None
+    assert not (out_anim / "export_3x").exists()
 
     # CLI flags work end-to-end
     sc_json = tmp_path / "cli_scene.json"

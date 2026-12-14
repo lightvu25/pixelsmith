@@ -856,11 +856,19 @@ def _write_anim_export_scale_sidecars_in_session(
     export_scale: int,
 ) -> None:
     """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
-    if export_scale <= 1:
+    sub = f"export_{export_scale}x" if export_scale > 1 else None
+    if hasattr(session, "prune_export_scale_dirs"):
+        session.prune_export_scale_dirs(keep_name=sub)
+    if export_scale <= 1 or sub is None:
         return
-    sub = f"export_{export_scale}x"
     for i, f in enumerate(frames):
         session.write_atomic_bytes((sub, "frames"), f"{spec.name}_{i:02d}.png", png_bytes(f.grid.to_image(export_scale)))
+    if hasattr(session, "prune_stale_files"):
+        session.prune_stale_files(
+            (sub, "frames"),
+            {f"{spec.name}_{i:02d}.png" for i in range(len(frames))},
+            suffix=".png",
+        )
     session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
     k_gif_buf = io.BytesIO()
     write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
