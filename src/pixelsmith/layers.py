@@ -538,6 +538,11 @@ def load_layers(
                     f"cross-layer-mirror-segment-forbidden: asymmetric mirror_segment between {sid!r} and {ms!r}",
                     code="cross-layer-mirror-segment-forbidden",
                 )
+            if mdef.ephemeral_vfx != sdef.ephemeral_vfx:
+                raise LayerError(
+                    f"asymmetric-mirror-contract: mirror_segment pair {sid!r} and {ms!r} differ on ephemeral_vfx",
+                    code="asymmetric-mirror-contract",
+                )
         elif flip_x_policy == "in_place_same_layer" and part_mirror is not None:
             raise LayerError(
                 f"missing-same-layer-mirror-segment: {sid!r} (part {sdef.part!r} mirrors {part_mirror!r}) lacks mirror_segment",
@@ -1746,6 +1751,26 @@ def apply_m2_patch(
         cmd = raw.split("#", 1)[0].strip()
         i += 1
         if not cmd:
+            continue
+
+        from .vfx_ops import apply_m2_vfx, is_vfx_command, parse_vfx_command
+
+        if is_vfx_command(cmd):
+            parsed = parse_vfx_command(cmd, n_pal, lineno)
+            apply_m2_vfx(
+                st,
+                lspec,
+                parsed,
+                lineno=lineno,
+                op_table=op_table,
+                cur_frame_id=cur_frame_id,
+                source_file=source_file,
+                active_layer=active_layer,
+                active_own=active_own,
+                active_allow_reserve=active_allow_reserve,
+                canonical_cmd=cmd,
+            )
+            commands += 1
             continue
 
         m = _RE_RESTORE.match(cmd)
@@ -3282,10 +3307,13 @@ def _m2_valid_interior_support(
         if st.inv_sigma(occ.part) == part_name
     ]
 
+    eph_seg_list = [s.index for s in lspec.segments.values() if s.ephemeral_vfx]
     for ld in vis_u_layers:
         c_l = st.layer_colors[ld.id]
         p_l = st.layer_parts[ld.id]
         valid_cell = (c_l >= 0) & (p_l >= 0) & (p_l != pdef.index)
+        if eph_seg_list:
+            valid_cell &= ~np.isin(st.layer_segments[ld.id], eph_seg_list)
         for d_idx in valid_desc:
             support |= valid_cell & (p_l == d_idx)
         for occ_set, pts in ov_rules:
@@ -3609,8 +3637,10 @@ def _eval_m2_frame_core(
                             if has_parent_contact:
                                 continue  # Valid cross-layer depth crossing!
 
-                        if udef.is_attachment_unit:
-                            _warn("wrong-parent", f"{prefix}: attachment {u!r} ({lu}) touches non-parent {v!r} ({lv}) at {x_vis[0]}.", x_vis)
+                        if udef.is_attachment_unit and not vdef.ephemeral_vfx:
+                            eph_s_lv = [s.index for s in lspec.segments.values() if s.ephemeral_vfx and s.layer == lv]
+                            if not (eph_s_lv and m_vis_lv_v.any() and bool(np.isin(st.layer_segments[lv][m_vis_lv_v], eph_s_lv).all())):
+                                _warn("wrong-parent", f"{prefix}: attachment {u!r} ({lu}) touches non-parent {v!r} ({lv}) at {x_vis[0]}.", x_vis)
                         if v in forb_u:
                             _warn("forbidden-contact", f"{prefix}: {u!r} ({lu}) makes forbidden contact with {v!r} ({lv}) at {x_vis[0]}.", x_vis)
 
@@ -3701,7 +3731,14 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
         if pdef.ephemeral_vfx or (pname_segs and all(s.ephemeral_vfx for s in pname_segs)):
             h0_by_canon[pname] = []
             continue
-        m0_hole = lspec.m0_vis_union[pname] | _m2_valid_interior_support(pname, st0, lspec, frames[0].spec.id, True)
+        if eph_seg_list:
+            m0_u_hole = np.zeros((h, w), dtype=bool)
+            p_idx = anat.part_to_idx[pname]
+            for ldef in lspec.vis_layers_desc:
+                m0_u_hole |= (st0.layer_parts[ldef.id] == p_idx) & (~np.isin(st0.layer_segments[ldef.id], eph_seg_list))
+        else:
+            m0_u_hole = lspec.m0_vis_union[pname]
+        m0_hole = m0_u_hole | _m2_valid_interior_support(pname, st0, lspec, frames[0].spec.id, True)
         h0_by_canon[pname] = _extract_enclosed_holes(m0_hole, pdef.connectivity)
 
     # Post-flip overlap vs separation runtime conflict check

@@ -18,9 +18,17 @@ from pixelsmith.anatomy import (
     load_anatomy,
     save_parts_grid,
 )
-from pixelsmith.anim import build_with_resolved, load_spec, resolve_frames, resolve_frames_with_motion_context
+from pixelsmith.anim import (
+    build_with_resolved,
+    load_spec,
+    resolve_frames,
+    resolve_frames_with_motion_context,
+    resolve_frames_with_trace,
+)
+from pixelsmith.export_layers import verify_standalone_manifest
 from pixelsmith.grid import TRANSPARENT, Grid
 from pixelsmith.layers import (
+    LayerError,
     apply_m2_patch,
     compute_composite_stack,
     init_m2_frame0,
@@ -31,7 +39,13 @@ from pixelsmith.layers import (
 from pixelsmith.motion_ops import extract_driver_trajectory
 from pixelsmith.motion_plan import MOTION_PLAN_SCHEMA, MotionPlanError, validate_motion_plan
 from pixelsmith.patch import apply_patch
-from pixelsmith.provenance import LINEAGE_LOCAL_DEFORM, BuildOpTable, PixelLineageLayer
+from pixelsmith.provenance import (
+    LINEAGE_LOCAL_DEFORM,
+    LINEAGE_VFX_SMEAR,
+    BuildOpTable,
+    PixelLineageLayer,
+)
+from pixelsmith.qa import evaluate_anim_qa
 from pixelsmith.rotate import (
     resolve_joint_pivot,
     rotate_indexed_mask,
@@ -1063,3 +1077,658 @@ def test_flat_pivot_rotate_collision_policies_and_m2_shared_part_segment_id(tmp_
     assert r_rs.state.rotations["arm"].canonical_base_dirty is True
     assert "segment:arm" in r_rs.state.rotations
 
+
+# ---------------------------------------------------------------------------
+# Task 5: Procedural Attack & Motion VFX Primitives (`vfx_ops.py`)
+# ---------------------------------------------------------------------------
+
+
+def test_vfx_primitives_palette_locked_and_deterministic():
+    from pixelsmith.vfx_ops import (
+        render_dust_puff,
+        render_impact_burst,
+        render_smear_arc,
+        render_swoosh,
+    )
+
+    arc = render_smear_arc(
+        24, 24, center=(10.0, 12.0), radius=6.0, angle0_deg=-45.0, angle1_deg=90.0, thickness=3, colors=[1, 2]
+    )
+    assert arc.shape == (24, 24) and arc.dtype == np.int16
+    assert (arc >= 0).sum() >= 12
+    assert set(np.unique(arc).tolist()) - {TRANSPARENT} <= {1, 2}
+
+    arc1 = render_smear_arc(
+        24, 24, center=(10.0, 12.0), radius=6.0, angle0_deg=-45.0, angle1_deg=90.0, thickness=1, colors=[1]
+    )
+    assert (arc1 >= 0).sum() >= 8
+    assert set(np.unique(arc1).tolist()) - {TRANSPARENT} == {1}
+
+    swoosh = render_swoosh(24, 24, p0=(4.0, 16.0), p1=(19.0, 6.0), ctrl=(10.0, 4.0), width_px=3, colors=[1, 2])
+    assert swoosh.shape == (24, 24) and swoosh.dtype == np.int16
+    assert (swoosh >= 0).sum() >= 12
+    assert set(np.unique(swoosh).tolist()) - {TRANSPARENT} <= {1, 2}
+
+    swoosh_lin = render_swoosh(24, 24, p0=(3.0, 12.0), p1=(18.0, 12.0), ctrl=None, width_px=2, colors=[2])
+    assert (swoosh_lin >= 0).sum() >= 10
+    assert set(np.unique(swoosh_lin).tolist()) - {TRANSPARENT} == {2}
+
+    impact = render_impact_burst(24, 24, center=(12.0, 12.0), radius=5.0, rays=6, colors=[1, 2])
+    assert impact.shape == (24, 24) and impact.dtype == np.int16
+    assert (impact >= 0).sum() >= 12
+    assert set(np.unique(impact).tolist()) - {TRANSPARENT} <= {1, 2}
+
+    dust_a = render_dust_puff(24, 24, center=(12.0, 16.0), radius=4.0, direction="left", colors=[1, 2], seed=7)
+    dust_b = render_dust_puff(24, 24, center=(12.0, 16.0), radius=4.0, direction="left", colors=[1, 2], seed=7)
+    assert dust_a.shape == (24, 24) and dust_a.dtype == np.int16
+    assert np.array_equal(dust_a, dust_b)
+    assert (dust_a >= 0).sum() >= 10
+    assert set(np.unique(dust_a).tolist()) - {TRANSPARENT} <= {1, 2}
+
+    with pytest.raises(ValueError):
+        render_smear_arc(16, 16, center=(8.0, 8.0), radius=4.0, angle0_deg=0.0, angle1_deg=90.0, colors=[])
+    with pytest.raises(ValueError):
+        render_dust_puff(16, 16, center=(8.0, 8.0), radius=3.0, direction="diagonal", colors=[1])
+
+
+def test_vfx_m2_strike_followthrough_recovery_lifecycle_and_qa_parity(tmp_path: Path):
+    ws = tmp_path / "ws_vfx_m2"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    case = ws / "case"
+    case.mkdir()
+
+    # 24x24 M2 rig: torso (body), arm + sword (fg), empty vfx layer/segment (`ephemeral_vfx: true`)
+    c = np.full((24, 24), TRANSPARENT, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    # torso at x=6..9, y=8..17
+    c[8:18, 6:10] = 0
+    c[9:17, 7:9] = 3
+    p[8:18, 6:10] = 0
+    s[8:18, 6:10] = 0
+    # arm at x=10..12, y=10..12
+    c[10:13, 10:13] = 0
+    c[11, 10:12] = 2
+    p[10:13, 10:13] = 1
+    s[10:13, 10:13] = 1
+    # sword at x=13..15, y=7..12 (touching arm at x=12, y=10..12)
+    c[7:13, 13:16] = 0
+    c[8:12, 14] = 1
+    p[7:13, 13:16] = 2
+    s[7:13, 13:16] = 2
+
+    Grid(c, list(PAL_SWORD)).save(str(case / "master.pgrid"))
+    save_parts_grid(str(case / "master.parts"), p, ["torso", "arm", "sword", "vfx"])
+    save_segments_grid(str(case / "master.segments"), s, ["seg_torso", "seg_arm", "seg_sword", "seg_vfx"])
+
+    (case / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "groups": {},
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "arm": {"parent": "torso", "topology": "single", "connectivity": 8, "area_tolerance": 0.4, "is_attachment_unit": True},
+            "sword": {"parent": "arm", "topology": "single", "connectivity": 8, "area_tolerance": 0.4, "is_attachment_unit": True},
+            "vfx": {"parent": None, "topology": {"mode": "multi", "max_components": 32}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {
+            "shoulder": {"child": "arm", "connectivity": 4, "min_contact_edges": 1, "anchor_box": [9, 10, 1, 3]},
+            "wrist": {"child": "sword", "connectivity": 4, "min_contact_edges": 1, "anchor_box": [12, 10, 1, 3]},
+        },
+        "overlaps": [], "separations": [], "occlusions": [], "cavities": [],
+    }), encoding="utf-8")
+
+    (case / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "fg", "name": "FG", "z": 20, "visible": True, "opacity": 255},
+            {"id": "vfx", "name": "VFX", "z": 30, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_arm": {"part": "arm", "layer": "fg", "mirror_segment": None},
+            "seg_sword": {"part": "sword", "layer": "fg", "mirror_segment": None},
+            "seg_vfx": {"part": "vfx", "layer": "vfx", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+
+    # f1: strike overlaps sword & torso visually via upper vfx layer + impact flash
+    (case / "f1.patch").write_text(
+        "rotate_part arm by 25 pivot shoulder --with-children\n"
+        "vfx_smear_arc 10,11 r 7 from -75 to 45 thickness 3 colors 1,2 layer vfx\n"
+        "vfx_impact 17,11 r 4 rays 6 colors 1,2 layer vfx\n",
+        encoding="utf-8",
+    )
+    # f2: follow-through clears f1 VFX and draws swoosh + dust puff crossing torso silhouette
+    (case / "f2.patch").write_text(
+        "rotate_part arm by 15 pivot shoulder --with-children\n"
+        "vfx_clear layer vfx\n"
+        "vfx_swoosh 6,16 to 18,6 via 12,4 width 2 colors 1,2 layer vfx\n",
+        encoding="utf-8",
+    )
+    # f3: recovery clears VFX completely and returns arm toward rest
+    (case / "f3.patch").write_text(
+        "rotate_part arm by -40 pivot shoulder --with-children\n"
+        "vfx_clear\n",
+        encoding="utf-8",
+    )
+
+    (case / "spec.json").write_text(json.dumps({
+        "name": "m2_vfx_strike",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 80, "kind": "key", "patch": "f1.patch"},
+            {"id": "f2", "base": "f1", "duration_ms": 90, "kind": "key", "patch": "f2.patch"},
+            {"id": "f3", "base": "f2", "duration_ms": 110, "kind": "key", "patch": "f3.patch"},
+        ],
+    }), encoding="utf-8")
+
+    spec = load_spec(str(case / "spec.json"), workspace_root=str(ws))
+    frames, op_table = resolve_frames_with_trace(spec)
+    assert int((frames[1].lineage.lineage_class == LINEAGE_VFX_SMEAR).sum()) >= 10
+    assert int((frames[2].lineage.lineage_class == LINEAGE_VFX_SMEAR).sum()) >= 8
+    assert int((frames[3].m2_state.layer_colors["vfx"] >= 0).sum()) == 0
+    # Underlying torso/body layer never modified by vfx layer
+    assert np.array_equal(frames[3].m2_state.layer_colors["body"], frames[0].m2_state.layer_colors["body"])
+
+    vp = {
+        "schema": "pixelsmith-visual-plan/1",
+        "materials": {
+            "armor": {"surface_class": "cloth", "palette_chars": ["0", "3"], "assigned_parts": ["torso"]},
+            "glove": {"surface_class": "cloth", "palette_chars": ["0", "2"], "assigned_parts": ["arm"]},
+            "steel": {"surface_class": "metal", "palette_chars": ["0", "1"], "assigned_parts": ["sword"]},
+            "slash": {"surface_class": "vfx", "palette_chars": ["1", "2"], "assigned_parts": ["vfx"]},
+        },
+    }
+    grips = [{"hand_part": "arm", "prop_part": "sword", "min_contact_edges": 1}]
+    qa = evaluate_anim_qa(spec, frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
+    assert qa["tier1_invariants"]["state"] == "PASS", qa["findings"]
+    assert qa["tier2_contracts"]["state"] == "PASS", qa["findings"]
+    bad_codes = {
+        "stationary-erase",
+        "isolated-patch-paint",
+        "stray-fragments",
+        "detached-part",
+        "silhouette-drift",
+        "sliding",
+        "part-area-drift",
+        "topology-change",
+        "part-split",
+    }
+    hit = [
+        f for f in qa["findings"]
+        if f.get("code") in bad_codes or f.get("subcode") in bad_codes
+    ]
+    assert hit == [], f"unexpected QA warnings on VFX lifecycle: {hit}"
+
+    summary, _, _, _ = build_with_resolved(
+        str(case / "spec.json"), out_dir=str(tmp_path / "out_m2_vfx"), workspace_root=str(ws), trace_enabled=True
+    )
+    m_rep = verify_standalone_manifest(summary["files"]["manifest"], workspace_root=str(tmp_path / "out_m2_vfx"))
+    assert m_rep["rgba_diff_px"] == 0
+
+
+def test_vfx_m1_protection_and_flat_mode(tmp_path: Path):
+    # M1 rig with non-ephemeral `body` and `ephemeral_vfx` `vfx`
+    ws = tmp_path / "ws_m1_vfx"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    case = ws / "case"
+    case.mkdir()
+
+    c = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    p = np.full((16, 16), -1, dtype=np.int16)
+    c[4:12, 5:11] = 0
+    c[5:11, 6:10] = 3
+    p[4:12, 5:11] = 0
+    Grid(c, list(PAL_SWORD)).save(str(case / "master.pgrid"))
+    save_parts_grid(str(case / "master.parts"), p, ["body", "vfx"])
+    (case / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "body": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "vfx": {"parent": None, "topology": {"mode": "multi", "max_components": 16}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {},
+    }), encoding="utf-8")
+
+    anat = load_anatomy(str(case / "anatomy.json"), workspace_root=str(ws))
+    st0 = init_m1_frame0(anat, trace_enabled=True)
+    body_mask = st0.part_grid == anat.part_to_idx["body"]
+
+    # Without --over: smear overlapping body leaves body pixels 100% intact, paints empty cells as vfx
+    ot = BuildOpTable("m1_vfx")
+    res_prot = apply_m1_patch(
+        st0, "vfx_smear_arc 8,8 r 4 from -90 to 90 thickness 2 colors 1,2\n",
+        anat, {"f0": st0}, "f1", op_table=ot,
+    )
+    assert np.array_equal(res_prot.state.grid.data[body_mask], st0.grid.data[body_mask])
+    assert np.array_equal(res_prot.state.part_grid[body_mask], st0.part_grid[body_mask])
+    vfx_mask = res_prot.state.part_grid == anat.part_to_idx["vfx"]
+    assert vfx_mask.any()
+    assert (res_prot.state.lineage.lineage_class[vfx_mask] == LINEAGE_VFX_SMEAR).all()
+
+    # With --over: smear overwrites overlapping body pixels
+    res_over = apply_m1_patch(
+        st0, "vfx_smear_arc 8,8 r 4 from -90 to 90 thickness 2 colors 1,2 --over\n",
+        anat, {"f0": st0}, "f1_over", op_table=BuildOpTable("m1_vfx_over"),
+    )
+    assert not np.array_equal(res_over.state.grid.data[body_mask], st0.grid.data[body_mask])
+    assert (res_over.state.part_grid[body_mask] == anat.part_to_idx["vfx"]).any()
+
+    # vfx_clear clears VFX pixels and leaves body intact; QA sees zero stationary-erase
+    (case / "f1.patch").write_text("vfx_smear_arc 8,8 r 5 from -60 to 60 thickness 2 colors 1,2\n", encoding="utf-8")
+    (case / "f2.patch").write_text("vfx_dust 12,11 r 3 dir right colors 1,2\nvfx_clear\n", encoding="utf-8")
+    (case / "spec.json").write_text(json.dumps({
+        "name": "m1_vfx_seq",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key", "patch": "f1.patch"},
+            {"id": "f2", "base": "f1", "duration_ms": 100, "kind": "key", "patch": "f2.patch"},
+        ],
+    }), encoding="utf-8")
+    sp = load_spec(str(case / "spec.json"), workspace_root=str(ws))
+    fr, ot_seq = resolve_frames_with_trace(sp)
+    assert np.array_equal(fr[2].grid.data, fr[0].grid.data)
+    qa = evaluate_anim_qa(sp, fr, op_table=ot_seq)
+    assert not any(f.get("subcode") == "stationary-erase" for f in qa["findings"])
+
+    # Flat mode dispatch + protection unless --over + LINEAGE_VFX_SMEAR + vfx_clear
+    g0 = Grid(c.copy(), list(PAL_SWORD))
+    lin0 = PixelLineageLayer.init_master(g0.data)
+    ot_fl = BuildOpTable("flat_vfx")
+    res_fl = apply_patch(
+        g0, "vfx_smear_arc 8,8 r 5 from -60 to 60 colors 1,2\n",
+        base_lineage=lin0, op_table=ot_fl, frame_id="f1",
+    )
+    assert np.array_equal(res_fl.grid.data[c >= 0], g0.data[c >= 0])
+    assert (res_fl.lineage.lineage_class == LINEAGE_VFX_SMEAR).any()
+    res_fl_clr = apply_patch(
+        res_fl.grid, "vfx_clear\n",
+        base_lineage=res_fl.lineage, op_table=ot_fl, frame_id="f2",
+    )
+    assert np.array_equal(res_fl_clr.grid.data, g0.data)
+
+
+def test_vfx_negative_missing_or_non_ephemeral_target(tmp_path: Path):
+    # 1. M1 rig with NO ephemeral_vfx part fails all vfx_* directives with PatchError naming "ephemeral_vfx"
+    _, ap_m1 = _make_m1_arm_rig(tmp_path / "ws_no_vfx_m1", anchor_box=[7, 6, 1, 1])
+    anat_m1 = load_anatomy(str(ap_m1), workspace_root=str(tmp_path / "ws_no_vfx_m1"))
+    st0_m1 = init_m1_frame0(anat_m1)
+    for cmd in (
+        "vfx_smear_arc 10,6 r 4 from -45 to 45 colors 1,2\n",
+        "vfx_swoosh 8,6 to 14,10 colors 1,2\n",
+        "vfx_impact 10,6 r 3 colors 1,2\n",
+        "vfx_dust 10,12 r 3 dir up colors 1,2\n",
+        "vfx_clear\n",
+    ):
+        with pytest.raises(PatchError, match="ephemeral_vfx"):
+            apply_m1_patch(st0_m1, cmd, anat_m1, {"f0": st0_m1}, "f1")
+
+    # 2. M2 rig with NO ephemeral_vfx segment/part fails all vfx_* directives with PatchError naming "ephemeral_vfx"
+    case_m2, _ = _make_m2_two_part_rig(tmp_path / "ws_no_vfx_m2")
+    lspec_m2 = load_layers(str(case_m2 / "layers.json"), workspace_root=str(tmp_path / "ws_no_vfx_m2"))
+    st0_m2 = init_m2_frame0(lspec_m2)
+    for cmd in (
+        "vfx_smear_arc 10,8 r 4 from -45 to 45 colors 1,2\n",
+        "vfx_swoosh 8,6 to 14,10 colors 1,2\n",
+        "vfx_impact 10,8 r 3 colors 1,2\n",
+        "vfx_dust 10,12 r 3 dir radial colors 1,2\n",
+        "vfx_clear\n",
+    ):
+        with pytest.raises(PatchError, match="ephemeral_vfx"):
+            apply_m2_patch(st0_m2, cmd, lspec_m2, "f1", f0_state=st0_m2)
+
+    # 3. Explicitly targeting a non-ephemeral part/layer on an M2 rig that DOES have vfx fails naming "ephemeral_vfx"
+    ws_mix = tmp_path / "ws_explicit_non_eph"
+    ws_mix.mkdir()
+    (ws_mix / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    cm = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    pm = np.full((16, 16), -1, dtype=np.int16)
+    sm = np.full((16, 16), -1, dtype=np.int16)
+    cm[4:10, 4:10] = 0
+    pm[4:10, 4:10] = 0
+    sm[4:10, 4:10] = 0
+    Grid(cm, list(PAL_SWORD)).save(str(ws_mix / "master.pgrid"))
+    save_parts_grid(str(ws_mix / "master.parts"), pm, ["torso", "vfx"])
+    save_segments_grid(str(ws_mix / "master.segments"), sm, ["seg_torso", "seg_vfx"])
+    (ws_mix / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8},
+            "vfx": {"parent": None, "topology": {"mode": "multi", "max_components": 8}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {},
+    }), encoding="utf-8")
+    (ws_mix / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "fx", "name": "FX", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_vfx": {"part": "vfx", "layer": "fx", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    ls_mix = load_layers(str(ws_mix / "layers.json"), workspace_root=str(ws_mix))
+    st_mix = init_m2_frame0(ls_mix)
+    with pytest.raises(PatchError, match="ephemeral_vfx"):
+        apply_m2_patch(st_mix, "vfx_smear_arc 8,8 r 4 from 0 to 90 colors 1,2 layer body\n", ls_mix, "f1", f0_state=st_mix)
+    with pytest.raises(PatchError, match="ephemeral_vfx"):
+        apply_m2_patch(st_mix, "vfx_impact 8,8 r 3 colors 1,2 part torso\n", ls_mix, "f1", f0_state=st_mix)
+
+
+def test_vfx_parked_task0_m2_mirror_and_mixed_hole_baseline(tmp_path: Path):
+    # 1. M2 mirror_segment with mismatched ephemeral_vfx flags fails load_layers
+    ws_mir = tmp_path / "ws_mir_eph"
+    ws_mir.mkdir()
+    (ws_mir / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    c = np.full((12, 12), TRANSPARENT, dtype=np.int16)
+    p = np.full((12, 12), -1, dtype=np.int16)
+    s = np.full((12, 12), -1, dtype=np.int16)
+    c[4:8, 2:4] = 0
+    p[4:8, 2:4] = 0
+    s[4:8, 2:4] = 0
+    c[4:8, 8:10] = 0
+    p[4:8, 8:10] = 1
+    s[4:8, 8:10] = 1
+    Grid(c, list(PAL_SWORD)).save(str(ws_mir / "master.pgrid"))
+    save_parts_grid(str(ws_mir / "master.parts"), p, ["vfx_l", "vfx_r"])
+    save_segments_grid(str(ws_mir / "master.segments"), s, ["seg_vfx_l", "seg_vfx_r"])
+    (ws_mir / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {
+            "vfx_l": {"parent": None, "mirror_of": "vfx_r", "topology": {"mode": "multi", "max_components": 8}, "connectivity": 8, "ephemeral_vfx": True},
+            "vfx_r": {"parent": None, "mirror_of": "vfx_l", "topology": {"mode": "multi", "max_components": 8}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {},
+    }), encoding="utf-8")
+    (ws_mir / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "in_place_same_layer",
+        "segments_grid": "master.segments",
+        "layers": [{"id": "fx", "name": "FX", "z": 10, "visible": True, "opacity": 255}],
+        "segments": {
+            "seg_vfx_l": {"part": "vfx_l", "layer": "fx", "mirror_segment": "seg_vfx_r", "ephemeral_vfx": True},
+            "seg_vfx_r": {"part": "vfx_r", "layer": "fx", "mirror_segment": "seg_vfx_l", "ephemeral_vfx": False},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    with pytest.raises(LayerError, match="asymmetric-mirror-contract|ephemeral_vfx"):
+        load_layers(str(ws_mir / "layers.json"), workspace_root=str(ws_mir))
+
+    # 2. Non-ephemeral part (`torso`) mixing a non-ephemeral segment (`seg_torso` with a 2x2 ring hole)
+    #    and an ephemeral segment (`seg_torso_fx` that plugs that hole on Frame 0 and clears on f1):
+    #    h0_by_canon MUST exclude `seg_torso_fx` so clearing it on f1 produces 0 `new-part-hole` warnings!
+    ws_hole = tmp_path / "ws_mixed_hole"
+    ws_hole.mkdir()
+    (ws_hole / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    ch = np.full((12, 12), TRANSPARENT, dtype=np.int16)
+    ph = np.full((12, 12), -1, dtype=np.int16)
+    sh = np.full((12, 12), -1, dtype=np.int16)
+    # Ring of torso (`seg_torso` = 0) at x=3..8, y=3..8 with 2x2 center hole at x=5..6, y=5..6
+    ch[3:9, 3:9] = 0
+    ph[3:9, 3:9] = 0
+    sh[3:9, 3:9] = 0
+    # Center 2x2 hole plugged on F0 by ephemeral segment `seg_torso_fx` (= 1)
+    ch[5:7, 5:7] = 1
+    sh[5:7, 5:7] = 1
+    Grid(ch, list(PAL_SWORD)).save(str(ws_hole / "master.pgrid"))
+    save_parts_grid(str(ws_hole / "master.parts"), ph, ["torso"])
+    save_segments_grid(str(ws_hole / "master.segments"), sh, ["seg_torso", "seg_torso_fx"])
+    (ws_hole / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+        },
+        "joints": {},
+    }), encoding="utf-8")
+    (ws_hole / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "fx", "name": "FX", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_torso_fx": {"part": "torso", "layer": "fx", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    (ws_hole / "f1.patch").write_text("vfx_clear layer fx\n", encoding="utf-8")
+    (ws_hole / "spec.json").write_text(json.dumps({
+        "name": "mixed_hole",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key", "patch": "f1.patch"},
+        ],
+    }), encoding="utf-8")
+    sp_hole = load_spec(str(ws_hole / "spec.json"), workspace_root=str(ws_hole))
+    fr_hole = resolve_frames(sp_hole)
+    hole_warns = [f for f in lint_m2_frames(sp_hole, fr_hole) if f["code"] == "new-part-hole"]
+    assert hole_warns == [], f"ephemeral segment on F0 polluted h0_by_canon: {hole_warns}"
+
+
+def test_vfx_motion_plan_pass2d_operator_and_veto(tmp_path: Path):
+    ws = tmp_path / "ws_mp_vfx"
+    ws.mkdir()
+    (ws / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    case = ws / "case"
+    case.mkdir()
+
+    c = np.full((24, 24), TRANSPARENT, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    c[8:16, 6:10] = 0
+    c[9:15, 7:9] = 3
+    p[8:16, 6:10] = 0
+    s[8:16, 6:10] = 0
+    c[7:12, 10:13] = 0
+    c[8:11, 11] = 1
+    p[7:12, 10:13] = 1
+    s[7:12, 10:13] = 1
+
+    Grid(c, list(PAL_SWORD)).save(str(case / "master.pgrid"))
+    save_parts_grid(str(case / "master.parts"), p, ["torso", "sword", "vfx"])
+    save_segments_grid(str(case / "master.segments"), s, ["seg_torso", "seg_sword", "seg_vfx"])
+    (case / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "sword": {"parent": "torso", "topology": "single", "connectivity": 8, "area_tolerance": 0.35, "is_attachment_unit": True},
+            "vfx": {"parent": None, "topology": {"mode": "multi", "max_components": 32}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {"wrist": {"child": "sword", "connectivity": 4, "min_contact_edges": 1, "anchor_box": [9, 9, 1, 3]}},
+        "overlaps": [], "separations": [], "occlusions": [], "cavities": [],
+    }), encoding="utf-8")
+    (case / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "fg", "name": "FG", "z": 15, "visible": True, "opacity": 255},
+            {"id": "vfx", "name": "VFX", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_sword": {"part": "sword", "layer": "fg", "mirror_segment": None},
+            "seg_vfx": {"part": "vfx", "layer": "vfx", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    vp = {
+        "schema": "pixelsmith-visual-plan/1",
+        "materials": {
+            "armor": {"surface_class": "cloth", "palette_chars": ["0", "3"], "assigned_parts": ["torso"]},
+            "steel": {"surface_class": "metal", "palette_chars": ["0", "1"], "assigned_parts": ["sword"]},
+            "slash": {"surface_class": "vfx", "palette_chars": ["1", "2"], "assigned_parts": ["vfx"]},
+        },
+    }
+    (case / "visual_plan.json").write_text(json.dumps(vp), encoding="utf-8")
+
+    mp = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "character_action",
+        "operators": [
+            {
+                "id": "sword_swing",
+                "kind": "pivot_rotate",
+                "part": "sword",
+                "joint_id": "wrist",
+                "frame_angles": {"f0": 0.0, "f1": 35.0, "f2": 10.0, "f3": 0.0},
+            },
+            {
+                "id": "slash_arc",
+                "kind": "vfx_emit",
+                "target_layer": "vfx",
+                "part": "vfx",
+                "primitive": "smear_arc",
+                "colors": ["1", "2"],
+                "thickness": 2,
+                "frame_params": {
+                    "f1": {"center": [10.0, 10.0], "radius": 6.0, "angle0_deg": -60.0, "angle1_deg": 45.0},
+                    "f2": {"primitive": "impact", "center": [15.0, 11.0], "radius": 4.0, "rays": 6},
+                },
+            },
+        ],
+    }
+    (case / "motion_plan.json").write_text(json.dumps(mp), encoding="utf-8")
+    (case / "spec.json").write_text(json.dumps({
+        "name": "mp_vfx",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 80, "kind": "key"},
+            {"id": "f2", "base": "f1", "duration_ms": 90, "kind": "key"},
+            {"id": "f3", "base": "f2", "duration_ms": 110, "kind": "key"},
+        ],
+    }), encoding="utf-8")
+
+    sp = load_spec(str(case / "spec.json"), workspace_root=str(ws))
+    ot = BuildOpTable(sp.name, base_dag={fs.id: fs.base for fs in sp.frames})
+    frames, mctx = resolve_frames_with_motion_context(sp, trace_enabled=True, op_table=ot, visual_plan=vp)
+    assert mctx is not None
+    assert "slash_arc" in mctx.deform_stats
+    assert (frames[0].m2_state.layer_colors["vfx"] >= 0).sum() == 0
+    assert (frames[1].lineage.lineage_class == LINEAGE_VFX_SMEAR).sum() >= 8
+    assert (frames[2].lineage.lineage_class == LINEAGE_VFX_SMEAR).sum() >= 6
+    assert (frames[3].m2_state.layer_colors["vfx"] >= 0).sum() == 0
+
+    qa = evaluate_anim_qa(
+        sp, frames, op_table=ot, motion_ctx=mctx, motion_plan=sp.motion_plan_spec,
+        visual_plan=vp, grip_contracts=[{"hand_part": "torso", "prop_part": "sword", "min_contact_edges": 1}],
+    )
+    assert qa["tier1_invariants"]["state"] == "PASS", qa["findings"]
+    assert qa["tier2_contracts"]["state"] == "PASS", qa["findings"]
+    assert not any(f.get("code") in ("part-area-drift", "topology-change", "material-deform-violation") for f in qa["findings"])
+
+    # Negative: targeting a non-ephemeral part (`sword`) in motion_plan vfx_emit fails validation naming ephemeral_vfx
+    bad_mp = json.loads(json.dumps(mp))
+    bad_mp["operators"][1]["part"] = "sword"
+    bad_mp["operators"][1]["target_layer"] = "fg"
+    with pytest.raises(MotionPlanError, match="ephemeral_vfx"):
+        validate_motion_plan(bad_mp, spec=sp, visual_plan=vp, anatomy_spec=sp.anatomy_spec, layers_spec=sp.layers_spec)
+
+    # M1 motion_plan vfx_emit positive check
+    ws_m1_mp = tmp_path / "ws_m1_mp_vfx"
+    ws_m1_mp.mkdir()
+    (ws_m1_mp / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    cm1 = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    pm1 = np.full((16, 16), -1, dtype=np.int16)
+    cm1[4:12, 5:10] = 0
+    pm1[4:12, 5:10] = 0
+    Grid(cm1, list(PAL_SWORD)).save(str(ws_m1_mp / "master.pgrid"))
+    save_parts_grid(str(ws_m1_mp / "master.parts"), pm1, ["body", "vfx"])
+    (ws_m1_mp / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "parts": {
+            "body": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "vfx": {"parent": None, "topology": {"mode": "multi", "max_components": 16}, "connectivity": 8, "ephemeral_vfx": True},
+        },
+        "joints": {},
+    }), encoding="utf-8")
+    (ws_m1_mp / "motion_plan.json").write_text(json.dumps({
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "character_action",
+        "operators": [{
+            "id": "dust_puff",
+            "kind": "vfx_emit",
+            "part": "vfx",
+            "primitive": "dust",
+            "colors": ["1", "2"],
+            "center": [12.0, 11.0],
+            "radius": 3.0,
+            "direction": "right",
+            "seed": 3,
+            "frames": ["f1"],
+        }],
+    }), encoding="utf-8")
+    (ws_m1_mp / "spec.json").write_text(json.dumps({
+        "name": "m1_mp_vfx",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key"},
+        ],
+    }), encoding="utf-8")
+    sp_m1 = load_spec(str(ws_m1_mp / "spec.json"), workspace_root=str(ws_m1_mp))
+    ot_m1 = BuildOpTable(sp_m1.name, base_dag={fs.id: fs.base for fs in sp_m1.frames})
+    fr_m1, mctx_m1 = resolve_frames_with_motion_context(sp_m1, trace_enabled=True, op_table=ot_m1)
+    assert mctx_m1 is not None and mctx_m1.deform_stats["dust_puff"]["affected_px"] >= 6
+    assert (fr_m1[1].lineage.lineage_class == LINEAGE_VFX_SMEAR).sum() >= 6
+    assert np.array_equal(fr_m1[1].grid.data[cm1 >= 0], cm1[cm1 >= 0])

@@ -31,6 +31,7 @@ from .anatomy import PatchError, SpecError  # noqa: F401
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
 from .provenance import BuildOpTable, PixelLineageLayer
+from .vfx_ops import apply_flat_vfx, is_vfx_command, parse_vfx_command
 
 _INT = r"(-?\d+)"
 _NUM = r"(-?\d+(?:\.\d+)?)"
@@ -350,6 +351,21 @@ def apply_patch(
                         params={"angle_deg": deg, "pivot_xy": [px, py], "clipped_px": clipped_cnt, "occluded_px": occluded_cnt},
                     )
                     lin.apply_warp_cells(lifted, written_dst, oid)
+            commands += 1
+            continue
+
+        if is_vfx_command(cmd):
+            parsed = parse_vfx_command(cmd, n, lineno)
+            apply_flat_vfx(
+                g,
+                parsed,
+                lineno=lineno,
+                base_lineage=lin,
+                op_table=op_table,
+                frame_id=frame_id,
+                source_file=source_file,
+                canonical_cmd=cmd,
+            )
             commands += 1
             continue
 

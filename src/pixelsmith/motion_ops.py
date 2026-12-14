@@ -1968,6 +1968,7 @@ def evaluate_motion_pipeline(
     spring_ops = [o for o in ops if o["kind"] == "spring_follow"]
     deform_ops = [o for o in ops if o["kind"] in ("anchored_shear", "squash_stretch", "wave_ripple", "pivot_rotate")]
     micro_ops = [o for o in ops if o["kind"] == "micro_motion"]
+    vfx_ops = [o for o in ops if o["kind"] == "vfx_emit"]
 
     # ---------------- PASS 1: Primary Procedural Ops (1a) + Discrete fs.patch (1b) ----------------
     states: List[Any] = []
@@ -3024,6 +3025,132 @@ def evaluate_motion_pipeline(
                         for y, x in zip(diff_ys.tolist(), diff_xs.tolist())
                     ]
                     lin.apply_paint_cells(writes, oid)
+
+    # ---------------- PASS 2d: Procedural Attack & Motion VFX (`vfx_emit`) ----------------
+    if vfx_ops:
+        from .palette import CHARSET
+        from .vfx_ops import ParsedVfxCommand, apply_flat_vfx, apply_m1_vfx, apply_m2_vfx
+
+        _cmd_by_prim = {
+            "smear_arc": "vfx_smear_arc",
+            "swoosh": "vfx_swoosh",
+            "impact": "vfx_impact",
+            "dust": "vfx_dust",
+        }
+        pal_len = (
+            len(spec.layers_spec.anatomy_spec.master_grid.palette)
+            if mode == "m2"
+            else (len(spec.anatomy_spec.master_grid.palette) if mode == "m1" else len(states[0].palette))
+        )
+
+        def _resolve_vfx_colors(raw_cols: Sequence[Any], op_id: str) -> Tuple[int, ...]:
+            out_c: List[int] = []
+            for cv in raw_cols:
+                if isinstance(cv, str):
+                    pos = CHARSET.find(cv)
+                else:
+                    pos = int(cv)
+                if pos < 0 or pos >= pal_len:
+                    raise MotionPlanError(
+                        f"{op_id}: color {cv!r} outside palette size {pal_len}",
+                        code="invalid-spec-field",
+                    )
+                out_c.append(pos)
+            return tuple(out_c)
+
+        for vop in vfx_ops:
+            fparams = vop.get("frame_params") or {}
+            frames_emitted = 0
+            total_px = 0
+            for k, fs in enumerate(spec.frames):
+                if vop.get("frames") is not None and fs.id not in vop["frames"]:
+                    continue
+                if fparams and fs.id not in fparams and vop.get("frames") is None:
+                    continue
+                cfg = dict(vop)
+                if fs.id in fparams:
+                    cfg.update(fparams[fs.id])
+                prim = str(cfg["primitive"])
+                cmd_kind = _cmd_by_prim[prim]
+                cols = _resolve_vfx_colors(cfg["colors"], vop["id"])
+                geom_params = {
+                    gk: cfg[gk]
+                    for gk in (
+                        "center", "radius", "angle0_deg", "angle1_deg", "thickness",
+                        "p0", "p1", "ctrl", "width_px", "rays", "direction", "seed",
+                    )
+                    if gk in cfg and cfg[gk] is not None
+                }
+                parsed_vfx = ParsedVfxCommand(
+                    kind=cmd_kind,
+                    params=geom_params,
+                    colors=cols,
+                    layer=vop.get("target_layer"),
+                    part=vop.get("part"),
+                    segment=vop.get("segment"),
+                    over=bool(cfg.get("over", False)),
+                )
+                clr_cmd = ParsedVfxCommand(
+                    kind="vfx_clear",
+                    params={},
+                    layer=vop.get("target_layer"),
+                    part=vop.get("part"),
+                    segment=vop.get("segment"),
+                )
+                can_cmd = f"motion:vfx_emit {vop['id']} {prim}"
+                try:
+                    if mode == "m2":
+                        tlayer = vop.get("target_layer")
+                        if tlayer is not None and tlayer in hidden_set:
+                            continue
+                        if cfg.get("clear_before"):
+                            apply_m2_vfx(
+                                states[k], spec.layers_spec, clr_cmd,
+                                op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                                motion_op_id=vop["id"], canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_m2_vfx(
+                            states[k], spec.layers_spec, parsed_vfx,
+                            op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                            motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                    elif mode == "m1":
+                        if cfg.get("clear_before"):
+                            apply_m1_vfx(
+                                states[k], spec.anatomy_spec, clr_cmd,
+                                op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                                motion_op_id=vop["id"], canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_m1_vfx(
+                            states[k], spec.anatomy_spec, parsed_vfx,
+                            op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                            motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                    else:
+                        if cfg.get("clear_before"):
+                            apply_flat_vfx(
+                                states[k], clr_cmd,
+                                base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id,
+                                source_file="motion_plan.json", motion_op_id=vop["id"],
+                                canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_flat_vfx(
+                            states[k], parsed_vfx,
+                            base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id,
+                            source_file="motion_plan.json", motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                except Exception as exc:
+                    raise MotionPlanError(str(exc), code=getattr(exc, "code", "invalid-spec-field")) from exc
+                if n_px > 0:
+                    frames_emitted += 1
+                    total_px += n_px
+                    changed_counts[k] += n_px
+            ctx.deform_stats[vop["id"]] = {
+                "kind": "vfx_emit",
+                "primitive": str(vop["primitive"]),
+                "frames_emitted": frames_emitted,
+                "affected_px": total_px,
+            }
 
     # ---------------- Recompute M2 Composite + UNDERPAINT_REVEAL before Pass 3 ----------------
     if mode == "m2":

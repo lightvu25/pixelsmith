@@ -1918,6 +1918,24 @@ def apply_m1_patch(
         if not cmd:
             continue
 
+        from .vfx_ops import apply_m1_vfx, is_vfx_command, parse_vfx_command
+
+        if is_vfx_command(cmd):
+            parsed = parse_vfx_command(cmd, n_pal, lineno)
+            apply_m1_vfx(
+                st,
+                anat,
+                parsed,
+                lineno=lineno,
+                op_table=op_table,
+                cur_frame_id=cur_frame_id,
+                source_file=source_file,
+                active_own=active_own,
+                canonical_cmd=cmd,
+            )
+            commands += 1
+            continue
+
         m = _RE_LAYER.match(cmd)
         if m:
             raise _perr(lineno, "layer-directive-in-flat-mode", "'layer' directive is only valid when layers.json is configured")
@@ -3585,7 +3603,7 @@ def _eval_contacts_and_structure_for_frame(
                         hit_coords.append((px, py))
                         break
             if hit_coords:
-                if udef.is_attachment_unit:
+                if udef.is_attachment_unit and not vdef.ephemeral_vfx:
                     _warn("wrong-parent", f"{prefix}: attachment {u!r} touches non-parent {v!r} at {hit_coords[0]}.", hit_coords)
                 if v in forb_set:
                     _warn("forbidden-contact", f"{prefix}: {u!r} makes forbidden contact with {v!r} at {hit_coords[0]}.", hit_coords)

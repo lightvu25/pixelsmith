@@ -46,6 +46,7 @@ from .provenance import (
     _frame_composite_lineage,
 )
 from .repair import verify_repair_scope
+from .vfx_ops import ephemeral_vfx_mask, extract_non_vfx_grid
 from .visual_plan import verify_master_acceptance
 
 QA_REPORT_SCHEMA = "pixelsmith-qa-report/1"
@@ -603,10 +604,10 @@ def check_cluster_and_silhouette(
         visual_plan, grid_shape=grid.data.shape, part_grid=part_grid, part_names=part_names
     )
     orph = _orphan_mask_8conn(grid.data)
-    if exempt or (lin is not None and op_table is not None):
+    if exempt or (lin is not None):
         oys, oxs = np.nonzero(orph)
         for py, px in zip(oys.tolist(), oxs.tolist()):
-            if _is_exempt_micro_or_pulse_pixel(
+            if (lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR) or _is_exempt_micro_or_pulse_pixel(
                 px, py, w=grid.width, h=grid.height, exempt_1px=exempt, lin=lin, op_table=op_table
             ):
                 orph[py, px] = False
@@ -966,7 +967,7 @@ def evaluate_anim_qa(
             oys, oxs = np.nonzero(cur_o)
             unexempted_new = False
             for py, px in zip(oys.tolist(), oxs.tolist()):
-                if _is_exempt_micro_or_pulse_pixel(
+                if (lin_o is not None and int(lin_o.lineage_class[py, px]) == LINEAGE_VFX_SMEAR) or _is_exempt_micro_or_pulse_pixel(
                     px, py, w=w, h=h, exempt_1px=exempt_1px, lin=lin_o, op_table=op_table
                 ):
                     continue
@@ -995,7 +996,8 @@ def evaluate_anim_qa(
         for c in range(len(g0.palette))
         if (g0.data == c).any()
     }
-    f0_comps = len(connected_components_mask(g0.data >= 0, 8))
+    f0_nv_op = extract_non_vfx_grid(f0, spec).data >= 0
+    f0_comps = len(connected_components_mask(f0_nv_op, 8))
 
     # 2. Per-frame Tier 1 / Tier 2 / Tier 3 checks
     for idx_f, rf in enumerate(frames):
@@ -1183,7 +1185,8 @@ def evaluate_anim_qa(
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
             # 1) Isolated PATCH_PAINT / PATCH_COPY painted via set/at onto a rigged or rigidly-displaced frame
             # Catches 1-4px stray clusters AND disconnected 5-24px stray blobs (no arbitrary <=6px total cap).
-            paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
+            eph_mask_cur = ephemeral_vfx_mask(rf, spec)
+            paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY)) & (~eph_mask_cur)
             if has_rig_or_disp and paint_mask.any():
                 p_comps = connected_components_mask(paint_mask, 8)
                 tiny_paints: List[Tuple[int, int]] = []
@@ -1209,12 +1212,16 @@ def evaluate_anim_qa(
                         "message": f"frame ({fid}): {len(tiny_paints)} isolated painted pixel(s) at {tiny_paints[:6]} via {op_ref}.",
                     })
 
-            # 2) Isolated stationary erase (erased by set/fill/replace, NOT by move/move_part/shift)
+            # 2) Isolated stationary erase (erased by set/fill/replace, NOT by move/move_part/shift or vfx_clear on VFX pixels)
             erased = (~op) & (base_rf.grid.data >= 0)
             if has_rig_or_disp and erased.any() and op_table is not None:
+                base_lin = _frame_composite_lineage(base_rf)
+                base_eph = ephemeral_vfx_mask(base_rf, spec)
                 eys, exs = np.nonzero(erased)
                 stat_erases: List[Tuple[int, int]] = []
                 for py, px in zip(eys.tolist(), exs.tolist()):
+                    if bool(base_eph[py, px]) or (base_lin is not None and int(base_lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR):
+                        continue
                     oid = int(lin.op_id_grid[py, px])
                     rec = op_table.get(oid)
                     if rec is not None and rec.op_kind in ("set", "fill", "replace"):
@@ -1287,11 +1294,11 @@ def evaluate_anim_qa(
                         ),
                     })
 
-        # D. VFX-aware detached-part / stray-fragments check
-        non_vfx_op = op if lin is None else (op & (lin.lineage_class != LINEAGE_VFX_SMEAR))
+        # D. VFX-aware detached-part / stray-fragments check (layer-aware recomposite for M2)
+        non_vfx_op = extract_non_vfx_grid(rf, spec).data >= 0
         cur_comps = connected_components_mask(non_vfx_op, 8)
         extra_big = [c for c in cur_comps if len(c) >= 3]
-        f0_big = [c for c in connected_components_mask(g0.data >= 0, 8) if len(c) >= 3]
+        f0_big = [c for c in connected_components_mask(f0_nv_op, 8) if len(c) >= 3]
         if len(extra_big) > len(f0_big):
             # Identify smallest extra component(s) as stray fragments
             by_sz = sorted(extra_big, key=len)
