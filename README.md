@@ -14,13 +14,14 @@
 
 <p align="center">
   <a href="#how-pixelsmith-works">How It Works</a> •
+  <a href="#whats-new-in-v150">What's New in v1.5.0</a> •
   <a href="#examples">Examples</a> •
   <a href="#install">Install</a> •
   <a href="#quick-start">Quick Start</a> •
   <a href="#commands">Commands</a>
 </p>
 
-**pixelsmith** replaces blurry AI generations and frame-to-frame drift with a deterministic workspace: indexed text grids (`.pgrid`), coordinate-addressed frame patches (`.patch`), declarative multi-layer scenes (`pixelsmith-scene/1`), shared spatial motion fields, and native Aseprite-parity export.
+**pixelsmith** replaces blurry AI generations and frame-to-frame drift with a deterministic workspace: EN/VI prompt-to-contract compilation (`pixelsmith-work-order/1`), indexed text grids (`.pgrid`), coordinate-addressed frame patches (`.patch`), `12+`-frame smooth templates with palette-locked rotation & combat VFX, `pixelsmith-rig25d/1` articulated rigs, declarative multi-layer scenes (`pixelsmith-scene/1`), read-only Definition-of-Done gating (`pixelsmith gate`), and native Aseprite-parity export.
 
 ---
 
@@ -30,6 +31,15 @@
 2. **Author, Draft & Rig Deterministically:** Paint or clean master `.pgrid` sprites, scaffold `12+` frame animations (`anim new --with-contracts`), draft eased key-to-key in-betweens (`anim draft`), rotate limbs (`rotate_part`), stamp ephemeral combat VFX (`vfx_*`), or rasterize 2.5D articulated rigs (`rig init` / `rig draft`) and multi-layer scenes (`scene.json`).
 3. **Validate & Gate Delivery:** Run 4-tier hybrid QA (`QA-1`..`QA-7`) including whole-body anti-stiffness, 3D depth/ground-contact, `--evidence-dir` crops, HTML review packs, and the read-only Definition-of-Done gate (`pixelsmith gate --profile deliver`).
 4. **Export Verified Three-Form Packages:** Scene builds (`pixelsmith scene build`) output **Form A** (native `1x` PNG/GIF, plus optional `--apng`, `--sheet`, and `--export-scale K` sidecars), **Form B** (per-layer PNGs + SHA-256 `manifest.json` verified via `pixelsmith package verify`), and **Form C** (native editable `.aseprite`), while layered `anim build --aseprite` exports `layers/` + `pixelsmith-layer-manifest/1` verified via `pixelsmith layers check-manifest`.
+
+---
+
+## What's New in v1.5.0
+
+- **Prompt-Independent Spec Compiler (`spec compile|resolve`):** Splits EN/VI prompts into characters-before-scenes `pixelsmith-work-order/1` deliverables with interactive/non-blocking defaults, `12+`-frame character cycles (`16+` for `attack_enemy`, `14+` for `death`), `1920x1080 -> 480x270 @ 4x` scene scaling, `volumetric_2d` planning, and `aseprite_policy="handoff_only"`.
+- **Rotation, Ephemeral VFX & Eased In-Betweens:** Adds palette-locked 3×3 outline-priority `rotate_part` / `rotate_segment` with seam welding and cumulative state (`rotate.py`), `vfx_smear_arc` / `vfx_swoosh` / `vfx_impact` / `vfx_dust` / `vfx_clear` on `ephemeral_vfx: true` targets (`vfx_ops.py`, `LINEAGE_VFX_SMEAR = 8`), and automated key-to-key easing (`pixelsmith anim draft`) while preserving `STYLE_CHECKS["smooth"]["min_frames"] == 6` for legacy specs.
+- **Anti-Stiffness & 3D Depth QA + Definition-of-Done `gate`:** Adds Tier-2/Tier-3 checks (`frozen-torso-in-active-motion`, `single-limb-only-motion`, calibrated `high-frame-static-inflation`, `attack-missing-vfx-or-arc`, `receding-limb-contrast-flat`, `bg-flat-depth-planes`, `bg-missing-ground-contact`), additive `--export-scale K` (`export_{K}x/` sidecars), and read-only `pixelsmith gate --profile deliver` (`VALIDATION_REPORT.md`, Tier-4 stays `PENDING_HUMAN_REVIEW`).
+- **2.5D Rig Drafter, MIT Schematics & Evaluation:** Adds `pixelsmith rig init|check|draft` (`pixelsmith-rig25d/1` for `humanoid`, `heavy_boss`, `quadruped`, `slime_blob`, `--deform`/`deform_clear` `LINEAGE_LOCAL_DEFORM = 10`, Z-buffered capsule rasterizer emitting editable M2 projects), 5 MIT pose schematics (`VR-001..VR-005`), synthetic offline benchmarks ([`evals/short_prompt_bench.py`](evals/short_prompt_bench.py), `evals/corpus/held_out_v15/`), and `kind="scene"` (`NOT_APPLICABLE` motion axis) support in [`evals/score_9axis.py`](evals/score_9axis.py).
 
 ---
 
@@ -113,7 +123,7 @@ unzip pixelsmith-skill-v<version>.zip -d ~/.claude/skills/   # Claude Code
 unzip pixelsmith-skill-v<version>.zip -d .agent/skills/      # Gemini / Antigravity
 ```
 
-> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md` and `references/`; install the CLI wheel above so your agent can run `pixelsmith` commands.
+> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md`, `references/`, and the 5 bundled MIT pose/motion schematics (`VR-001..VR-005`); install the CLI wheel above so your agent can run `pixelsmith` commands.
 
 ### From Source
 
@@ -129,9 +139,9 @@ cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
 
 ### Example Agent Prompts
 
-- **Sprite & animation:** *"Create a 32x32 blacksmith hammer smashing an anvil with 10 colors, solid cel shading, selective outlines, and a smooth 6-frame swing arc in `forge_out/`."*
-- **Clean AI art:** *"Clean `knight_raw.png` to a 32x32 `sweetie16` sprite, remove the background, and build a 6-frame walk cycle."*
-- **Animated scene:** *"Build a 320x180 16-frame rainy cyberpunk street in `pixelsmith-scene/1` with anchored Bayer mist, synced puddle reflections, Form A/B/C `.aseprite` export, and `--evidence-dir` QA crops."*
+- **Short or bilingual multi-asset prompt:** *"Create a swordsman with run, idle, attack, and die animations (12+ frames), plus a 1920x1080 village background."* (`spec compile` splits characters before scenes and maps `1920x1080` to `480x270` `@ 4x`.)
+- **2.5D articulated rig & combat VFX:** *"Initialize a `humanoid` `pixelsmith-rig25d/1` rig, draft a 12-frame `attack` with torso yaw, rotating limbs, and crescent `vfx_smear_arc` / `vfx_clear` layers, then validate with `pixelsmith gate --profile deliver`."*
+- **Animated scene:** *"Build a 320x180 16-frame rainy cyberpunk street in `pixelsmith-scene/1` with anchored Bayer mist, synced puddle reflections, Form A/B/C `.aseprite` export, `--export-scale 4` sidecars, and `--evidence-dir` QA crops."*
 
 ### Core CLI Flow
 
@@ -176,7 +186,7 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 
 ## Notes & License
 
-- **Visual review stays essential:** Automated QA checks structure, coverage, and temporal stability, not artistic taste—always inspect native 1x playback, review packs, and blind comparisons ([`evals/blind_pack.py`](evals/README.md)).
+- **Visual review stays essential:** Automated QA and synthetic offline benchmarks ([`evals/short_prompt_bench.py`](evals/short_prompt_bench.py), `evals/corpus/held_out_v15/`) check structure, coverage, and temporal stability, not artistic taste—Tier-4 stays `PENDING_HUMAN_REVIEW` until inspected via native 1x playback, review packs, and blind 9-axis human scoring ([`evals/blind_pack_9axis.py`](evals/blind_pack_9axis.py), [`evals/score_9axis.py`](evals/score_9axis.py) with `kind="scene"` support, and [`evals/blind_pack.py`](evals/README.md)).
 - **Platform & handoff:** Exports native 32-bit RGBA `.aseprite` directly (live `--aseprite-cli` 0px parity verification is optional). Verified locally on Windows (Python 3.14); CI targets `ubuntu-latest`, `windows-latest`, and `macos-latest` on Python 3.12.
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [`prompts/`](prompts/README.md).
 - **License:** MIT
