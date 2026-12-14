@@ -102,6 +102,9 @@ def apply_patch(
     op_table: Optional[BuildOpTable] = None,
     frame_id: str = "f0",
     source_file: str = "patch",
+    rotate_collision_policy: str = "over",
+    rotate_bounds_policy: str = "clip",
+    rotate_stats_out: Optional[dict[str, int]] = None,
 ) -> PatchResult:
     g = base.copy()
     lin: Optional[PixelLineageLayer] = None
@@ -298,13 +301,42 @@ def apply_patch(
             src_mask = np.zeros(g.data.shape, dtype=bool)
             src_mask[y : y + h, x : x + w] = g.data[y : y + h, x : x + w] >= 0
             if src_mask.any():
-                from .rotate import rotate_indexed_mask_with_map
+                from .rotate import count_rotated_clipped_pixels, rotate_indexed_mask_with_map
 
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(src_mask, deg, (px, py))
+                if rotate_bounds_policy == "error" and clipped_cnt > 0:
+                    from .motion_plan import MotionPlanError
+
+                    raise MotionPlanError(
+                        f"motion-out-of-bounds: rotate clipped {clipped_cnt}px at {first_oob} on frame {frame_id!r}",
+                        code="motion-out-of-bounds",
+                    )
                 out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
                     g.data, src_mask, g.palette, deg, (px, py)
                 )
+                non_lifted_occ = (g.data >= 0) & (~src_mask)
                 g.data[y : y + h, x : x + w] = TRANSPARENT
-                g.data[out_m] = out_c[out_m]
+                occluded_cnt = 0
+                written_dst: dict[Tuple[int, int], Tuple[int, int]] = {}
+                rys, rxs = np.nonzero(out_m)
+                for ty, tx in zip(rys.tolist(), rxs.tolist()):
+                    if bool(non_lifted_occ[ty, tx]):
+                        if rotate_collision_policy == "forbid":
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate collides at ({tx},{ty}) on frame {frame_id!r}",
+                                code="motion-layer-collision",
+                            )
+                        if rotate_collision_policy == "under":
+                            occluded_cnt += 1
+                            continue
+                    g.data[ty, tx] = out_c[ty, tx]
+                    if (tx, ty) in dst_to_src:
+                        written_dst[(tx, ty)] = dst_to_src[(tx, ty)]
+                if rotate_stats_out is not None:
+                    rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_cnt
+                    rotate_stats_out["occluded_px"] = rotate_stats_out.get("occluded_px", 0) + occluded_cnt
                 if lin is not None and op_table is not None:
                     ys, xs = np.nonzero(src_mask)
                     lifted = [(int(sx), int(sy)) for sy, sx in zip(ys.tolist(), xs.tolist())]
@@ -314,10 +346,10 @@ def apply_patch(
                         line_no=lineno,
                         op_kind="rotate",
                         canonical_cmd=cmd,
-                        affected_px=len(dst_to_src),
-                        params={"angle_deg": deg, "pivot_xy": [px, py]},
+                        affected_px=len(written_dst),
+                        params={"angle_deg": deg, "pivot_xy": [px, py], "clipped_px": clipped_cnt, "occluded_px": occluded_cnt},
                     )
-                    lin.apply_warp_cells(lifted, dst_to_src, oid)
+                    lin.apply_warp_cells(lifted, written_dst, oid)
             commands += 1
             continue
 

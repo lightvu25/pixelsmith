@@ -1765,6 +1765,10 @@ def apply_m1_patch(
     *,
     op_table: Optional[Any] = None,
     source_file: str = "patch",
+    rotate_collision_policy: Optional[str] = None,
+    rotate_bounds_policy: str = "clip",
+    rotate_permitted_occluded: Sequence[str] = (),
+    rotate_stats_out: Optional[Dict[str, int]] = None,
 ) -> M1PatchResult:
     st = inherit_m1_state(base_state, base_state.base_id or "master")
     lin = st.lineage if op_table is not None else None
@@ -2244,6 +2248,7 @@ def apply_m1_patch(
                 new_vac.add((sx, sy))
                 new_exp.discard((sx, sy))
 
+            displaced_parts_mv: Set[str] = set()
             for sx, sy, c, p_idx, ox, oy in lifted_coords:
                 tx, ty = sx + dx, sy + dy
                 c_dest_old = int(new_c[ty, tx])
@@ -2251,6 +2256,7 @@ def apply_m1_patch(
                 if c_dest_old >= 0 and p_dest_old >= 0 and p_dest_old != p_idx:
                     vname = anat.part_names[p_dest_old]
                     new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                    displaced_parts_mv.add(vname)
                 elif c_dest_old >= 0 and p_dest_old == p_idx and p_idx >= 0:
                     new_rigid[anat.part_names[p_idx]] = False
                 new_c[ty, tx] = c
@@ -2259,6 +2265,10 @@ def apply_m1_patch(
                 new_orig[ty, tx] = (ox, oy)
                 new_vac.discard((tx, ty))
                 new_exp.discard((tx, ty))
+
+            for vname in displaced_parts_mv:
+                if vname in st.rotations:
+                    st.rotations[vname].canonical_base_dirty = True
 
             for pidx in owners_moved:
                 pname = anat.part_names[pidx]
@@ -2526,6 +2536,7 @@ def apply_m1_patch(
             self_collision = {pid: False for pid in lifted_by_part}
 
             written_src_pts: List[Tuple[int, int]] = []
+            displaced_parts_mp: Set[str] = set()
             for pid, pts in lifted_by_part.items():
                 pidx = anat.part_to_idx[pid]
                 for px, py in pts:
@@ -2544,6 +2555,7 @@ def apply_m1_patch(
                             if p_dest_old != pidx:
                                 vname = anat.part_names[p_dest_old]
                                 new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                                displaced_parts_mp.add(vname)
                             else:
                                 self_collision[pid] = True
                     new_c[ty, tx] = c_val
@@ -2554,6 +2566,10 @@ def apply_m1_patch(
                     new_exp.discard((tx, ty))
                     written_count[pid] += 1
                     written_src_pts.append((px, py))
+
+            for vname in displaced_parts_mp:
+                if vname in st.rotations:
+                    st.rotations[vname].canonical_base_dirty = True
 
             for pid, pts in lifted_by_part.items():
                 full_lift = len(pts) == total_px_pre[pid]
@@ -2600,6 +2616,7 @@ def apply_m1_patch(
             )
             from .rotate import (
                 RotationRecord,
+                count_rotated_clipped_pixels,
                 parse_rotate_cmd_suffix,
                 pick_seam_fill_color,
                 resolve_joint_pivot,
@@ -2616,7 +2633,12 @@ def apply_m1_patch(
             )
             if pivot_joint is not None and pivot_joint not in anat.joints:
                 raise _perr(lineno, "unknown-joint-in-patch", f"unknown joint {pivot_joint!r}")
+            if abs(deg) <= 1e-9:
+                commands += 1
+                continue
             has_wc = bool(wc_opt)
+            eff_col = rotate_collision_policy if rotate_collision_policy is not None else ("over" if over else "under")
+            perm_set = set(rotate_permitted_occluded)
 
             if around_xy is not None:
                 pivot_xy = around_xy
@@ -2653,9 +2675,6 @@ def apply_m1_patch(
             if not lifted_parts:
                 commands += 1
                 continue
-            if abs(deg) <= 1e-9 and not any(p in st.rotations for p in lifted_parts):
-                commands += 1
-                continue
 
             all_lifted_mask = np.zeros((h, w), dtype=bool)
             for pid in lifted_parts:
@@ -2690,6 +2709,9 @@ def apply_m1_patch(
             rotated_masks: Dict[str, np.ndarray] = {}
             all_written_dst_to_src: Dict[Tuple[int, int], Tuple[int, int, int, Optional[Tuple[int, int]], int]] = {}
             lifted_set = set(lifted_parts)
+            displaced_parts_rot: Set[str] = set()
+            clipped_total = 0
+            occluded_total = 0
 
             for pid in lifted_parts:
                 pidx = anat.part_to_idx[pid]
@@ -2725,6 +2747,15 @@ def apply_m1_patch(
                     prev_theta = 0.0
 
                 render_deg = rec.theta_deg - rec.base_theta_deg
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                if rotate_bounds_policy == "error" and clipped_cnt > 0:
+                    from .motion_plan import MotionPlanError
+
+                    raise MotionPlanError(
+                        f"motion-out-of-bounds: rotate_part {pid!r} clipped {clipped_cnt}px at {first_oob} on frame {cur_frame_id!r}",
+                        code="motion-out-of-bounds",
+                    )
+                clipped_total += clipped_cnt
                 out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
                     rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy
                 )
@@ -2768,11 +2799,27 @@ def apply_m1_patch(
                     c_dest_old = int(new_c[ty, tx])
                     p_dest_old = int(new_p[ty, tx])
                     if c_dest_old >= 0:
-                        if not over:
+                        if eff_col == "forbid":
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate_part {pid!r} collides at ({tx},{ty}) on frame {cur_frame_id!r}",
+                                code="motion-layer-collision",
+                            )
+                        if eff_col == "under":
+                            occluded_total += 1
                             continue
+                        if perm_set and p_dest_old >= 0 and anat.part_names[p_dest_old] not in perm_set:
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate_part {pid!r} overwrites non-permitted {anat.part_names[p_dest_old]!r} at ({tx},{ty})",
+                                code="motion-layer-collision",
+                            )
                         if p_dest_old >= 0 and p_dest_old != pidx:
                             vname = anat.part_names[p_dest_old]
                             new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                            displaced_parts_rot.add(vname)
                     sx, sy = dst_to_src.get((tx, ty), (tx, ty))
                     new_c[ty, tx] = int(out_c[ty, tx])
                     new_p[ty, tx] = pidx
@@ -2812,6 +2859,14 @@ def apply_m1_patch(
 
                 new_rigid[pid] = False
                 new_rot[pid] = rec
+
+            for vname in displaced_parts_rot:
+                if vname in new_rot:
+                    new_rot[vname].canonical_base_dirty = True
+
+            if rotate_stats_out is not None:
+                rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_total
+                rotate_stats_out["occluded_px"] = rotate_stats_out.get("occluded_px", 0) + occluded_total
 
             st.grid.data = new_c
             st.part_grid = new_p

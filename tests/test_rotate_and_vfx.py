@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from pixelsmith.anatomy import (
+    PROV_BASE_STATIONARY,
+    PROV_DISPLACED,
     PatchError,
     apply_m1_patch,
     init_m1_frame0,
@@ -18,7 +20,14 @@ from pixelsmith.anatomy import (
 )
 from pixelsmith.anim import build_with_resolved, load_spec, resolve_frames, resolve_frames_with_motion_context
 from pixelsmith.grid import TRANSPARENT, Grid
-from pixelsmith.layers import compute_composite_stack, save_segments_grid
+from pixelsmith.layers import (
+    apply_m2_patch,
+    compute_composite_stack,
+    init_m2_frame0,
+    lint_m2_frames,
+    load_layers,
+    save_segments_grid,
+)
 from pixelsmith.motion_ops import extract_driver_trajectory
 from pixelsmith.motion_plan import MOTION_PLAN_SCHEMA, MotionPlanError, validate_motion_plan
 from pixelsmith.patch import apply_patch
@@ -600,6 +609,7 @@ def test_motion_plan_pivot_rotate_m1_and_flat(tmp_path: Path):
                 "angle_deg": 30.0,
                 "angle_step_deg": 10.0,
                 "angle_hysteresis_deg": 2.0,
+                "layer_collision": "under",
                 "curve": "sine",
             }
         ],
@@ -655,5 +665,299 @@ def test_motion_plan_pivot_rotate_m1_and_flat(tmp_path: Path):
     fr_f, _ = resolve_frames_with_motion_context(sp_f, trace_enabled=True)
     assert not np.array_equal(fr_f[0].grid.data, fr_f[1].grid.data)
     assert (fr_f[1].lineage.lineage_class == LINEAGE_LOCAL_DEFORM).any()
+
+
+def _make_m2_two_part_rig(ws: Path, *, with_second_arm_seg: bool = False) -> tuple[Path, list[int]]:
+    """Build a 24x24 M2 rig with `torso` (`body`) and attachment unit `arm` (`body` + optional `fg`)."""
+    ws.mkdir(parents=True, exist_ok=True)
+    if not (ws / "pyproject.toml").exists():
+        (ws / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    case = ws / "case"
+    case.mkdir(parents=True, exist_ok=True)
+
+    c = np.full((24, 24), TRANSPARENT, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    # torso = part 0, seg 0 (`seg_torso`) at x=5..8, y=5..15 on `body`
+    c[5:16, 5:9] = 0
+    c[6:15, 6:8] = 3
+    p[5:16, 5:9] = 0
+    s[5:16, 5:9] = 0
+    # arm = part 1, seg 1 (`seg_arm` / `seg_arm_a`) at x=9..15, y=6..8 on `body`
+    c[6:9, 9:16] = 0
+    c[7, 9:15] = 1
+    p[6:9, 9:16] = 1
+    s[6:9, 9:16] = 1
+    if with_second_arm_seg:
+        # Add cuff `seg_arm_b` on `fg` at x=12..14, y=6..8 belonging to `arm`
+        p[6:9, 12:15] = 1
+        s[6:9, 12:15] = 2
+
+    Grid(c, list(PAL_SWORD)).save(str(case / "master.pgrid"))
+    save_parts_grid(str(case / "master.parts"), p, ["torso", "arm"])
+    seg_names = ["seg_torso", "seg_arm", "seg_arm_b"] if with_second_arm_seg else ["seg_torso", "seg_arm"]
+    save_segments_grid(str(case / "master.segments"), s, seg_names)
+
+    (case / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "groups": {},
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.35},
+            "arm": {
+                "parent": "torso",
+                "topology": "single",
+                "connectivity": 8,
+                "area_tolerance": 0.45,
+                "is_attachment_unit": True,
+            },
+        },
+        "joints": {"shoulder": {"child": "arm", "anchor_box": [8, 7, 1, 1], "connectivity": 4, "min_contact_edges": 1}},
+        "overlaps": [], "separations": [], "occlusions": [], "cavities": [],
+    }), encoding="utf-8")
+
+    segs_obj = {
+        "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+        "seg_arm": {"part": "arm", "layer": "body", "mirror_segment": None},
+    }
+    layers_obj = [{"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255}]
+    if with_second_arm_seg:
+        segs_obj["seg_arm_b"] = {"part": "arm", "layer": "fg", "mirror_segment": None}
+        layers_obj.append({"id": "fg", "name": "FG", "z": 20, "visible": True, "opacity": 255})
+
+    (case / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": layers_obj,
+        "segments": segs_obj,
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    return case, [8, 7]
+
+
+def test_m2_lint_chained_rotate_segment_attachment_and_genuine_remnant(tmp_path: Path):
+    # Case 1: chained rotate_segment on is_attachment_unit=True passes lint_m2_frames without false partial-left-behind
+    case_ok, piv = _make_m2_two_part_rig(tmp_path / "ws_m2_seg_ok")
+    (case_ok / "f1.patch").write_text(
+        f"move_part torso by -1,0 --self-only\nmove_segment seg_arm by -1,0\nrotate_segment seg_arm by 20 around {piv[0] - 1},{piv[1]}\n",
+        encoding="utf-8",
+    )
+    (case_ok / "f2.patch").write_text(
+        f"move_part torso by -1,0 --self-only\nmove_segment seg_arm by -1,0\nrotate_segment seg_arm by 15 around {piv[0] - 2},{piv[1]}\n",
+        encoding="utf-8",
+    )
+    (case_ok / "spec.json").write_text(json.dumps({
+        "name": "m2_seg_ok",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key", "patch": "f1.patch"},
+            {"id": "f2", "base": "f1", "duration_ms": 100, "kind": "key", "patch": "f2.patch"},
+        ],
+    }), encoding="utf-8")
+    sp_ok = load_spec(str(case_ok / "spec.json"), workspace_root=str(tmp_path / "ws_m2_seg_ok"))
+    fr_ok = resolve_frames(sp_ok, trace_enabled=True)
+    assert "seg_arm" in fr_ok[2].m2_state.rotations
+    findings_ok = lint_m2_frames(sp_ok, fr_ok)
+    remnant_errs = [f for f in findings_ok if f["code"] in ("left-behind", "partial-left-behind")]
+    assert remnant_errs == []
+
+    # Case 1b: chained rotate_segment around pixel inside seg_arm while torso rotates socket away (phi_x == px & oy == py at pivot)
+    case_piv, _ = _make_m2_two_part_rig(tmp_path / "ws_m2_seg_piv")
+    (case_piv / "f1.patch").write_text(
+        "rotate_segment seg_torso by -25 around 6,13\nrotate_segment seg_arm by 20 around 9,7\n",
+        encoding="utf-8",
+    )
+    (case_piv / "f2.patch").write_text(
+        "rotate_segment seg_torso by -20 around 6,13\nrotate_segment seg_arm by 15 around 9,7\n",
+        encoding="utf-8",
+    )
+    (case_piv / "spec.json").write_text(json.dumps({
+        "name": "m2_seg_piv",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key", "patch": "f1.patch"},
+            {"id": "f2", "base": "f1", "duration_ms": 100, "kind": "key", "patch": "f2.patch"},
+        ],
+    }), encoding="utf-8")
+    sp_piv = load_spec(str(case_piv / "spec.json"), workspace_root=str(tmp_path / "ws_m2_seg_piv"))
+    fr_piv = resolve_frames(sp_piv, trace_enabled=True)
+    findings_piv = lint_m2_frames(sp_piv, fr_piv)
+    assert [f for f in findings_piv if f["code"] in ("left-behind", "partial-left-behind")] == []
+
+    # Case 2: u rotated via rotate_segment in f1, then parent moves in f2 WITHOUT moving/rotating u -> emits left-behind/partial-left-behind
+    case_rem, piv2 = _make_m2_two_part_rig(tmp_path / "ws_m2_seg_rem")
+    (case_rem / "f1.patch").write_text(f"rotate_segment seg_arm by 20 around {piv2[0]},{piv2[1]}\n", encoding="utf-8")
+    (case_rem / "f2.patch").write_text("move_part torso by -2,0 --self-only\n", encoding="utf-8")
+    (case_rem / "spec.json").write_text(json.dumps({
+        "name": "m2_seg_rem",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key", "patch": "f1.patch"},
+            {"id": "f2", "base": "f1", "duration_ms": 100, "kind": "key", "patch": "f2.patch"},
+        ],
+    }), encoding="utf-8")
+    sp_rem = load_spec(str(case_rem / "spec.json"), workspace_root=str(tmp_path / "ws_m2_seg_rem"))
+    fr_rem = resolve_frames(sp_rem, trace_enabled=True)
+    findings_rem = lint_m2_frames(sp_rem, fr_rem)
+    assert any(f["code"] in ("left-behind", "partial-left-behind") and f["frame"] == "f2" for f in findings_rem)
+
+
+def test_m2_alternating_rotate_segment_part_and_over_dirty_invalidation(tmp_path: Path):
+    # Alternating rotate_segment -> rotate_part -> rotate_segment preserves intervening rotation
+    case, piv = _make_m2_two_part_rig(tmp_path / "ws_m2_alt", with_second_arm_seg=True)
+    lspec = load_layers(str(case / "layers.json"), workspace_root=str(tmp_path / "ws_m2_alt"))
+    st0 = init_m2_frame0(lspec)
+    r1 = apply_m2_patch(st0, f"rotate_segment seg_arm_b by 20 around {piv[0]},{piv[1]}\n", lspec, "f1", f0_state=st0)
+    assert "seg_arm_b" in r1.state.rotations
+
+    r2 = apply_m2_patch(r1.state, f"rotate_part arm by 25 around {piv[0]},{piv[1]}\n", lspec, "f2", f0_state=st0)
+    assert r2.state.rotations["seg_arm_b"].canonical_base_dirty is True
+    assert "arm" in r2.state.rotations
+
+    r3 = apply_m2_patch(r2.state, f"rotate_segment seg_arm_b by 15 around {piv[0]},{piv[1]}\n", lspec, "f3", f0_state=st0)
+    assert r3.state.rotations["arm"].canonical_base_dirty is True
+    assert round(r3.state.rotations["seg_arm_b"].theta_deg, 3) == 35.0
+    # Verify f3 rotated seg_arm_b strictly further down than BOTH f1 (20 deg) and f2 (20+25=45 deg), not back to f0's 35 deg
+    ys_f2, _ = np.nonzero(r2.state.layer_segments["fg"] == lspec.segments["seg_arm_b"].index)
+    ys_f3, _ = np.nonzero(r3.state.layer_segments["fg"] == lspec.segments["seg_arm_b"].index)
+    assert ys_f3.mean() > ys_f2.mean()
+
+    # Overwriting rotated pixels via --over marks the displaced part/segment dirty in both M1 and M2
+    # M2 --over overwrite (rotate seg_torso, then rotate seg_arm 90deg onto torso with --over)
+    m2_rot_t = apply_m2_patch(st0, "rotate_segment seg_torso by 10 around 7,10\n", lspec, "f1_t", f0_state=st0)
+    assert m2_rot_t.state.rotations["seg_torso"].canonical_base_dirty is False
+    m2_over = apply_m2_patch(
+        m2_rot_t.state, "rotate_segment seg_arm by 160 around 8,7 --over\n", lspec, "f2_over", f0_state=st0
+    )
+    assert m2_over.state.rotations["seg_torso"].canonical_base_dirty is True
+
+    # M1 --over overwrite
+    _, ap_m1 = _make_m1_arm_rig(tmp_path / "ws_m1_over", anchor_box=[7, 6, 1, 1])
+    anat_m1 = load_anatomy(str(ap_m1), workspace_root=str(tmp_path / "ws_m1_over"))
+    st0_m1 = init_m1_frame0(anat_m1, trace_enabled=True)
+    m1_t = apply_m1_patch(st0_m1, "rotate_part torso by 10 around 6,8\n", anat_m1, {"f0": st0_m1}, "f1_t")
+    assert m1_t.state.rotations["torso"].canonical_base_dirty is False
+    m1_over = apply_m1_patch(
+        m1_t.state, "rotate_part arm by 160 around 7,6 --over\n", anat_m1, {"f0": st0_m1, "f1_t": m1_t.state}, "f2_over"
+    )
+    assert m1_over.state.rotations["torso"].canonical_base_dirty is True
+
+
+def test_pivot_rotate_bounds_collision_stats_layer_guard_and_zero_deg_hygiene(tmp_path: Path):
+    # 1. bounds_policy="error" raises on OOB rotation, while bounds_policy="clip" succeeds and populates clipped_px
+    ws_oob = tmp_path / "ws_oob"
+    ws_oob.mkdir()
+    (ws_oob / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    c_oob = np.full((12, 12), TRANSPARENT, dtype=np.int16)
+    c_oob[0:4, 9:12] = 1
+    Grid(c_oob, list(PAL_SWORD)).save(str(ws_oob / "master.pgrid"))
+    (ws_oob / "spec.json").write_text(json.dumps({
+        "name": "oob_rot",
+        "master": "master.pgrid",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [{"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"}, {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key"}],
+    }), encoding="utf-8")
+    mp_err = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "character_action",
+        "operators": [{"id": "edge_rot", "kind": "pivot_rotate", "frame_angles": {"f0": 0.0, "f1": -45.0}, "pivot": [9.0, 2.0], "bounds_policy": "error"}],
+    }
+    (ws_oob / "motion_plan.json").write_text(json.dumps(mp_err), encoding="utf-8")
+    sp_err = load_spec(str(ws_oob / "spec.json"), workspace_root=str(ws_oob))
+    with pytest.raises(MotionPlanError, match="motion-out-of-bounds"):
+        resolve_frames_with_motion_context(sp_err, trace_enabled=True)
+
+    mp_clip = json.loads(json.dumps(mp_err))
+    mp_clip["operators"][0]["bounds_policy"] = "clip"
+    (ws_oob / "motion_plan.json").write_text(json.dumps(mp_clip), encoding="utf-8")
+    sp_clip = load_spec(str(ws_oob / "spec.json"), workspace_root=str(ws_oob))
+    _, mctx_clip = resolve_frames_with_motion_context(sp_clip, trace_enabled=True)
+    assert mctx_clip.deform_stats["edge_rot"]["clipped_px"] > 0
+
+    # 2. layer_collision="forbid" default raises on M1 collision; "under" counts occluded_px
+    case_col, _ = _make_m1_arm_rig(tmp_path / "ws_m1_col", anchor_box=[7, 6, 1, 1])
+    mp_forbid = {
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "character_action",
+        "operators": [{"id": "arm_c", "kind": "pivot_rotate", "part": "arm", "joint_id": "shoulder", "frame_angles": {"f0": 0.0, "f1": 160.0}}],
+    }
+    (case_col / "motion_plan.json").write_text(json.dumps(mp_forbid), encoding="utf-8")
+    (case_col / "spec.json").write_text(json.dumps({
+        "name": "m1_col",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [{"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"}, {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key"}],
+    }), encoding="utf-8")
+    sp_forbid = load_spec(str(case_col / "spec.json"), workspace_root=str(tmp_path / "ws_m1_col"))
+    with pytest.raises(MotionPlanError, match="motion-layer-collision"):
+        resolve_frames_with_motion_context(sp_forbid, trace_enabled=True)
+
+    mp_under = json.loads(json.dumps(mp_forbid))
+    mp_under["operators"][0]["layer_collision"] = "under"
+    (case_col / "motion_plan.json").write_text(json.dumps(mp_under), encoding="utf-8")
+    sp_under = load_spec(str(case_col / "spec.json"), workspace_root=str(tmp_path / "ws_m1_col"))
+    _, mctx_under = resolve_frames_with_motion_context(sp_under, trace_enabled=True)
+    assert mctx_under.deform_stats["arm_c"]["occluded_px"] > 0
+
+    # 3. M2 target_layer guard: multi-segment layer without part/segment raises MotionPlanError rather than 'rotate_part None'
+    case_m2g, _ = _make_m2_two_part_rig(tmp_path / "ws_m2_guard")
+    (case_m2g / "motion_plan.json").write_text(json.dumps({
+        "schema": MOTION_PLAN_SCHEMA,
+        "execution_profile": "character_action",
+        "operators": [{"id": "layer_only", "kind": "pivot_rotate", "target_layer": "body", "frame_angles": {"f0": 0.0, "f1": 15.0}, "pivot": [8.0, 8.0]}],
+    }), encoding="utf-8")
+    (case_m2g / "spec.json").write_text(json.dumps({
+        "name": "m2_guard",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "motion_plan": "motion_plan.json",
+        "loop": False,
+        "frames": [{"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"}, {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key"}],
+    }), encoding="utf-8")
+    sp_m2g = load_spec(str(case_m2g / "spec.json"), workspace_root=str(tmp_path / "ws_m2_guard"))
+    with pytest.raises(MotionPlanError, match="requires 'part' or 'segment'"):
+        resolve_frames_with_motion_context(sp_m2g, trace_enabled=True)
+
+    # 4. Hygiene: `by 0` true no-op does NOT overwrite PROV_BASE_STATIONARY -> PROV_DISPLACED
+    _, ap_z = _make_m1_arm_rig(tmp_path / "ws_zero", anchor_box=[7, 6, 1, 1])
+    anat_z = load_anatomy(str(ap_z), workspace_root=str(tmp_path / "ws_zero"))
+    st0_z = init_m1_frame0(anat_z, trace_enabled=True)
+    r_zero_m1 = apply_m1_patch(st0_z, "rotate_part arm by 0 pivot shoulder\n", anat_z, {"f0": st0_z}, "f1_z")
+    assert not (r_zero_m1.state.prov == PROV_DISPLACED).any()
+    assert "arm" not in r_zero_m1.state.rotations
+
+    lspec_z = load_layers(str(case_m2g / "layers.json"), workspace_root=str(tmp_path / "ws_m2_guard"))
+    st0_m2z = init_m2_frame0(lspec_z)
+    r_zero_m2 = apply_m2_patch(st0_m2z, "rotate_segment seg_arm by 0 around 8,7\n", lspec_z, "f1_z", f0_state=st0_m2z)
+    assert not (r_zero_m2.state.layer_prov["body"] == PROV_DISPLACED).any()
+    assert "seg_arm" not in r_zero_m2.state.rotations
+
+    # Inherited non-zero state + `by 0` also preserves PROV_BASE_STATIONARY, while `by -30` rotates back cleanly to theta=0
+    r_m1_30 = apply_m1_patch(st0_z, "rotate_part arm by 30 pivot shoulder\n", anat_z, {"f0": st0_z}, "f1_30")
+    r_m1_30_0 = apply_m1_patch(r_m1_30.state, "rotate_part arm by 0 pivot shoulder\n", anat_z, {"f0": st0_z, "f1_30": r_m1_30.state}, "f2_0")
+    assert not (r_m1_30_0.state.prov == PROV_DISPLACED).any()
+    r_m1_back = apply_m1_patch(r_m1_30.state, "rotate_part arm by -30 pivot shoulder\n", anat_z, {"f0": st0_z, "f1_30": r_m1_30.state}, "f2_b")
+    assert abs(r_m1_back.state.rotations["arm"].theta_deg) <= 1e-9
+    assert np.array_equal(r_m1_back.state.grid.data, st0_z.grid.data)
 
 

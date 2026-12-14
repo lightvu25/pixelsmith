@@ -218,6 +218,7 @@ _PIVOT_ROTATE_OPT = {
     "with_children",
     "layer_collision",
     "collision_policy",
+    "permitted_occluded_parts",
     "bounds_policy",
 }
 
@@ -863,7 +864,7 @@ def validate_motion_plan(
                 )
             if op.get("field_id") is not None and op["field_id"] not in field_ids:
                 raise MotionPlanError(f"{label}.field_id references unknown field {op['field_id']!r}", code="unknown-reference-id")
-            col_pol = op.get("layer_collision") or op.get("collision_policy") or "under"
+            col_pol = op.get("layer_collision") or op.get("collision_policy") or "forbid"
             if col_pol not in ("forbid", "under", "over"):
                 raise MotionPlanError(f"{label}.layer_collision must be 'forbid', 'under', or 'over'", code="invalid-spec-field")
             if op.get("bounds_policy", "error") not in ("error", "clip"):

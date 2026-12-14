@@ -244,50 +244,39 @@ def resolve_joint_pivot(anat: Any, joint_id: str, state: Optional[Any] = None) -
     return (float(px), float(py))
 
 
-def rotate_indexed_mask_with_map(
-    colors: np.ndarray,
-    mask: np.ndarray,
-    palette: Sequence[Tuple[int, int, int]],
-    angle_deg: float,
+def _rotated_bbox(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    theta_rad: float,
     pivot_xy: Tuple[float, float],
-) -> Tuple[np.ndarray, np.ndarray, Dict[Tuple[int, int], Tuple[int, int]]]:
-    """Deterministic 3x3 supersampled majority-vote indexed rotation with lowest-luminance outline priority."""
-    h, w = colors.shape
-    src_mask = np.asarray(mask, dtype=bool) & (colors >= 0)
-    out_colors = np.full((h, w), TRANSPARENT, dtype=np.int16)
-    out_mask = np.zeros((h, w), dtype=bool)
-    if not src_mask.any():
-        return out_colors, out_mask, {}
-
-    theta_rad = math.radians(float(angle_deg))
-    theta_norm = math.remainder(theta_rad, 2.0 * math.pi)
-    if abs(theta_norm) <= _RIGHT_ANGLE_TOL:
-        out_colors = np.where(src_mask, colors, TRANSPARENT).astype(np.int16)
-        out_mask = src_mask.copy()
-        ys, xs = np.nonzero(out_mask)
-        dst_to_src = {(int(x), int(y)): (int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())}
-        return out_colors, out_mask, dst_to_src
-
+) -> Tuple[int, int, int, int]:
     px, py = float(pivot_xy[0]), float(pivot_xy[1])
-    src_colors = np.where(src_mask, colors, TRANSPARENT).astype(np.int16)
-    ys_s, xs_s = np.nonzero(src_mask)
-    x0, x1 = int(xs_s.min()), int(xs_s.max())
-    y0, y1 = int(ys_s.min()), int(ys_s.max())
-
     c_f, s_f = _cos_sin(theta_rad)
     corners = []
     for cx_c in (x0 - 0.5, x1 + 0.5):
         for cy_c in (y0 - 0.5, y1 + 0.5):
             dx_c, dy_c = cx_c - px, cy_c - py
             corners.append((px + c_f * dx_c - s_f * dy_c, py + s_f * dx_c + c_f * dy_c))
+    dx0 = int(math.floor(min(p[0] for p in corners))) - 2
+    dx1 = int(math.ceil(max(p[0] for p in corners))) + 2
+    dy0 = int(math.floor(min(p[1] for p in corners))) - 2
+    dy1 = int(math.ceil(max(p[1] for p in corners))) + 2
+    return dx0, dy0, dx1, dy1
 
-    dx0 = max(0, int(math.floor(min(p[0] for p in corners))) - 2)
-    dx1 = min(w - 1, int(math.ceil(max(p[0] for p in corners))) + 2)
-    dy0 = max(0, int(math.floor(min(p[1] for p in corners))) - 2)
-    dy1 = min(h - 1, int(math.ceil(max(p[1] for p in corners))) + 2)
-    if dx1 < dx0 or dy1 < dy0:
-        return out_colors, out_mask, {}
 
+def _sample_subpixel_box(
+    src_colors: np.ndarray,
+    dx0: int,
+    dy0: int,
+    dx1: int,
+    dy1: int,
+    theta_rad: float,
+    pivot_xy: Tuple[float, float],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    h, w = src_colors.shape
+    px, py = float(pivot_xy[0]), float(pivot_xy[1])
     c_inv, s_inv = _cos_sin(-theta_rad)
     dy_grid, dx_grid = np.mgrid[dy0 : dy1 + 1, dx0 : dx1 + 1]
     bh, bw = dy_grid.shape
@@ -313,6 +302,77 @@ def rotate_indexed_mask_with_map(
             samples[k] = sv
             sx_arr[k][op_v] = sx_i[op_v].astype(np.int16)
             sy_arr[k][op_v] = sy_i[op_v].astype(np.int16)
+    return samples, sx_arr, sy_arr
+
+
+def count_rotated_clipped_pixels(
+    mask: np.ndarray,
+    angle_deg: float,
+    pivot_xy: Tuple[float, float],
+) -> Tuple[int, Optional[Tuple[int, int]]]:
+    """Count destination pixels rasterized outside `[0, w) x [0, h)` and return first out-of-bounds coord."""
+    m = np.asarray(mask, dtype=bool)
+    if not m.any():
+        return 0, None
+    theta_rad = math.radians(float(angle_deg))
+    if abs(math.remainder(theta_rad, 2.0 * math.pi)) <= _RIGHT_ANGLE_TOL:
+        return 0, None
+    h, w = m.shape
+    ys_s, xs_s = np.nonzero(m)
+    raw_dx0, raw_dy0, raw_dx1, raw_dy1 = _rotated_bbox(
+        int(xs_s.min()), int(ys_s.min()), int(xs_s.max()), int(ys_s.max()), theta_rad, pivot_xy
+    )
+    if raw_dx0 >= 0 and raw_dx1 < w and raw_dy0 >= 0 and raw_dy1 < h:
+        return 0, None
+
+    src_colors = np.where(m, 0, TRANSPARENT).astype(np.int16)
+    samples, _, _ = _sample_subpixel_box(src_colors, raw_dx0, raw_dy0, raw_dx1, raw_dy1, theta_rad, pivot_xy)
+    keep = (samples >= 0).sum(axis=0) >= 5
+    dy_grid, dx_grid = np.mgrid[raw_dy0 : raw_dy1 + 1, raw_dx0 : raw_dx1 + 1]
+    oob = keep & ((dx_grid < 0) | (dx_grid >= w) | (dy_grid < 0) | (dy_grid >= h))
+    if not oob.any():
+        return 0, None
+    oy_i, ox_i = np.nonzero(oob)
+    first_xy = (int(dx_grid[oy_i[0], ox_i[0]]), int(dy_grid[oy_i[0], ox_i[0]]))
+    return int(oob.sum()), first_xy
+
+
+def rotate_indexed_mask_with_map(
+    colors: np.ndarray,
+    mask: np.ndarray,
+    palette: Sequence[Tuple[int, int, int]],
+    angle_deg: float,
+    pivot_xy: Tuple[float, float],
+) -> Tuple[np.ndarray, np.ndarray, Dict[Tuple[int, int], Tuple[int, int]]]:
+    """Deterministic 3x3 supersampled majority-vote indexed rotation with lowest-luminance outline priority."""
+    h, w = colors.shape
+    src_mask = np.asarray(mask, dtype=bool) & (colors >= 0)
+    out_colors = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    out_mask = np.zeros((h, w), dtype=bool)
+    if not src_mask.any():
+        return out_colors, out_mask, {}
+
+    theta_rad = math.radians(float(angle_deg))
+    theta_norm = math.remainder(theta_rad, 2.0 * math.pi)
+    if abs(theta_norm) <= _RIGHT_ANGLE_TOL:
+        out_colors = np.where(src_mask, colors, TRANSPARENT).astype(np.int16)
+        out_mask = src_mask.copy()
+        ys, xs = np.nonzero(out_mask)
+        dst_to_src = {(int(x), int(y)): (int(x), int(y)) for y, x in zip(ys.tolist(), xs.tolist())}
+        return out_colors, out_mask, dst_to_src
+
+    src_colors = np.where(src_mask, colors, TRANSPARENT).astype(np.int16)
+    ys_s, xs_s = np.nonzero(src_mask)
+    raw_dx0, raw_dy0, raw_dx1, raw_dy1 = _rotated_bbox(
+        int(xs_s.min()), int(ys_s.min()), int(xs_s.max()), int(ys_s.max()), theta_rad, pivot_xy
+    )
+    dx0, dx1 = max(0, raw_dx0), min(w - 1, raw_dx1)
+    dy0, dy1 = max(0, raw_dy0), min(h - 1, raw_dy1)
+    if dx1 < dx0 or dy1 < dy0:
+        return out_colors, out_mask, {}
+
+    samples, sx_arr, sy_arr = _sample_subpixel_box(src_colors, dx0, dy0, dx1, dy1, theta_rad, pivot_xy)
+    bh, bw = samples.shape[1], samples.shape[2]
 
     opaque_votes = (samples >= 0).sum(axis=0)
     keep = opaque_votes >= 5

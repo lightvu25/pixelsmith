@@ -1531,6 +1531,10 @@ def apply_m2_patch(
     op_table: Optional[Any] = None,
     source_file: str = "patch",
     f0_state: Optional[M2FrameState] = None,
+    rotate_collision_policy: Optional[str] = None,
+    rotate_bounds_policy: str = "clip",
+    rotate_permitted_occluded: Sequence[str] = (),
+    rotate_stats_out: Optional[Dict[str, int]] = None,
 ) -> M2PatchResult:
     """Atomic 12-op M2 patch engine implementing Tables 4.2A/4.2B, R55-F3, Finding A1, and Finding E."""
     st = inherit_m2_state(base_state, base_state.base_id or "master", lspec)
@@ -2132,15 +2136,19 @@ def apply_m2_patch(
                 new_orig[sy, sx] = (-1, -1)
 
             displaced_parts: Set[str] = set()
+            displaced_segs: Set[int] = set()
             self_collision: Set[str] = set()
             for sx, sy, cv, pv, sv, ox, oy in lifted:
                 tx, ty = sx + dx, sy + dy
                 p_old = int(new_p[ty, tx])
+                s_old = int(new_s[ty, tx])
                 if int(new_c[ty, tx]) >= 0 and p_old >= 0:
                     if p_old != pv:
                         displaced_parts.add(anat.part_names[p_old])
                     elif pv >= 0:
                         self_collision.add(anat.part_names[pv])
+                if int(new_c[ty, tx]) >= 0 and s_old >= 0 and s_old != sv:
+                    displaced_segs.add(s_old)
                 new_c[ty, tx] = cv
                 new_p[ty, tx] = pv
                 new_s[ty, tx] = sv
@@ -2195,11 +2203,22 @@ def apply_m2_patch(
             st.transforms = new_T
             st.rigid = new_rigid
             for v_name in moved_names | displaced_parts:
+                is_clean_rigid = v_name in moved_names and v_name not in direct_non_bij and new_rigid[v_name]
                 if v_name in st.rotations:
-                    if v_name in moved_names and v_name not in direct_non_bij and new_rigid[v_name]:
+                    if is_clean_rigid:
                         st.rotations[v_name] = st.rotations[v_name].translate(dx, dy)
                     else:
                         st.rotations[v_name].canonical_base_dirty = True
+                for sdef_m in lspec.segments.values():
+                    if sdef_m.part == v_name:
+                        for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
+                            if skey in st.rotations:
+                                if is_clean_rigid:
+                                    st.rotations[skey] = st.rotations[skey].translate(dx, dy)
+                                else:
+                                    st.rotations[skey].canonical_base_dirty = True
+            for ds in displaced_segs:
+                _mark_rot_dirty(seg_idx=ds)
             if llin is not None and op_table is not None:
                 oid = op_table.record(
                     frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
@@ -2465,6 +2484,7 @@ def apply_m2_patch(
             skipped_count = {pid: 0 for pid in lifted_by_part}
             self_collision = {pid: False for pid in lifted_by_part}
             displaced_parts: Set[str] = set()
+            displaced_segs: Set[int] = set()
 
             written_by_layer: Dict[str, List[Tuple[int, int]]] = {}
             lifted_by_layer: Dict[str, List[Tuple[int, int]]] = {}
@@ -2478,6 +2498,7 @@ def apply_m2_patch(
                     cv, _, sv, ox, oy = snapshot[(lid, px, py)]
                     c_dest = int(new_lc[lid][ty, tx])
                     p_dest = int(new_lp[lid][ty, tx])
+                    s_dest = int(new_ls[lid][ty, tx])
                     if c_dest >= 0:
                         if under:
                             skipped_count[pid] += 1
@@ -2490,6 +2511,8 @@ def apply_m2_patch(
                                 self_collision[pid] = True
                             else:
                                 displaced_parts.add(anat.part_names[p_dest])
+                        if s_dest >= 0 and s_dest != sv:
+                            displaced_segs.add(s_dest)
                     new_lc[lid][ty, tx] = cv
                     new_lp[lid][ty, tx] = pidx
                     new_ls[lid][ty, tx] = sv
@@ -2533,13 +2556,27 @@ def apply_m2_patch(
             st.transforms = new_T
             st.rigid = new_rigid
             for pid, pts in lifted_by_part.items():
+                is_clean_rigid = len(pts) == total_px_pre[pid] and skipped_count[pid] == 0 and not self_collision[pid]
                 if pid in st.rotations:
-                    if len(pts) == total_px_pre[pid] and skipped_count[pid] == 0 and not self_collision[pid]:
+                    if is_clean_rigid:
                         st.rotations[pid] = st.rotations[pid].translate(dx, dy)
                     else:
                         st.rotations[pid].canonical_base_dirty = True
+                for sdef_m in lspec.segments.values():
+                    if sdef_m.part == pid:
+                        for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
+                            if skey in st.rotations:
+                                if is_clean_rigid:
+                                    st.rotations[skey] = st.rotations[skey].translate(dx, dy)
+                                else:
+                                    st.rotations[skey].canonical_base_dirty = True
             for dp in displaced_parts:
                 _mark_rot_dirty(dp)
+                for sdef_m in lspec.segments.values():
+                    if sdef_m.part == dp:
+                        _mark_rot_dirty(seg_idx=sdef_m.index)
+            for ds in displaced_segs:
+                _mark_rot_dirty(seg_idx=ds)
             if llin is not None and op_table is not None:
                 oid = op_table.record(
                     frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
@@ -2626,12 +2663,14 @@ def apply_m2_patch(
             skipped_cnt = 0
             self_coll = False
             displaced_parts: Set[str] = set()
+            displaced_segs: Set[int] = set()
             written_seg_src: List[Tuple[int, int]] = []
             for px, py in lifted:
                 tx, ty = px + dx, py + dy
                 cv, pv, sv, ox, oy = snapshot[(px, py)]
                 c_dest = int(new_c[ty, tx])
                 p_dest = int(new_p[ty, tx])
+                s_dest = int(new_s[ty, tx])
                 if c_dest >= 0:
                     if under:
                         skipped_cnt += 1
@@ -2643,6 +2682,8 @@ def apply_m2_patch(
                             self_coll = True
                         else:
                             displaced_parts.add(anat.part_names[p_dest])
+                    if s_dest >= 0 and s_dest != sv:
+                        displaced_segs.add(s_dest)
                 new_c[ty, tx] = cv
                 new_p[ty, tx] = pv
                 new_s[ty, tx] = sv
@@ -2695,6 +2736,11 @@ def apply_m2_patch(
                     st.rotations[pname].canonical_base_dirty = True
             for dp in displaced_parts:
                 _mark_rot_dirty(dp)
+                for sdef_m in lspec.segments.values():
+                    if sdef_m.part == dp:
+                        _mark_rot_dirty(seg_idx=sdef_m.index)
+            for ds in displaced_segs:
+                _mark_rot_dirty(seg_idx=ds)
             if llin is not None and op_table is not None:
                 oid = op_table.record(
                     frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
@@ -2711,6 +2757,7 @@ def apply_m2_patch(
             from .provenance import LINEAGE_EMPTY, LINEAGE_LOCAL_DEFORM, LINEAGE_PATCH_PAINT
             from .rotate import (
                 RotationRecord,
+                count_rotated_clipped_pixels,
                 parse_rotate_cmd_suffix,
                 pick_seam_fill_color,
                 resolve_joint_pivot,
@@ -2745,6 +2792,12 @@ def apply_m2_patch(
 
             if pivot_joint is not None and pivot_joint not in anat.joints:
                 raise _perr(lineno, "unknown-joint-in-patch", f"unknown joint {pivot_joint!r}")
+            if abs(deg) <= 1e-9:
+                commands += 1
+                continue
+
+            eff_col = rotate_collision_policy if rotate_collision_policy is not None else ("over" if over else "under")
+            perm_set = set(rotate_permitted_occluded)
 
             if around_xy is not None:
                 pivot_xy = around_xy
@@ -2792,9 +2845,6 @@ def apply_m2_patch(
             if not work_units:
                 commands += 1
                 continue
-            if abs(deg) <= 1e-9 and not any(rk in st.rotations for rk, *_ in work_units):
-                commands += 1
-                continue
 
             lifted_masks_by_layer: Dict[str, np.ndarray] = {ld.id: np.zeros((h, w), dtype=bool) for ld in lspec.layers}
             for _rk, pid, l_filt, s_filt in work_units:
@@ -2838,6 +2888,10 @@ def apply_m2_patch(
             rotated_masks_by_part_layer: Dict[Tuple[str, str], np.ndarray] = {}
             lifted_part_set = {pid for _rk, pid, _lf, _sf in work_units}
             affected_parts_eval: Set[str] = set(lifted_part_set)
+            displaced_parts_rot: Set[str] = set()
+            displaced_segs_rot: Set[int] = set()
+            clipped_total = 0
+            occluded_total = 0
             written_by_layer: Dict[str, Dict[Tuple[int, int], Tuple[Optional[Tuple[int, int]], int, int]]] = {}
             palette = anat.master_grid.palette
 
@@ -2895,6 +2949,15 @@ def apply_m2_patch(
 
                 render_deg = rec.theta_deg - rec.base_theta_deg
                 delta_prev = prev_theta - rec.base_theta_deg
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                if rotate_bounds_policy == "error" and clipped_cnt > 0:
+                    from .motion_plan import MotionPlanError
+
+                    raise MotionPlanError(
+                        f"motion-out-of-bounds: rotate_{'part' if is_part_op else 'segment'} {target_id!r} clipped {clipped_cnt}px at {first_oob} on frame {cur_frame_id!r}",
+                        code="motion-out-of-bounds",
+                    )
+                clipped_total += clipped_cnt
 
                 for lid, (c_base, m_base, s_base, ro_base) in (rec.layer_bases or {}).items():
                     out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
@@ -2940,11 +3003,30 @@ def apply_m2_patch(
                     for ty, tx in zip(rys.tolist(), rxs.tolist()):
                         c_dest = int(new_lc[lid][ty, tx])
                         p_dest = int(new_lp[lid][ty, tx])
+                        s_dest = int(new_ls[lid][ty, tx])
                         if c_dest >= 0:
-                            if not over:
+                            if eff_col == "forbid":
+                                from .motion_plan import MotionPlanError
+
+                                raise MotionPlanError(
+                                    f"motion-layer-collision: rotate_{'part' if is_part_op else 'segment'} {target_id!r} collides at ({tx},{ty}) on layer {lid!r} frame {cur_frame_id!r}",
+                                    code="motion-layer-collision",
+                                )
+                            if eff_col == "under":
+                                occluded_total += 1
                                 continue
+                            if perm_set and p_dest >= 0 and anat.part_names[p_dest] not in perm_set:
+                                from .motion_plan import MotionPlanError
+
+                                raise MotionPlanError(
+                                    f"motion-layer-collision: rotate_{'part' if is_part_op else 'segment'} {target_id!r} overwrites non-permitted {anat.part_names[p_dest]!r} at ({tx},{ty})",
+                                    code="motion-layer-collision",
+                                )
                             if p_dest >= 0 and p_dest != pidx:
                                 affected_parts_eval.add(anat.part_names[p_dest])
+                                displaced_parts_rot.add(anat.part_names[p_dest])
+                            if s_dest >= 0 and s_dest != s_filt:
+                                displaced_segs_rot.add(s_dest)
                         sx, sy = dst_to_src.get((tx, ty), (tx, ty))
                         sv = int(s_base[sy, sx])
                         if sv < 0:
@@ -2985,6 +3067,36 @@ def apply_m2_patch(
                         w_layer[(tx, ty)] = (root_xy, pidx, canon_pidx)
 
                 new_rot[rot_k] = rec
+
+            if is_part_op:
+                for pid in lifted_part_set:
+                    for sdef_m in lspec.segments.values():
+                        if sdef_m.part == pid:
+                            for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
+                                if skey in new_rot:
+                                    new_rot[skey].canonical_base_dirty = True
+            elif seg_only_def is not None:
+                if seg_only_def.part in new_rot:
+                    new_rot[seg_only_def.part].canonical_base_dirty = True
+
+            for dp in displaced_parts_rot:
+                if dp in new_rot:
+                    new_rot[dp].canonical_base_dirty = True
+                for sdef_d in lspec.segments.values():
+                    if sdef_d.part == dp:
+                        for skey in (sdef_d.id, f"segment:{sdef_d.id}"):
+                            if skey in new_rot:
+                                new_rot[skey].canonical_base_dirty = True
+            for ds in displaced_segs_rot:
+                if 0 <= ds < len(lspec.segment_names):
+                    sname = lspec.segment_names[ds]
+                    for skey in (sname, f"segment:{sname}"):
+                        if skey in new_rot:
+                            new_rot[skey].canonical_base_dirty = True
+
+            if rotate_stats_out is not None:
+                rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_total
+                rotate_stats_out["occluded_px"] = rotate_stats_out.get("occluded_px", 0) + occluded_total
 
             new_rigid = dict(st.rigid)
             for v_name in affected_parts_eval:
@@ -3805,12 +3917,18 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                 # Visible nodes V_F(u) and stationary R_F(u)
                 vf_nodes: Set[Tuple[str, int, int]] = set()
                 rf_nodes: Set[Tuple[str, int, int]] = set()
-                u_is_rot = u in st.rotations
+                u_part_rot = u in st.rotations
+                u_rot_seg_idxs = {
+                    sdef_u.index
+                    for sdef_u in lspec.segments.values()
+                    if sdef_u.part == u and (sdef_u.id in st.rotations or f"segment:{sdef_u.id}" in st.rotations)
+                }
                 for ld in lspec.vis_layers_desc:
                     ys, xs = np.nonzero(st.layer_parts[ld.id] == udef.index)
                     for py, px in zip(ys.tolist(), xs.tolist()):
                         vf_nodes.add((ld.id, int(px), int(py)))
-                        if u_is_rot and int(st.layer_prov[ld.id][py, px]) != PROV_BASE_STATIONARY:
+                        pix_rot = u_part_rot or (int(st.layer_segments[ld.id][py, px]) in u_rot_seg_idxs)
+                        if pix_rot and int(st.layer_prov[ld.id][py, px]) != PROV_BASE_STATIONARY:
                             continue
                         ox = int(st.layer_origin[ld.id][py, px, 0])
                         oy = int(st.layer_origin[ld.id][py, px, 1])

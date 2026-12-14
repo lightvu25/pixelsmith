@@ -2421,17 +2421,34 @@ def evaluate_motion_pipeline(
                     if not pre_mask.any():
                         continue
                     pre_colors = st.layer_colors[tlayer].copy()
-                    piv_s = _pivot_clause_for_mask(dop, pre_mask)
-                    col_pol = dop.get("layer_collision", "under")
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    perm_occ = dop.get("permitted_occluded_parts") or ()
+                    rot_stats: Dict[str, int] = {}
                     col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
                     if seg_id_pr:
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
                         cmd = f"rotate_segment {seg_id_pr} by {ang} {piv_s} {col_flag}".strip()
-                    else:
+                    elif dpart is not None:
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
                         wc_flag = "--with-children" if dop.get("with_children", False) else "--self-only"
                         cmd = f"rotate_part {dpart} by {ang} {piv_s} {wc_flag} {col_flag}".strip()
+                    else:
+                        seg_idxs_on_layer = sorted({int(v) for v in np.unique(st.layer_segments[tlayer][pre_mask])})
+                        if len(seg_idxs_on_layer) != 1 or seg_idxs_on_layer[0] < 0:
+                            raise MotionPlanError(
+                                f"{dop['id']}: M2 pivot_rotate requires 'part' or 'segment' for target_layer {tlayer!r}",
+                                code="invalid-spec-field",
+                            )
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
+                        cmd = f"rotate_segment {lspec.segment_names[seg_idxs_on_layer[0]]} by {ang} {piv_s} {col_flag}".strip()
                     m2r = apply_m2_patch(
                         st, cmd, lspec, fs.id,
                         op_table=op_table, source_file="motion_plan.json", f0_state=states[0],
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_permitted_occluded=perm_occ,
+                        rotate_stats_out=rot_stats,
                     )
                     states[k] = m2r.state
                     changed_counts[k] += m2r.changed_pixels
@@ -2444,8 +2461,8 @@ def evaluate_motion_pipeline(
                     else:
                         post_mask = (states[k].layer_parts[tlayer] == pidx) if pidx is not None else (states[k].layer_colors[tlayer] >= 0)
                     wres = {
-                        "clipped_px": 0,
-                        "occluded_px": 0,
+                        "clipped_px": int(rot_stats.get("clipped_px", 0)),
+                        "occluded_px": int(rot_stats.get("occluded_px", 0)),
                         "pre_mask": pre_mask,
                         "post_mask": post_mask,
                         "pre_colors": pre_colors,
@@ -2609,12 +2626,19 @@ def evaluate_motion_pipeline(
                     pre_colors = st.grid.data.copy()
                     piv_s = _pivot_clause_for_mask(dop, pmask)
                     wc_flag = "--with-children" if dop.get("with_children", False) else "--self-only"
-                    col_pol = dop.get("layer_collision", "under")
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    perm_occ = dop.get("permitted_occluded_parts") or ()
+                    rot_stats: Dict[str, int] = {}
                     col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
                     cmd = f"rotate_part {dpart} by {ang} {piv_s} {wc_flag} {col_flag}".strip()
                     m1r = apply_m1_patch(
                         st, cmd, anat, by_id_m1, fs.id,
                         m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_permitted_occluded=perm_occ,
+                        rotate_stats_out=rot_stats,
                     )
                     states[k] = m1r.state
                     by_id_m1[fs.id] = m1r.state
@@ -2622,8 +2646,8 @@ def evaluate_motion_pipeline(
                     frame_master_orig_m1[k] = _compose_origin(states[k].origin_coord, frame_master_orig_m1[k])
                     post_mask = (states[k].part_grid == pidx) if pidx is not None else (states[k].grid.data >= 0)
                     wres = {
-                        "clipped_px": 0,
-                        "occluded_px": 0,
+                        "clipped_px": int(rot_stats.get("clipped_px", 0)),
+                        "occluded_px": int(rot_stats.get("occluded_px", 0)),
                         "pre_mask": pmask,
                         "post_mask": post_mask,
                         "pre_colors": pre_colors,
@@ -2842,17 +2866,26 @@ def evaluate_motion_pipeline(
                         px_f, py_f = float(pv[0]), float(pv[1])
                     else:
                         px_f, py_f = float(xs_f.mean()), float(ys_f.mean())
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    rot_stats: Dict[str, int] = {}
+                    col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
                     res_r = apply_patch(
                         g,
-                        f"rotate {x0_f},{y0_f},{bw_f},{bh_f} by {ang} around {px_f},{py_f}",
+                        f"rotate {x0_f},{y0_f},{bw_f},{bh_f} by {ang} around {px_f},{py_f} {col_flag}".strip(),
                         base_lineage=lin,
                         op_table=op_table,
                         frame_id=fs.id,
                         source_file="motion_plan.json",
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_stats_out=rot_stats,
                     )
                     states[k] = res_r.grid
                     flat_lins[k] = res_r.lineage
                     changed_counts[k] += res_r.changed_pixels
+                    total_clipped += int(rot_stats.get("clipped_px", 0))
+                    total_occluded += int(rot_stats.get("occluded_px", 0))
                     ctx.post_validation_findings.extend(
                         validate_post_transform_mask(
                             frame_id=fs.id,
