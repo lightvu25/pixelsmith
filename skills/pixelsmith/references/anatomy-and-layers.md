@@ -48,7 +48,7 @@ Output layout inside `out_m3/`:
 - `layers/<layer_id>/frame_NNN.png` — per-layer RGBA PNGs for every declared layer (including `visible: false` reference layers)
 - `NAME.png`, `NAME.json`, `NAME.gif`, `NAME_contact.png`, `NAME_diff.png`
 
-Passing `--hide-layer <layer_id>` (repeatable) to `anim lint` or `anim build` replays the animation without those layers and verifies every frame against the full-layer state (`hidden-layer-body-mismatch` if hidden layers altered remaining layers); `anim build` also writes `<out>/hidden_<slug>/` flattened outputs for visual inspection.
+Passing `--hide-layer <layer_id>` (repeatable) to `anim lint` or `anim build` replays the animation without those layers and verifies every frame against the full-layer state (`hidden-layer-body-mismatch` if hidden layers altered remaining layers); `anim build` also writes `<out>/hidden_<slug>/` flattened outputs for visual inspection. For key-pose HTML review before full acceptance, `pixelsmith choreo review-pack SPEC --keys-only` filters post-resolution to key frames under `evaluation_scope="keys_only_gate"` (verified separately via `choreo verify-acceptance ... --expected-scope`, without bypassing full build-input hash invalidation).
 
 ## `manifest.json` (`pixelsmith-layer-manifest/1`) & Exact Composite Equivalence
 

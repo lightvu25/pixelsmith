@@ -52,6 +52,8 @@ temp/
 pixelsmith_logo/
 results.csv
 ratings.csv
+reviewer_*_ratings.json
+blind_review_pack*/
 *.ptrace.npz
 *.snapshot.npz
 confidence_map.npy
@@ -71,6 +73,7 @@ examples/tree_enemy/master_x4.png
 # (Keep docs/plans/README.md and docs/plans/product-improvement/evidence/gate-q/ for CI tests)
 FORENSIC_BASELINE.md
 docs/plans/wave0/
+docs/plans/rev2_2_1/
 docs/plans/*.md
 !docs/plans/README.md
 docs/plans/product-improvement/*.md

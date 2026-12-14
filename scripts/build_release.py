@@ -48,6 +48,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.export_layers",
     "pixelsmith.game_workflows",
     "pixelsmith.grid",
+    "pixelsmith.kinematics",
     "pixelsmith.layers",
     "pixelsmith.lint",
     "pixelsmith.masks",

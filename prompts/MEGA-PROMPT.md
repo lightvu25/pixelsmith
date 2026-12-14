@@ -27,26 +27,48 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v0.2.0; run `pytest -q` for the current test count)
+## What exists today (v1.3.0; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|
-| `palette.py` | presets (sweetie16, pico8, gameboy, 1bit), Lab nearest-color, palette extraction (heuristic) |
-| `grid.py` | `.pgrid` indexed text format (one char per pixel, `.` transparent), `Grid`, `load_grid`, `region_text` rulers |
-| `clean.py` | noisy image to clean grid: palette snap, `background_mask` (border-connected), `detect_scale`, `downscale_vote` (core-weighted) |
-| `lint.py` | static checks on one sprite (orphan pixels, fragments, near-duplicate colors) |
-| `patch.py` | patch engine: `at move copy shift set fill replace flip x`; errors carry line numbers |
-| `anim.py` | spec loading, frame resolution (key / in-between frames built by patching a base), exports (frames, sheet, GIF, contact sheet, diff sheet, Aseprite-style JSON), `keys_only`, `STYLES`, `STYLE_CHECKS` |
-| `animlint.py` | animation checks (below), `reversal_frames`, `lint_png_frames` for loose PNG frames |
-| `retime.py` | rewrite `duration_ms` only: `--hold-extremes`, `--curve`, `--fps` |
-| `templates.py` | animation templates (idle walk run attack hurt death custom) and `scaffold()` with styles |
+| `anatomy.py` | M1 semantic part/joint specs (`pixelsmith-anatomy/1`), rig locks, containment & SHA-256 helpers |
+| `anim.py` | spec loading, frame resolution (key / in-between frames built by patching), sheet/GIF/contact/diff/JSON exports, `keys_only`, `STYLES`, `STYLE_CHECKS` |
+| `animlint.py` | animation checks, `reversal_frames`, `lint_png_frames` for loose PNG frames |
+| `aseprite_io.py` | binary `.aseprite` writer & importer (`import-aseprite`, `--aseprite`) |
 | `brief.py` | `brief.json` settings: set/ask/check/show/prompt/fill |
-| `cli.py` | all commands |
+| `choreo.py` | Choreography V1 (`pixelsmith-choreography/1`), action-specific QA & key-pose silhouette strips |
+| `clean.py` | noisy image to clean grid: palette snap, `background_mask` (border-connected), `detect_scale`, `downscale_vote` |
+| `cli.py` | all CLI subcommands |
+| `compositor.py` | declarative scene layer rendering, masking, lighting & particle compositing |
+| `dither.py` | Bayer matrix and material-aware ordered dithering helpers |
+| `export_layers.py` | M3-A layered export (`manifest.json` `pixelsmith-layer-manifest/1`) and 0px RGBA parity checks |
+| `game_workflows.py` | specialized checks for tilesets (`tile`), UI 9-slice (`ui`), parallax backgrounds (`bg`), and VFX (`vfx`) |
+| `grid.py` | `.pgrid` indexed text format (one char per pixel, `.` transparent), `Grid`, `load_grid`, `region_text` rulers |
+| `kinematics.py` | diagnostic-only 2-bone kinematics, 3-space foot-plant & half-open `[start, end)` contact helpers |
+| `layers.py` | M2 render layers, segments (`pixelsmith-layers/1`), underpainting contracts, isolated replay |
+| `lint.py` | static checks on one sprite (orphan pixels, fragments, near-duplicate colors) |
+| `masks.py` | `pixelsmith-mask` helpers and morphological masks |
+| `motion_ops.py` | Motion Operator System: springs, shear, squash/stretch, ripple, micro-motion & one-way patch bake |
+| `motion_plan.py` | `pixelsmith-motion-plan/1` schema loading & validation |
+| `output_package.py` | OD-F 3-form output package builder & 9-check `pixelsmith package verify` |
+| `palette.py` | presets (`sweetie16`, `pico8`, `gameboy`, `1bit`), Lab nearest-color, palette extraction (heuristic) |
+| `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `layer`, `move_segment` |
+| `profiles.py` | workflow routing (`pixelsmith plan route`) and complexity/escalation profiles |
+| `provenance.py` | per-pixel lineage tracking (`BuildOpTable`, MC-diff sheets, trace queries) |
+| `qa.py` | four-tier epistemic QA (`pixelsmith-qa-report/1`: Tier 1..4 + `INDETERMINATE` + overrides) |
+| `qa_evidence.py` | annotated visual QA crop and overview generator (`--evidence-dir`) |
+| `ref_intel.py` | reference intelligence (`ref analyze`, `ref convert`, `ref pick`) |
+| `repair.py` | Level-1 layer scope locks & Level-2 `FrameSpec.base` DAG regression verification (`pixelsmith-repair-scope/1`) |
+| `retime.py` | rewrite `duration_ms` only: `--hold-extremes`, `--curve`, `--fps` |
+| `review_pack.py` | self-contained HTML look-round & scene review packs + hash-bound `acceptance.json` |
+| `safety.py` | workspace trust-root boundary & isolated export session guards |
+| `scene.py` | declarative multi-layer scenes (`pixelsmith-scene/1`) and unified scene QA/build |
+| `templates.py` | animation templates (`idle walk run attack hurt death custom`), `scaffold()`, motion layer profiles |
+| `visual_plan.py` | 9-domain visual coherence plans (`pixelsmith-visual-plan/1`) and master acceptance gate |
 
-Other pieces: `skills/pixelsmith/` (SKILL.md is about 70 lines on purpose, plus `references/`), `unity/` (an **untested** C# importer),
-`examples/slime/` (master sprite, a smooth 6-frame idle, the old 4-frame `idle_choppy` kept as a counter-example, a deliberately
-`idle_broken` one, and `make_dirty.py` which simulates AI-image damage), `evals/` (protocol and `collect.py`; **no results yet**),
-`tests/`, `.github/workflows/ci.yml` (has not run yet).
+Other pieces: `skills/pixelsmith/` (`SKILL.md` <= 110 lines plus `references/`), `unity/` (gitignored local C# importer files),
+`examples/` (`slime/`, `player/`, `player_rigged/`, `tree_enemy/`, `tree_enemy_remediated/`, `cyberpunk_neon_background/`, `golden_hour_valley/`, `greenhouse_demo/`), `evals/` (synthetic corpus `corpus/`, benchmark v3 registry & runner in `evals/benchmark_v3/`, `blind_pack.py`, `collect.py`, `score_ratings.py`),
+`tests/`, `.github/workflows/ci.yml` and `release.yml`.
 
 Animation lint codes: `redraw-suspected baseline-moved sliding silhouette-drift flicker duplicate-frame loop-duplicate loop-seam
 new-orphans unfilled-patch no-op-patch palette-drift` and the smoothness checks `no-ease too-few-frames uniform-timing`
@@ -94,13 +116,11 @@ proves little about whether it looks better (Goodhart's law). Nobody has yet wat
 
 ## Known gaps and open problems
 
-- No evaluation of whether agents draw better with this than without it (`evals/` is protocol only).
-- The agent still writes the in-between pixels by hand; pixelsmith scaffolds, times, and checks them but does not generate them.
-- Smoothness analysis uses one signal (the whole sprite's center of mass) plus durations. It cannot see per-part motion, arcs, or a limb popping.
-- Thresholds (`max_changed_ratio` 0.45, `silhouette_tolerance` 0.25, `ease_hold_factor` 1.4, `seam_factor` 1.5 ...) are uncalibrated heuristics.
-- Brief fields `init_image.*`, `general.output`, `general.advanced.*` and `animation.fps` are stored but not consumed by any command; `guidance.*` is used only by `brief prompt`.
-- `--despeckle` is blunt; palette extraction is heuristic; the Unity importer is uncompiled; Aseprite import steps are unverified; there is no native `.aseprite` writer.
-- The CI workflow (Windows/macOS/Python 3.12 matrix) has never run.
+- No published blind human 9-axis visual evaluation of live agent runs yet (`evals/corpus/` holds synthetic calibration/held-out fixtures; `evals/benchmark_v3/` holds partially unmaterialized stubs).
+- Procedural motion operators (`motion_ops.py`), Choreo V1 (`choreo.py`), and derived offline kinematic/contact diagnostics (`kinematics.py`) exist, while automatic multi-bone solving and interval-scoped contacts remain outside closed V1 schemas.
+- `--despeckle` is blunt; palette extraction is heuristic; the Unity C# importer is uncompiled in Python-only CI; live Aseprite CLI round-trip verification requires external `aseprite` binary.
+- Thresholds (`max_changed_ratio`, `silhouette_tolerance`, `ease_hold_factor`, etc.) should be tested with positive and negative fixtures before hardening into gates.
+- Brief fields `init_image.*`, `general.output`, `general.advanced.*` and `animation.fps` are advisory/metadata unless explicitly consumed by the command invoked.
 
 ## Repo hygiene
 
@@ -122,7 +142,7 @@ trusting the author's taste. Also make sure the settings file (the brief) and th
 
 Candidate areas (you must evaluate them, then choose a coherent subset; do not plan to do everything):
 
-- **A. Audit and harden v0.2.0.** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
+- **A. Audit and harden the current version (v1.3.0).** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
 - **B. In-between assistance.** Tooling that drafts in-betweens (for example eased fractional part offsets rounded in a pixel-art-aware way, row resampling for squash and stretch, a lag/overlap helper) so smoothness no longer depends entirely on the agent's hand-written patches.
 - **C. Better motion analysis.** Per-part or per-region motion instead of one whole-sprite centroid; detect pops, jitter, and arcs.
 - **D. Evaluation.** Make the evals protocol runnable end to end, with a labelled corpus and a way to compare checks against blind human ratings.
@@ -133,7 +153,7 @@ Mandatory: **A**, plus at least one of **B** or **C** aimed at the smoothness pr
 
 ## Process (follow in order)
 
-1. **Read before you think.** Read: `prompts/context.md`, `README.md`, `CHANGELOG.md`, `skills/pixelsmith/SKILL.md` and its `references/`, `src/pixelsmith/anim.py`, `animlint.py`, `retime.py`, `templates.py`, `brief.py`, `cli.py`, the tests, `examples/slime/`, `evals/`. List the files you read.
+1. **Read before you think.** Read: `prompts/context.md`, `README.md`, `CHANGELOG.md`, `skills/pixelsmith/SKILL.md` and its `references/`, `src/pixelsmith/anim.py`, `animlint.py`, `anatomy.py`, `layers.py`, `choreo.py`, `qa.py`, `review_pack.py`, `motion_ops.py`, `retime.py`, `templates.py`, `brief.py`, `cli.py`, the tests, `examples/slime/`, `evals/`. List the files you read.
 2. **Establish the baseline by running things**, not by assuming: `pytest -q`; the lint commands in the context; `pixelsmith anim build ... --strict`. Record real outputs and numbers.
 3. **Try to break the current behavior** for 15-30 minutes of effort: construct animations that *should* be flagged but are not, and good ones that *are* flagged wrongly. Examples: a walk where only the legs move; a jump (anchor `none`); a 2-frame blink; an attack with a hit-stop; a pingpong; an animation whose sprite moves but whose centroid does not. Record each as evidence (input, expected, actual).
 4. **Write the plan** in the format below.

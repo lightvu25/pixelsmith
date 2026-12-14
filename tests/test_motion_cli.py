@@ -186,3 +186,26 @@ def test_motion_bake_four_parity_checks_and_cli(tmp_path: Path, capsys):
     # §9.4 Check 4: --hide-layer isolation replay passes cleanly on baked output
     _iso, replay_f = verify_isolated_layer_replay(baked_sp, baked_frames, ["fg_weapon_arm"])
     assert replay_f == []
+
+
+def test_cli_motion_check_propagates_choreo_grip_contracts_positive_and_negative(tmp_path: Path, capsys):
+    ws, ss_spec = _setup_player_bench(tmp_path)
+
+    # Positive: B20 with choreography.json grip_contacts must evaluate Tier 2 PASS (not INDETERMINATE!)
+    rc_ok = cli_main(["motion", "check", str(ss_spec), "--workspace-root", str(ws), "--json"])
+    assert rc_ok == 0
+    rep_ok = json.loads(capsys.readouterr().out)
+    assert rep_ok["tier2_contracts"]["state"] == "PASS"
+    assert not any(c.get("check") == "grip-contact-insufficient" for c in rep_ok["indeterminate_checks"])
+
+    # Negative: detach sword far away in f2 -> motion check MUST fail Tier 2 with grip-contact-insufficient!
+    f2_p = ss_spec.parent / "f2.patch"
+    f2_p.write_text(
+        f2_p.read_text(encoding="utf-8") + "\nlayer fg_weapon_arm\nmove_part sword by 6,-5 --self-only\n",
+        encoding="utf-8",
+    )
+    rc_fail = cli_main(["motion", "check", str(ss_spec), "--workspace-root", str(ws), "--json"])
+    assert rc_fail == 2
+    rep_fail = json.loads(capsys.readouterr().out)
+    assert rep_fail["tier2_contracts"]["state"] == "FAIL"
+    assert any(f["code"] == "grip-contact-insufficient" and f.get("frame") == "f2" for f in rep_fail["findings"])

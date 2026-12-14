@@ -29,6 +29,7 @@ from .choreo import write_silhouette_strip
 from .provenance import BuildOpTable, write_mc_diff_sheet
 
 ACCEPTANCE_SCHEMA = "pixelsmith-acceptance/1"
+KEYS_ONLY_EVALUATION_SCOPE = "keys_only_gate"
 
 _ACC_REQ = {
     "schema",
@@ -175,8 +176,9 @@ def verify_acceptance(
     acceptance_path: str | Path,
     *,
     choreo_path: Optional[Path] = None,
+    expected_scope: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Verify hash-bound `pixelsmith-acceptance/1` record; detects any input drift."""
+    """Verify hash-bound `pixelsmith-acceptance/1` record; detects any input drift and optional scope mismatch."""
     p = Path(acceptance_path)
     if not p.is_file():
         return {
@@ -193,6 +195,17 @@ def verify_acceptance(
         raise AcceptanceError(f"invalid acceptance schema {obj['schema']!r}", code="invalid-spec-field")
     if obj["evaluation_scope"] == "formal_c2":
         raise AcceptanceError("invalid-spec-field: review pack acceptance cannot masquerade as formal_c2", code="invalid-spec-field")
+    if expected_scope is not None and obj["evaluation_scope"] != expected_scope:
+        return {
+            "state": "FAIL",
+            "code": "acceptance-scope-mismatch",
+            "expected_scope": expected_scope,
+            "actual_scope": obj["evaluation_scope"],
+            "message": (
+                f"acceptance evaluation_scope={obj['evaluation_scope']!r} does not satisfy expected "
+                f"scope {expected_scope!r} (key-pose acceptance is not complete-animation acceptance)."
+            ),
+        }
 
     expected = obj["build_input_hashes"]
     if not isinstance(expected, dict):
@@ -227,8 +240,64 @@ def verify_acceptance(
         "motion_rating": obj["motion_rating"],
         "defect_ticks": obj["defect_ticks"],
         "evaluation_scope": obj["evaluation_scope"],
+        "is_complete_animation_acceptance": obj["evaluation_scope"] != KEYS_ONLY_EVALUATION_SCOPE,
         "message": f"accepted by {obj['reviewer']} (visual={obj['visual_rating']}/5, motion={obj['motion_rating']}/5).",
     }
+
+
+def _render_kinematic_diagnostic_sheet(
+    frames: Sequence[ResolvedFrame],
+    overlay: Dict[str, Any],
+    path: Path,
+    scale: int,
+) -> Path:
+    """Render separate enlarged diagnostic overlay sheet without modifying production pixels."""
+    from PIL import Image, ImageDraw
+
+    sc = max(2, int(scale))
+    g0 = frames[0].grid
+    fw, fh = g0.width * sc, g0.height * sc
+    pad = 8
+    header_h = 18
+    total_w = max(1, len(frames)) * (fw + pad) + pad
+    total_h = fh + pad * 2 + header_h
+    sheet = Image.new("RGBA", (total_w, total_h), (20, 22, 32, 255))
+    draw = ImageDraw.Draw(sheet)
+    frames_map = overlay.get("frames", {}) if isinstance(overlay, dict) else {}
+
+    for idx, rf in enumerate(frames):
+        ox = pad + idx * (fw + pad)
+        oy = pad + header_h
+        frame_img = rf.grid.to_image(sc).convert("RGBA")
+        sheet.paste(frame_img, (ox, oy), frame_img)
+        draw.rectangle([ox - 1, oy - 1, ox + fw, oy + fh], outline=(70, 82, 110, 255), width=1)
+        f_ov = frames_map.get(rf.spec.id, {}) if isinstance(frames_map, dict) else {}
+        for seg in f_ov.get("segments", []) or []:
+            if isinstance(seg, (list, tuple)) and len(seg) >= 2:
+                p0, p1 = seg[0], seg[1]
+                draw.line(
+                    [ox + p0[0] * sc, oy + p0[1] * sc, ox + p1[0] * sc, oy + p1[1] * sc],
+                    fill=(65, 195, 255, 230),
+                    width=max(2, sc // 2),
+                )
+        for tgt in f_ov.get("targets", []) or []:
+            req = tgt.get("requested")
+            sol = tgt.get("solved")
+            if req is not None:
+                rx, ry = ox + req[0] * sc, oy + req[1] * sc
+                draw.ellipse([rx - 3, ry - 3, rx + 3, ry + 3], outline=(255, 175, 45, 255), width=2)
+            if sol is not None:
+                sx, sy = ox + sol[0] * sc, oy + sol[1] * sc
+                draw.ellipse([sx - 2, sy - 2, sx + 2, sy + 2], fill=(80, 240, 120, 255))
+        for _name, pt in (f_ov.get("points") or {}).items():
+            px, py = ox + pt[0] * sc, oy + pt[1] * sc
+            draw.rectangle([px - 2, py - 2, px + 2, py + 2], fill=(255, 240, 90, 255))
+        lbl = f_ov.get("label") or rf.spec.id
+        draw.text((ox, pad), str(lbl), fill=(225, 230, 245, 255))
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sheet.save(path, format="PNG")
+    return path
 
 
 def generate_review_pack(
@@ -241,8 +310,15 @@ def generate_review_pack(
     choreo_path: Optional[Path] = None,
     op_table: Optional[BuildOpTable] = None,
     scale: int = 4,
+    evaluation_scope: str = "exploratory_gate_q_not_formal_c2",
+    diagnostic_overlay: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build self-contained HTML Look-Round Review Pack (`index.html` + supporting PNGs)."""
+    if evaluation_scope == "formal_c2":
+        raise AcceptanceError(
+            "exploratory review packs must never claim evaluation_scope='formal_c2'",
+            code="invalid-spec-field",
+        )
     pack_dir = Path(out_dir)
     pack_dir.mkdir(parents=True, exist_ok=True)
     g0 = frames[0].grid
@@ -259,6 +335,10 @@ def generate_review_pack(
         write_diff_sheet(list(frames), diff_p, scale)
         write_mc_diff_sheet(frames, mcdiff_p, scale)
     write_silhouette_strip(frames, sil_p, scale=scale, choreo=choreo)
+    diag_p: Optional[Path] = None
+    if diagnostic_overlay is not None:
+        diag_p = pack_dir / f"{safe_stem}_kinematic_diag.png"
+        _render_kinematic_diagnostic_sheet(frames, diagnostic_overlay, diag_p, scale)
 
     if qa_report is not None:
         (pack_dir / "qa_report.json").write_text(json.dumps(qa_report, indent=2) + "\n", encoding="utf-8")
@@ -312,7 +392,8 @@ def generate_review_pack(
         "layer_ids": layer_ids,
         "frames": frames_payload,
         "input_hashes": input_hashes,
-        "evaluation_scope": "exploratory_gate_q_not_formal_c2",
+        "reviewed_frame_ids": [rf.spec.id for rf in frames],
+        "evaluation_scope": evaluation_scope,
         "qa": qa,
         "next_round": next_round_block,
         "ops_count": len(op_table.ops) if op_table else 0,
@@ -322,6 +403,18 @@ def generate_review_pack(
     diff_b64 = _file_to_b64(diff_p) if diff_p.is_file() else ""
     mcdiff_b64 = _file_to_b64(mcdiff_p) if mcdiff_p.is_file() else ""
     sil_b64 = _file_to_b64(sil_p)
+    diag_b64 = _file_to_b64(diag_p) if (diag_p is not None and diag_p.is_file()) else ""
+    diag_panel_html = (
+        f'<div class="panel"><h3>Kinematic &amp; Contact Diagnostic Overlay (Separate from Production Pixels)</h3>'
+        f'<img class="sheet-img" src="{diag_b64}" alt="kinematic diagnostic"></div>'
+        if diag_b64
+        else ""
+    )
+    scope_banner_note = (
+        "Key-Pose Review Gate (NOT complete-animation acceptance)"
+        if evaluation_scope == KEYS_ONLY_EVALUATION_SCOPE
+        else evaluation_scope
+    )
 
     t1 = qa["tier1_invariants"]["state"]
     t2 = qa["tier2_contracts"]["state"]
@@ -391,7 +484,7 @@ def generate_review_pack(
   <div>Tier 2 Contracts: {_badge(t2)}</div>
   <div>Tier 3 Heuristics: {_badge(t3)}</div>
   <div>Tier 4 Artistic: {_badge(t4)}</div>
-  <div style="margin-left:auto;font-size:12px;opacity:.8;">Scope: exploratory_gate_q_not_formal_c2 | Ops traced: {pack_data['ops_count']}</div>
+  <div style="margin-left:auto;font-size:12px;opacity:.8;">Scope: {html.escape(scope_banner_note)} | Frames: {html.escape(','.join(pack_data['reviewed_frame_ids']))} | Ops traced: {pack_data['ops_count']}</div>
 </div>
 
 <div class="panel">
@@ -416,6 +509,7 @@ def generate_review_pack(
   <div class="panel"><h3>Key-Pose Silhouette Strip (1x + Zoomed)</h3><img class="sheet-img" src="{sil_b64}" alt="silhouettes"></div>
   <div class="panel"><h3>Standard Frame Diff</h3>{f'<img class="sheet-img" src="{diff_b64}" alt="diff">' if diff_b64 else '<em>Single frame</em>'}</div>
   <div class="panel"><h3>Provenance Motion-Compensated Diff</h3><div style="font-size:11px;opacity:.8;margin-bottom:4px;">gray=rigid | blue=LOCAL_DEFORM | magenta=PAINT/COPY | yellow=RECOLOR | teal=UNDERPAINT_REVEAL | orange=VFX | red=UNKNOWN</div>{f'<img class="sheet-img" src="{mcdiff_b64}" alt="mc diff">' if mcdiff_b64 else '<em>Single frame</em>'}</div>
+  {diag_panel_html}
 </div>
 
 <div class="grid-2">
@@ -523,7 +617,10 @@ setTimeout(() => {{ render(); scheduleNext(); }}, 80);
         "diff": str(diff_p) if diff_p.is_file() else None,
         "mc_diff": str(mcdiff_p) if mcdiff_p.is_file() else None,
         "silhouettes": str(sil_p),
+        "kinematic_diag": str(diag_p) if diag_p is not None else None,
         "qa_report": str(pack_dir / "qa_report.json") if qa_report is not None else None,
+        "evaluation_scope": evaluation_scope,
+        "reviewed_frame_ids": pack_data["reviewed_frame_ids"],
     }
 
 

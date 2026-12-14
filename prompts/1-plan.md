@@ -12,7 +12,7 @@ trusting the author's taste. Also make sure the settings file (the brief) and th
 
 Candidate areas (you must evaluate them, then choose a coherent subset; do not plan to do everything):
 
-- **A. Audit and harden v0.2.0.** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
+- **A. Audit and harden the current version (v1.3.0).** Verify what the README, CHANGELOG and SKILL claim. Hunt for bugs with adversarial inputs. Calibrate the smoothness thresholds against a small corpus instead of guessing. (Mandatory: at least the audit.)
 - **B. In-between assistance.** Tooling that drafts in-betweens (for example eased fractional part offsets rounded in a pixel-art-aware way, row resampling for squash and stretch, a lag/overlap helper) so smoothness no longer depends entirely on the agent's hand-written patches.
 - **C. Better motion analysis.** Per-part or per-region motion instead of one whole-sprite centroid; detect pops, jitter, and arcs.
 - **D. Evaluation.** Make the evals protocol runnable end to end, with a labelled corpus and a way to compare checks against blind human ratings.
@@ -23,7 +23,7 @@ Mandatory: **A**, plus at least one of **B** or **C** aimed at the smoothness pr
 
 ## Process (follow in order)
 
-1. **Read before you think.** Read: `prompts/context.md`, `README.md`, `CHANGELOG.md`, `skills/pixelsmith/SKILL.md` and its `references/`, `src/pixelsmith/anim.py`, `animlint.py`, `retime.py`, `templates.py`, `brief.py`, `cli.py`, the tests, `examples/slime/`, `evals/`. List the files you read.
+1. **Read before you think.** Read: `prompts/context.md`, `README.md`, `CHANGELOG.md`, `skills/pixelsmith/SKILL.md` and its `references/`, `src/pixelsmith/anim.py`, `animlint.py`, `anatomy.py`, `layers.py`, `choreo.py`, `qa.py`, `review_pack.py`, `motion_ops.py`, `retime.py`, `templates.py`, `brief.py`, `cli.py`, the tests, `examples/slime/`, `evals/`. List the files you read.
 2. **Establish the baseline by running things**, not by assuming: `pytest -q`; the lint commands in the context; `pixelsmith anim build ... --strict`. Record real outputs and numbers.
 3. **Try to break the current behavior** for 15-30 minutes of effort: construct animations that *should* be flagged but are not, and good ones that *are* flagged wrongly. Examples: a walk where only the legs move; a jump (anchor `none`); a 2-frame blink; an attack with a hit-stop; a pingpong; an animation whose sprite moves but whose centroid does not. Record each as evidence (input, expected, actual).
 4. **Write the plan** in the format below.

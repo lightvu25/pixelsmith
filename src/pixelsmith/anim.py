@@ -803,7 +803,11 @@ def build_with_resolved(
     trace_enabled: bool = False,
     aseprite: bool = False,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
-    """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report)."""
+    """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
+
+    Note: when `only_keys=True`, all frames in `spec` are resolved before `keys_only(frames)`
+    filters to key frames (post-resolution filter, not partial-DAG resolution).
+    """
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)

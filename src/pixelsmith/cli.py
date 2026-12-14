@@ -90,6 +90,7 @@ from .repair import (
     verify_repair_scope,
 )
 from .review_pack import (
+    KEYS_ONLY_EVALUATION_SCOPE,
     AcceptanceError,
     generate_review_pack,
     generate_scene_review_pack,
@@ -1258,19 +1259,22 @@ def cmd_choreo_silhouettes(a: argparse.Namespace) -> int:
 
 def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
-    frames, op_table = resolve_frames_with_trace(spec)
+    all_frames, op_table = resolve_frames_with_trace(spec)
+    only_keys = bool(getattr(a, "keys_only", False))
+    # Filter viewed frames post-resolution; QA/choreo/hash binding still evaluate against full spec inputs
+    view_frames = keys_only(all_frames) if only_keys else all_frames
     choreo_p = None
     choreo = None
     if a.choreography or spec.choreography:
         cand = Path(a.choreography) if a.choreography else (spec.dir / str(spec.choreography))
         if cand.is_file():
             choreo_p = cand
-            choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in frames})
+            choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in all_frames})
     vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
-    qa_rep = evaluate_anim_qa(spec, frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
+    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
     if choreo is not None:
-        ch_rep = evaluate_choreo_qa(choreo, spec, frames)
+        ch_rep = evaluate_choreo_qa(choreo, spec, all_frames)
         qa_rep["findings"].extend(ch_rep["findings"])
         if ch_rep["tier2_state"] == "FAIL":
             qa_rep["tier2_contracts"]["state"] = "FAIL"
@@ -1278,20 +1282,22 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
         if ch_rep["tier3_state"] == "WARNING" and qa_rep["tier3_heuristics"]["state"] != "FAIL":
             qa_rep["tier3_heuristics"]["state"] = "WARNING"
             qa_rep["tier3_heuristics"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier3_heuristics")
-    out_dir = Path(a.out) if a.out else (spec.dir / "out" / "review_pack")
+    default_out = (spec.dir / "out" / "review_pack_keys") if only_keys else (spec.dir / "out" / "review_pack")
+    out_dir = Path(a.out) if a.out else default_out
+    eval_scope = KEYS_ONLY_EVALUATION_SCOPE if only_keys else "exploratory_gate_q_not_formal_c2"
     meta = generate_review_pack(
-        spec, frames, out_dir,
+        spec, view_frames, out_dir,
         qa_report=qa_rep, choreo=choreo, choreo_path=choreo_p,
-        op_table=op_table, scale=a.scale,
+        op_table=op_table, scale=a.scale, evaluation_scope=eval_scope,
     )
-    _print(f"review_pack -> {meta['index_html']}")
+    _print(f"review_pack ({eval_scope}) -> {meta['index_html']}")
     return 0
 
 
 def cmd_choreo_verify_acceptance(a: argparse.Namespace) -> int:
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
     choreo_p = Path(a.choreography) if a.choreography else ((spec.dir / spec.choreography) if spec.choreography else None)
-    res = verify_acceptance(spec, a.acceptance, choreo_path=choreo_p)
+    res = verify_acceptance(spec, a.acceptance, choreo_path=choreo_p, expected_scope=getattr(a, "expected_scope", None))
     if a.json:
         _print(json.dumps(res, indent=2))
     else:
@@ -1487,7 +1493,10 @@ def cmd_motion_check(a: argparse.Namespace) -> int:
 
     op_table = _make_op_table(sp)
     frames, mctx = resolve_frames_with_motion_context(sp, trace_enabled=True, op_table=op_table, visual_plan=vp)
-    qa = evaluate_anim_qa(sp, frames, op_table=op_table, motion_ctx=mctx, visual_plan=vp, choreo=choreo)
+    grips = choreo.get("motion_contract", {}).get("grip_contacts") if isinstance(choreo, dict) else None
+    qa = evaluate_anim_qa(
+        sp, frames, op_table=op_table, motion_ctx=mctx, visual_plan=vp, grip_contracts=grips, choreo=choreo
+    )
     if a.json:
         _print(json.dumps(qa, indent=2))
     else:
@@ -2093,6 +2102,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("-o", "--out", help="output review_pack directory")
     x.add_argument("--choreography", help="optional choreography.json")
     x.add_argument("--visual-plan", help="optional visual_plan.json")
+    x.add_argument("--keys-only", action="store_true", help="filter to key poses post-resolution (sets scope=keys_only_gate)")
     x.add_argument("--scale", type=int, default=4)
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_choreo_review_pack)
@@ -2100,6 +2110,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("spec")
     x.add_argument("acceptance")
     x.add_argument("--choreography", help="optional choreography.json")
+    x.add_argument("--expected-scope", help="require matching evaluation_scope (e.g. exploratory_gate_q_not_formal_c2 or keys_only_gate)")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_choreo_verify_acceptance)
