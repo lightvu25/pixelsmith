@@ -33,6 +33,7 @@ from .palette import CHARSET
 from .provenance import BuildOpTable, PixelLineageLayer
 
 _INT = r"(-?\d+)"
+_NUM = r"(-?\d+(?:\.\d+)?)"
 _SEP = r"\s*,\s*"
 _RE_AT = re.compile(rf"^at\s+{_INT}{_SEP}{_INT}$")
 _RE_MOVE = re.compile(rf"^move\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+by\s+{_INT}{_SEP}{_INT}$")
@@ -42,7 +43,10 @@ _RE_SET = re.compile(rf"^set\s+{_INT}{_SEP}{_INT}\s+(\S)$")
 _RE_FILL = re.compile(rf"^fill\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+(\S)$")
 _RE_REPLACE = re.compile(r"^replace\s+(\S)\s+(\S)$")
 _RE_FLIP = re.compile(r"^flip\s+x$")
-_RE_ANAT_ONLY = re.compile(r"^(layer|own|move_part|move_segment|restore|expose)\b")
+_RE_ROTATE = re.compile(
+    rf"^rotate\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+by\s+{_NUM}\s+around\s+{_NUM}{_SEP}{_NUM}$"
+)
+_RE_ANAT_ONLY = re.compile(r"^(layer|own|move_part|move_segment|rotate_part|rotate_segment|restore|expose)\b")
 _RE_ROW = re.compile(r"^[0-9a-zA-Z.~]+$")
 
 
@@ -286,6 +290,37 @@ def apply_patch(
             commands += 1
             continue
 
+        m = _RE_ROTATE.match(cmd)
+        if m:
+            x, y, w, h = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            deg, px, py = float(m.group(5)), float(m.group(6)), float(m.group(7))
+            _check_rect(g, x, y, w, h, lineno, "rotate region", code="rect-out-of-bounds")
+            src_mask = np.zeros(g.data.shape, dtype=bool)
+            src_mask[y : y + h, x : x + w] = g.data[y : y + h, x : x + w] >= 0
+            if src_mask.any():
+                from .rotate import rotate_indexed_mask_with_map
+
+                out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
+                    g.data, src_mask, g.palette, deg, (px, py)
+                )
+                g.data[y : y + h, x : x + w] = TRANSPARENT
+                g.data[out_m] = out_c[out_m]
+                if lin is not None and op_table is not None:
+                    ys, xs = np.nonzero(src_mask)
+                    lifted = [(int(sx), int(sy)) for sy, sx in zip(ys.tolist(), xs.tolist())]
+                    oid = op_table.record(
+                        frame_id=frame_id,
+                        source_file=source_file,
+                        line_no=lineno,
+                        op_kind="rotate",
+                        canonical_cmd=cmd,
+                        affected_px=len(dst_to_src),
+                        params={"angle_deg": deg, "pivot_xy": [px, py]},
+                    )
+                    lin.apply_warp_cells(lifted, dst_to_src, oid)
+            commands += 1
+            continue
+
         if _RE_ANAT_ONLY.match(cmd):
             op = cmd.split()[0]
             raise PatchError(
@@ -295,7 +330,7 @@ def apply_patch(
             )
 
         raise PatchError(
-            f"line {lineno}: unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x. "
+            f"line {lineno}: unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x, rotate. "
             "(If this was meant as pixel rows, put a blank line before the block ends and check characters.)"
         )
 

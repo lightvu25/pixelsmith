@@ -65,6 +65,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.repair",
     "pixelsmith.retime",
     "pixelsmith.review_pack",
+    "pixelsmith.rotate",
     "pixelsmith.safety",
     "pixelsmith.scene",
     "pixelsmith.spec_compiler",
