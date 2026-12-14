@@ -1453,3 +1453,99 @@ def test_gate_cli_and_path_containment_security(tmp_path: Path, capsys, monkeypa
     with pytest.raises(SpecError) as exc_wo:
         run_gate(wo_bad, profile="deliver", build_missing=False)
     assert exc_wo.value.code in ("invalid-relative-path", "path-escapes-trusted-root")
+
+
+def test_gate_scene_frame_mismatch_static_acceptance_and_grid_error(tmp_path: Path, monkeypatch):
+    from pixelsmith import gate as gate_mod
+    from pixelsmith.gate import run_gate
+    from pixelsmith.visual_plan import save_visual_plan
+
+    # 1. Important 1: Scene updated from 1f -> 12f with stale 1f out/ MUST fail with manifest-frame-count-mismatch
+    sc_ws = tmp_path / "stale_scene_ws"
+    sc_ws.mkdir()
+    _save_rgba(sc_ws / "bg.png", np.full((16, 24, 4), (40, 60, 95, 255), dtype=np.uint8))
+    vp_sc = new_visual_plan(subject="stale_scene", canvas=[24, 16], light_dir="ambient")
+    vp_sc["planes"]["mode"] = "layered"
+    vp_sc["anatomy"]["mode"] = "not_applicable"
+    vp_sc["materials"] = {"sky": {"surface_class": "atmosphere", "palette_hex": ["#283c5f"]}}
+    save_visual_plan(vp_sc, sc_ws / "visual_plan.json")
+    sc_p = sc_ws / "scene.json"
+    sc_raw = {
+        "schema": SCENE_SCHEMA,
+        "name": "stale_scene",
+        "canvas": {"width": 24, "height": 16},
+        "frames": 1,
+        "layers": [{"id": "bg", "kind": "image", "z": 0, "source": "bg.png", "static": True}],
+    }
+    sc_p.write_text(json.dumps(sc_raw), encoding="utf-8")
+    assert run_gate(sc_p, profile="deliver", build_missing=True)["exit_code"] == 0
+
+    sc_raw["frames"] = 12
+    sc_p.write_text(json.dumps(sc_raw), encoding="utf-8")
+    rep_stale = run_gate(sc_p, profile="deliver", build_missing=False)
+    assert rep_stale["overall_passed"] is False
+    assert rep_stale["exit_code"] == 1
+    assert rep_stale["deliverables"][0]["manifest_verified"] is False
+    assert "manifest-frame-count-mismatch" in rep_stale["deliverables"][0]["codes"]
+
+    # 2. Important 2: Static visual_plan master_acceptance.json blocks symlink/junction & forbidden approval keys
+    st_ws = tmp_path / "static_vp_ws"
+    st_ws.mkdir()
+    g = Grid.blank(8, 8, PAL_CHAR[:2])
+    g.data[2:6, 2:6] = 1
+    g.save(str(st_ws / "master.pgrid"))
+    vp_st = new_visual_plan(subject="static_hero", canvas=[8, 8], light_dir="ambient")
+    vp_st["materials"] = {"body": {"surface_class": "cloth", "palette_chars": ["1"]}}
+    vp_st_p = st_ws / "visual_plan.json"
+    save_visual_plan(vp_st, vp_st_p)
+
+    m_acc = st_ws / "master_acceptance.json"
+    m_acc.write_text(json.dumps({"approved": True}), encoding="utf-8")
+    with pytest.raises(SpecError) as exc_app:
+        run_gate(vp_st_p, profile="deliver", build_missing=False)
+    assert exc_app.value.code == "ai-approval-field-forbidden"
+
+    m_acc.write_text(json.dumps({"schema": "pixelsmith-master-acceptance/1"}), encoding="utf-8")
+    orig_is_sym = gate_mod.is_symlink_or_junction
+    monkeypatch.setattr(gate_mod, "is_symlink_or_junction", lambda p: Path(p) == m_acc or orig_is_sym(p))
+    with pytest.raises(SpecError) as exc_sym:
+        run_gate(vp_st_p, profile="deliver", build_missing=False)
+    assert exc_sym.value.code == "path-escapes-trusted-root"
+    monkeypatch.undo()
+
+    # 3. Minor 2: Work order deliverable animations=["../evil"] blocked cleanly
+    wo_anim_bad = st_ws / "wo_bad_anim.json"
+    (st_ws / "sub").mkdir()
+    wo_anim_bad.write_text(
+        json.dumps({
+            "schema": "pixelsmith-work-order/1",
+            "status": "ready",
+            "prompt": "bad anim path",
+            "aseprite_policy": "local_only",
+            "deliverables": [{
+                "id": "d1",
+                "kind": "character_sprite",
+                "subject": "hero",
+                "dir_name": "sub",
+                "export_scale": 1,
+                "form_mode": "volumetric_2d",
+                "animations": ["../evil"],
+                "materialized": True,
+            }],
+            "questions": [],
+            "assumptions": ["test"],
+            "rules": ["test"],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpecError) as exc_anim_esc:
+        run_gate(wo_anim_bad, profile="deliver", build_missing=False)
+    assert exc_anim_esc.value.code == "invalid-relative-path"
+
+    # 4. Minor 3: Malformed master.pgrid produces clean failed deliverable instead of uncaught GridError
+    m_acc.unlink()
+    (st_ws / "master.pgrid").write_text("NOT-A-VALID-PGRID\n", encoding="utf-8")
+    rep_bad_grid = run_gate(vp_st_p, profile="deliver", build_missing=False)
+    assert rep_bad_grid["overall_passed"] is False
+    assert rep_bad_grid["exit_code"] == 1
+    assert "invalid-grid" in rep_bad_grid["deliverables"][0]["codes"]

@@ -22,6 +22,7 @@ from .anatomy import (
     is_symlink_or_junction,
     load_anatomy,
     resolve_contained_file,
+    validate_rel_posix_syntax,
     verify_anatomy_lock,
     verify_entry_contained,
 )
@@ -34,13 +35,12 @@ from .anim import (
 )
 from .choreo import evaluate_choreo_qa, load_choreography
 from .export_layers import verify_standalone_manifest
-from .grid import load_grid
+from .grid import GridError, load_grid
 from .layers import check_layers_f0, load_layers
 from .output_package import verify_output_package
 from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa
 from .review_pack import (
     AcceptanceError,
-    verify_acceptance,
     verify_scene_acceptance,
 )
 from .safety import assert_tree_no_symlinks_or_junctions
@@ -248,9 +248,18 @@ def _read_json_contained(path: Path, w_root: Path) -> Tuple[Any, Path]:
     return raw, res_p
 
 
-def _reraises_security_error(exc: SpecError) -> None:
+def _reraises_security_error(exc: BaseException) -> None:
     if getattr(exc, "code", None) in _SECURITY_ERROR_CODES:
         raise exc
+
+
+def _exc_code(exc: BaseException, fallback: str = "spec-error") -> str:
+    code = getattr(exc, "code", None)
+    if code:
+        return str(code)
+    if isinstance(exc, GridError):
+        return "invalid-grid"
+    return fallback
 
 
 def _resolve_acceptance_file(base_dir: Path, filename: str, w_root: Path) -> Optional[Path]:
@@ -495,13 +504,13 @@ def _evaluate_animation_target(
         else:
             frames, op_table = resolve_frames_with_trace(spec)
             motion_ctx = None
-    except SpecError as exc:
+    except (SpecError, GridError) as exc:
         _reraises_security_error(exc)
         frames_ok = False
         frames = []
         motion_ctx = None
         t1_state = "FAIL"
-        _add(exc.code or "frame-resolution-failed", str(exc))
+        _add(_exc_code(exc, "frame-resolution-failed"), str(exc))
 
     acc_p = _resolve_acceptance_file(spec.dir, "acceptance.json", w_root)
 
@@ -707,19 +716,26 @@ def _evaluate_scene_target(
         _verify_contained_dir(out_dir, bdir, w_root)
         try:
             pkg_ver = verify_output_package(out_dir)
-            if pkg_ver["passed"]:
-                manifest_verified = True
-            else:
+            if not pkg_ver["passed"]:
                 manifest_verified = False
                 t1_state = "FAIL"
                 _add("package-verify-failed", f"{did}: three-form package verification failed.")
                 for pf in pkg_ver["findings"]:
                     _add(str(pf.get("code", "package-verify-failed")), str(pf.get("message", "")))
-        except SpecError as exc:
+            elif int(pkg_ver.get("frames", -1)) != int(spec.get("frames", 0)):
+                manifest_verified = False
+                t1_state = "FAIL"
+                _add(
+                    "manifest-frame-count-mismatch",
+                    f"{did}: manifest has {pkg_ver.get('frames')} frame(s) != scene {spec.get('frames')}.",
+                )
+            else:
+                manifest_verified = True
+        except (SpecError, GridError) as exc:
             _reraises_security_error(exc)
             manifest_verified = False
             t1_state = "FAIL"
-            _add(exc.code or "package-verify-failed", str(exc))
+            _add(_exc_code(exc, "package-verify-failed"), str(exc))
         if expected_export_scale > 1 and not (out_dir / f"export_{expected_export_scale}x").is_dir():
             _add(
                 "missing-export-scale-sidecar",
@@ -869,12 +885,22 @@ def _evaluate_static_visual_plan_target(
                 if f.get("level") in ("fail", "warn"):
                     _append_unique(codes, str(f.get("code", "")))
 
+        m_acc_p = vp_dir / "master_acceptance.json"
+        if is_symlink_or_junction(m_acc_p):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction {m_acc_p}",
+                code="path-escapes-trusted-root",
+            )
+        if m_acc_p.exists():
+            _read_json_contained(m_acc_p, w_root)
+
         qa_rep = evaluate_static_qa(
             grid,
             grid_path=master_p,
             visual_plan=vp_obj,
             anatomy_spec=anat,
             layers_spec=lspec,
+            acceptance_path=m_acc_p if m_acc_p.exists() else None,
         )
         t1_state, t2_state, t3_state = _merge_qa_report(
             qa_rep,
@@ -885,7 +911,11 @@ def _evaluate_static_visual_plan_target(
             tier3_warnings=tier3_warnings,
             messages=messages,
         )
-        t4_rec = verify_master_acceptance(master_p, visual_plan_path=res_vp)
+        t4_rec = verify_master_acceptance(
+            master_p,
+            acceptance_path=m_acc_p if m_acc_p.exists() else None,
+            visual_plan_path=res_vp,
+        )
         t4_state = "PENDING_HUMAN_REVIEW" if t4_rec["state"] == "INDETERMINATE" else str(t4_rec["state"])
         if t4_state == "FAIL":
             _append_unique(codes, str(t4_rec.get("code", "master-acceptance-failed")))
@@ -1048,6 +1078,7 @@ def _evaluate_work_order(
                 agg_t3: List[str] = []
                 agg_msgs: List[str] = []
                 for anim_name in d["animations"]:
+                    validate_rel_posix_syntax(anim_name, max_leading_up=0, err_cls=SpecError)
                     cand = anims_dir / anim_name / "spec.json"
                     if not cand.exists() and len(d["animations"]) == 1 and (res_d_dir / "spec.json").is_file():
                         cand = res_d_dir / "spec.json"
@@ -1115,6 +1146,7 @@ def _evaluate_work_order(
                         build_missing=build_missing,
                         require_human_acceptance=require_human_acceptance,
                         visual_plan_override=vp_override,
+                        expected_min_frames=d.get("min_frames"),
                         expected_export_scale=exp_scale,
                         deliverable_id=did,
                         deliverable_kind=kind,
@@ -1150,8 +1182,9 @@ def _evaluate_work_order(
                         manifest_verified=None,
                     )
                 )
-        except SpecError as exc:
+        except (SpecError, GridError) as exc:
             _reraises_security_error(exc)
+            ecode = _exc_code(exc)
             results.append(
                 _make_deliverable_record(
                     did=did,
@@ -1159,10 +1192,10 @@ def _evaluate_work_order(
                     path=res_d_dir,
                     passed=False,
                     t1_state="FAIL",
-                    t2_state="FAIL" if exc.code in ("production-frame-floor-unmet",) else "INDETERMINATE",
+                    t2_state="FAIL" if ecode == "production-frame-floor-unmet" else "INDETERMINATE",
                     t3_state="PASS",
                     t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[exc.code or "spec-error"],
+                    codes=[ecode],
                     tier3_warnings=[],
                     messages=[str(exc)],
                     build_performed=False,
@@ -1282,7 +1315,7 @@ def run_gate(
                     require_human_acceptance=bool(require_human_acceptance),
                 )
             ]
-        except SpecError as exc:
+        except (SpecError, GridError) as exc:
             _reraises_security_error(exc)
             deliverables = [
                 _make_deliverable_record(
@@ -1294,7 +1327,7 @@ def run_gate(
                     t2_state="INDETERMINATE",
                     t3_state="PASS",
                     t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[exc.code or "spec-error"],
+                    codes=[_exc_code(exc)],
                     tier3_warnings=[],
                     messages=[str(exc)],
                     build_performed=False,
@@ -1313,7 +1346,7 @@ def run_gate(
                     require_human_acceptance=bool(require_human_acceptance),
                 )
             ]
-        except SpecError as exc:
+        except (SpecError, GridError) as exc:
             _reraises_security_error(exc)
             deliverables = [
                 _make_deliverable_record(
@@ -1325,7 +1358,7 @@ def run_gate(
                     t2_state="INDETERMINATE",
                     t3_state="PASS",
                     t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[exc.code or "spec-error"],
+                    codes=[_exc_code(exc)],
                     tier3_warnings=[],
                     messages=[str(exc)],
                     build_performed=False,
@@ -1345,8 +1378,9 @@ def run_gate(
                     is_standalone=is_standalone,
                 )
             ]
-        except SpecError as exc:
+        except (SpecError, GridError) as exc:
             _reraises_security_error(exc)
+            ecode = _exc_code(exc)
             deliverables = [
                 _make_deliverable_record(
                     did=str(raw_entry.get("name", res_entry.stem)),
@@ -1354,10 +1388,10 @@ def run_gate(
                     path=res_entry,
                     passed=False,
                     t1_state="FAIL",
-                    t2_state="FAIL" if exc.code == "production-frame-floor-unmet" else "INDETERMINATE",
+                    t2_state="FAIL" if ecode == "production-frame-floor-unmet" else "INDETERMINATE",
                     t3_state="PASS",
                     t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[exc.code or "spec-error"],
+                    codes=[ecode],
                     tier3_warnings=[],
                     messages=[str(exc)],
                     build_performed=False,
