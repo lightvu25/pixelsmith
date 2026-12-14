@@ -208,7 +208,7 @@ def test_with_contracts_writes_loadable_spec_choreo_and_motion_plan(tmp_path: Pa
     assert ch_cli["action_class"] == "slash"
     assert main(["anim", "build", str(out_cli / "spec.json"), "-o", str(tmp_path / "cli_build")]) == 0
 
-    # Standalone flat spec containment still blocks ../ traversal on motion_plan when workspace_root=None
+    # Standalone flat spec containment still blocks ../ traversal on motion_plan & choreography when workspace_root=None
     from pixelsmith.anim import SpecError
 
     raw = json.loads((out_py / "spec.json").read_text(encoding="utf-8"))
@@ -219,8 +219,84 @@ def test_with_contracts_writes_loadable_spec_choreo_and_motion_plan(tmp_path: Pa
     assert exc_esc.value.code in ("path-escapes-trusted-root", "invalid-relative-path")
 
 
+def test_flat_load_spec_containment_blocks_master_and_choreography_escapes(tmp_path: Path, block_master: Path, monkeypatch):
+    from pixelsmith.anim import SpecError
+
+    # 1. Inside a repo root (pyproject.toml present), workspace_root=None auto-discovers repo
+    #    and MUST reject ../outside.pgrid on spec.master when contracts are present.
+    outside_pgrid = tmp_path / "outside.pgrid"
+    outside_pgrid.write_text(block_master.read_text(encoding="utf-8"), encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "pyproject.toml").write_text("[project]\nname = 'test'\n", encoding="utf-8")
+    inner_master = repo / "master.pgrid"
+    inner_master.write_text(block_master.read_text(encoding="utf-8"), encoding="utf-8")
+    anim_dir = repo / "anim"
+    scaffold("repo_run", "run", str(inner_master), str(anim_dir), with_contracts=True)
+
+    # Valid inside repo with workspace_root=None
+    assert load_spec(str(anim_dir / "spec.json")).choreography == "choreography.json"
+
+    # Master escaping repo root with workspace_root=None -> MUST raise SpecError
+    raw_repo = json.loads((anim_dir / "spec.json").read_text(encoding="utf-8"))
+    raw_repo["master"] = "../../outside.pgrid"
+    (anim_dir / "spec.json").write_text(json.dumps(raw_repo, indent=2), encoding="utf-8")
+    with pytest.raises(SpecError) as exc_master:
+        load_spec(str(anim_dir / "spec.json"))
+    assert exc_master.value.code == "path-escapes-trusted-root"
+
+    # Symlink escape on spec.master inside repo with workspace_root=None -> MUST raise SpecError
+    raw_repo["master"] = "../master.pgrid"
+    (anim_dir / "spec.json").write_text(json.dumps(raw_repo, indent=2), encoding="utf-8")
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "master.pgrid")
+    with pytest.raises(SpecError) as exc_sym_repo:
+        load_spec(str(anim_dir / "spec.json"))
+    assert exc_sym_repo.value.code == "path-escapes-trusted-root"
+    monkeypatch.undo()
+
+    # Symlink escape on spec.master in standalone tmp_path (workspace_root=None) -> MUST raise SpecError
+    st_dir = tmp_path / "standalone_sym"
+    scaffold("st_run", "run", str(outside_pgrid), str(st_dir), with_contracts=True)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self.name == "outside.pgrid")
+    with pytest.raises(SpecError) as exc_sym_st:
+        load_spec(str(st_dir / "spec.json"))
+    assert exc_sym_st.value.code == "path-escapes-trusted-root"
+    monkeypatch.undo()
+
+    # 2. choreography: "../evil.json" (even without motion_plan) MUST be rejected in both
+    #    explicit workspace_root and standalone workspace_root=None.
+    (tmp_path / "evil.json").write_text("{}", encoding="utf-8")
+    ws = tmp_path / "ws_choreo"
+    ws.mkdir()
+    ws_master = ws / "master.pgrid"
+    ws_master.write_text(block_master.read_text(encoding="utf-8"), encoding="utf-8")
+    scaffold("ch_esc", "idle", str(ws_master), str(ws), with_contracts=True)
+    raw_ch = json.loads((ws / "spec.json").read_text(encoding="utf-8"))
+    raw_ch.pop("motion_plan", None)
+    raw_ch["choreography"] = "../evil.json"
+    (ws / "spec.json").write_text(json.dumps(raw_ch, indent=2), encoding="utf-8")
+
+    with pytest.raises(SpecError) as exc_ws:
+        load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    assert exc_ws.value.code in ("path-escapes-trusted-root", "invalid-relative-path")
+
+    with pytest.raises(SpecError) as exc_st:
+        load_spec(str(ws / "spec.json"))
+    assert exc_st.value.code in ("path-escapes-trusted-root", "invalid-relative-path")
+
+
 def test_custom_smooth_variable_frames_and_brief_inbetweens_preserved(tmp_path: Path, block_master: Path):
     sp_c12 = scaffold("c12", "custom", str(block_master), str(tmp_path / "c12"), frames=12, style="smooth")
     assert len(sp_c12["frames"]) == 12
     assert any(f["kind"] == "inbetween" for f in sp_c12["frames"])
+
+    # Explicit brief animation.inbetweens=2 on 6-key walk yields 6*(1+2)=18 frames via CLI
+    bf = tmp_path / "brief.json"
+    assert main(["brief", "init", "--file", str(bf)]) == 0
+    assert main(["brief", "set", "--file", str(bf), "description=knight", "size=16x16", "palette=sweetie16",
+                 "type=walk", "style=smooth", "inbetweens=2"]) == 0
+    out_b = tmp_path / "walk_b"
+    assert main(["anim", "new", "wk", "--brief", str(bf), "--master", str(block_master), "--out", str(out_b)]) == 0
+    sp_b = json.loads((out_b / "spec.json").read_text(encoding="utf-8"))
+    assert len(sp_b["frames"]) == 18
 

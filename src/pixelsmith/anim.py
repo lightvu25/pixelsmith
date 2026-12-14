@@ -31,6 +31,7 @@ from .anatomy import (
     init_m1_frame0,
     is_int_strict,
     is_num_strict,
+    is_symlink_or_junction,
     load_anatomy,
     load_parts_grid,
     render_failure_crops,
@@ -152,6 +153,45 @@ class ResolvedFrame:
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
     lineage: Optional[object] = None
+
+
+def _resolve_flat_master(
+    res_dir_flat: Path,
+    master_rel: str,
+    w_root: Path,
+    standalone_flat: bool,
+) -> Path:
+    """Resolve `spec.master` for flat-mode specs, strictly bounded inside trusted workspaces."""
+    try:
+        return resolve_contained_file(
+            res_dir_flat, master_rel, w_root, w_root, max_leading_up=2, err_cls=SpecError
+        )
+    except SpecError as exc:
+        if not standalone_flat or exc.code not in ("path-escapes-trusted-root", "invalid-relative-path"):
+            raise
+        if "symlink/junction" in str(exc):
+            raise
+        if "\x00" in master_rel or "\\" in master_rel:
+            raise SpecError(f"invalid-relative-path: invalid syntax {master_rel!r}", code="invalid-relative-path") from exc
+        if os.path.isabs(master_rel):
+            cand = Path(master_rel)
+        else:
+            validate_rel_posix_syntax(master_rel, max_leading_up=2, err_cls=SpecError)
+            cand = res_dir_flat / master_rel
+        cand_abs = Path(os.path.abspath(cand))
+        cur = cand_abs
+        while True:
+            if is_symlink_or_junction(cur):
+                raise SpecError(
+                    f"path-escapes-trusted-root: symlink/junction {cur}",
+                    code="path-escapes-trusted-root",
+                )
+            if cur == cur.parent:
+                break
+            cur = cur.parent
+        if not cand_abs.exists() or not cand_abs.is_file():
+            raise SpecError(f"missing-referenced-file: {cand_abs}", code="missing-referenced-file")
+        return cand_abs.resolve(strict=True)
 
 
 def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy: bool = False) -> AnimSpec:
@@ -338,9 +378,10 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 layers_spec=spec.layers_spec,
                 strict_rigid_veto=True,
             )
-    elif spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
+    elif spec.choreography is not None or spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
         from .motion_plan import load_motion_plan
 
+        standalone_flat = False
         if workspace_root is not None:
             w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
         else:
@@ -351,16 +392,14 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                     raise
                 # Standalone flat spec outside a .git/pyproject.toml repo: contain contracts within spec.dir.
                 w_root = p.resolve(strict=True).parent
+                standalone_flat = True
         _res_sp, res_dir_flat = verify_entry_contained(p, w_root, err_cls=SpecError)
-        flat_root = res_dir_flat
-        try:
-            master_p_flat = resolve_contained_file(res_dir_flat, spec.master, w_root, w_root, max_leading_up=2, err_cls=SpecError)
-            flat_root = master_p_flat.parent.resolve(strict=True)
-        except SpecError:
-            if workspace_root is not None:
-                raise
-        bound_root = flat_root if res_dir_flat.is_relative_to(flat_root) else res_dir_flat
-        max_up = 2 if w_root != res_dir_flat else 0
+        master_p_flat = _resolve_flat_master(res_dir_flat, spec.master, w_root, standalone_flat)
+        flat_root = master_p_flat.parent.resolve(strict=True)
+        bound_root = flat_root if (not standalone_flat and res_dir_flat.is_relative_to(flat_root)) else res_dir_flat
+        max_up = 0 if standalone_flat else 2
+        if spec.choreography is not None:
+            resolve_contained_file(res_dir_flat, spec.choreography, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
         for fs in frames:
             if fs.override_patch is not None:
                 resolve_contained_file(res_dir_flat, fs.override_patch, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
