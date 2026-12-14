@@ -961,3 +961,105 @@ def test_pivot_rotate_bounds_collision_stats_layer_guard_and_zero_deg_hygiene(tm
     assert np.array_equal(r_m1_back.state.grid.data, st0_z.grid.data)
 
 
+def test_flat_pivot_rotate_collision_policies_and_m2_shared_part_segment_id(tmp_path: Path):
+    # 1. Flat-mode motion_plan pivot_rotate with layer_collision="under" and "over" succeeds (no col_flag syntax error)
+    for col_mode in ("under", "over"):
+        ws_fl = tmp_path / f"ws_flat_{col_mode}"
+        ws_fl.mkdir()
+        (ws_fl / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+        c_fl = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+        c_fl[4:12, 7:9] = 0
+        c_fl[5:11, 8] = 1
+        Grid(c_fl, list(PAL_SWORD)).save(str(ws_fl / "master.pgrid"))
+        (ws_fl / "motion_plan.json").write_text(json.dumps({
+            "schema": MOTION_PLAN_SCHEMA,
+            "execution_profile": "character_action",
+            "operators": [{
+                "id": "flat_rot",
+                "kind": "pivot_rotate",
+                "frame_angles": {"f0": 0.0, "f1": 45.0},
+                "pivot": [7.5, 11.5],
+                "layer_collision": col_mode,
+            }],
+        }), encoding="utf-8")
+        (ws_fl / "spec.json").write_text(json.dumps({
+            "name": f"flat_{col_mode}",
+            "master": "master.pgrid",
+            "motion_plan": "motion_plan.json",
+            "loop": False,
+            "frames": [
+                {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+                {"id": "f1", "base": "f0", "duration_ms": 100, "kind": "key"},
+            ],
+        }), encoding="utf-8")
+        sp_fl = load_spec(str(ws_fl / "spec.json"), workspace_root=str(ws_fl))
+        fr_fl, mctx_fl = resolve_frames_with_motion_context(sp_fl, trace_enabled=True)
+        assert not np.array_equal(fr_fl[0].grid.data, fr_fl[1].grid.data)
+        assert mctx_fl.deform_stats["flat_rot"]["kind"] == "pivot_rotate"
+
+    # Sub-box flat rotate collision branches in apply_patch ("forbid", "under", "over")
+    g_sub = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    g_sub[4:12, 4:7] = 3  # stationary obstacle
+    g_sub[6:9, 8:13] = 1  # rotated sub-box
+    base_g = Grid(g_sub.copy(), list(PAL_SWORD))
+    with pytest.raises(MotionPlanError, match="motion-layer-collision"):
+        apply_patch(base_g, "rotate 8,6,5,3 by 160 around 7,7", rotate_collision_policy="forbid")
+    stats_u: dict[str, int] = {}
+    res_u = apply_patch(base_g, "rotate 8,6,5,3 by 160 around 7,7", rotate_collision_policy="under", rotate_stats_out=stats_u)
+    assert stats_u["occluded_px"] > 0
+    assert (res_u.grid.data[6:9, 4:7] == 3).all()
+    res_o = apply_patch(base_g, "rotate 8,6,5,3 by 160 around 7,7", rotate_collision_policy="over")
+    assert (res_o.grid.data[6:9, 4:7] == 1).any()
+
+    # 2. M2 segment sharing a part's ID (`arm` segment for `arm` part): no double-translate or self-dirtying
+    ws_sh = tmp_path / "ws_shared_id"
+    ws_sh.mkdir()
+    (ws_sh / "pyproject.toml").write_text('[project]\nname = "t"\n', encoding="utf-8")
+    c_sh = np.full((24, 24), TRANSPARENT, dtype=np.int16)
+    p_sh = np.full((24, 24), -1, dtype=np.int16)
+    s_sh = np.full((24, 24), -1, dtype=np.int16)
+    c_sh[6:15, 5:9] = 0
+    p_sh[6:15, 5:9] = 0
+    s_sh[6:15, 5:9] = 0
+    c_sh[7:10, 9:15] = 1
+    p_sh[7:10, 9:15] = 1
+    s_sh[7:10, 9:15] = 1
+    Grid(c_sh, list(PAL_SWORD)).save(str(ws_sh / "master.pgrid"))
+    save_parts_grid(str(ws_sh / "master.parts"), p_sh, ["torso", "arm"])
+    save_segments_grid(str(ws_sh / "master.segments"), s_sh, ["torso", "arm"])
+    (ws_sh / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "none",
+        "groups": {},
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8},
+            "arm": {"parent": "torso", "topology": "single", "connectivity": 8, "is_attachment_unit": True},
+        },
+        "joints": {"shoulder": {"child": "arm", "anchor_box": [8, 8, 1, 1], "connectivity": 4, "min_contact_edges": 1}},
+        "overlaps": [], "separations": [], "occlusions": [], "cavities": [],
+    }), encoding="utf-8")
+    (ws_sh / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [{"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255}],
+        "segments": {
+            "torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "arm": {"part": "arm", "layer": "body", "mirror_segment": None},
+        },
+        "underpaint_contracts": [],
+    }), encoding="utf-8")
+    lspec_sh = load_layers(str(ws_sh / "layers.json"), workspace_root=str(ws_sh))
+    st0_sh = init_m2_frame0(lspec_sh)
+    r_rp = apply_m2_patch(st0_sh, "rotate_part arm by 20 around 8,8\n", lspec_sh, "f1", f0_state=st0_sh)
+    assert "arm" in r_rp.state.rotations
+    assert r_rp.state.rotations["arm"].canonical_base_dirty is False
+    r_mv = apply_m2_patch(r_rp.state, "move_part arm by 1,0 --self-only\n", lspec_sh, "f2", f0_state=st0_sh)
+    assert r_mv.state.rotations["arm"].pivot_xy == pytest.approx((9.0, 8.0))
+    r_rs = apply_m2_patch(r_mv.state, "rotate_segment arm by 10 around 9,8\n", lspec_sh, "f3", f0_state=st0_sh)
+    assert r_rs.state.rotations["arm"].canonical_base_dirty is True
+    assert "segment:arm" in r_rs.state.rotations
+

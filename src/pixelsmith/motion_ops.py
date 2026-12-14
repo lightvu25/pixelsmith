@@ -2869,10 +2869,9 @@ def evaluate_motion_pipeline(
                     col_pol = dop.get("layer_collision", "forbid")
                     bounds_pol = dop.get("bounds_policy", "error")
                     rot_stats: Dict[str, int] = {}
-                    col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
                     res_r = apply_patch(
                         g,
-                        f"rotate {x0_f},{y0_f},{bw_f},{bh_f} by {ang} around {px_f},{py_f} {col_flag}".strip(),
+                        f"rotate {x0_f},{y0_f},{bw_f},{bh_f} by {ang} around {px_f},{py_f}",
                         base_lineage=lin,
                         op_table=op_table,
                         frame_id=fs.id,

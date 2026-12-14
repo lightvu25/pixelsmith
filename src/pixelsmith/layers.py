@@ -1522,6 +1522,10 @@ def _check_box(x: int, y: int, bw: int, bh: int, w: int, h: int, lineno: int, wh
         raise _perr(lineno, code, f"{what} ({x},{y},{bw},{bh}) is outside the {w}x{h} canvas")
 
 
+def _m2_seg_rot_key(seg_id: str, anat: AnatomySpec) -> str:
+    return f"segment:{seg_id}" if seg_id in anat.part_to_idx else seg_id
+
+
 def apply_m2_patch(
     base_state: M2FrameState,
     text: str,
@@ -1556,10 +1560,9 @@ def apply_m2_patch(
         if part_name and part_name in st.rotations:
             st.rotations[part_name].canonical_base_dirty = True
         if seg_idx is not None and 0 <= seg_idx < len(lspec.segment_names):
-            sname = lspec.segment_names[seg_idx]
-            for skey in (sname, f"segment:{sname}"):
-                if skey in st.rotations:
-                    st.rotations[skey].canonical_base_dirty = True
+            skey = _m2_seg_rot_key(lspec.segment_names[seg_idx], anat)
+            if skey in st.rotations:
+                st.rotations[skey].canonical_base_dirty = True
 
     def _resolve_target_seg_for_layer(part_name: str, lid: str, allow_reserve: bool, lineno: int) -> SegmentDef:
         sdef = lspec.seg_by_part_layer.get((part_name, lid))
@@ -2051,9 +2054,9 @@ def apply_m2_patch(
                     new_rot[pname] = st.rotations[src_p].flip_x(w, seg_lut=seg_lut)
             for sname in lspec.segment_names:
                 src_s = lspec.mirror_seg_name(sname)
-                src_key = src_s if src_s in st.rotations else (f"segment:{src_s}" if f"segment:{src_s}" in st.rotations else None)
-                if src_key is not None:
-                    dst_key = sname if sname not in anat.part_to_idx else f"segment:{sname}"
+                src_key = _m2_seg_rot_key(src_s, anat)
+                if src_key in st.rotations:
+                    dst_key = _m2_seg_rot_key(sname, anat)
                     new_rot[dst_key] = st.rotations[src_key].flip_x(w, seg_lut=seg_lut)
 
             st.layer_colors = new_lc
@@ -2211,12 +2214,12 @@ def apply_m2_patch(
                         st.rotations[v_name].canonical_base_dirty = True
                 for sdef_m in lspec.segments.values():
                     if sdef_m.part == v_name:
-                        for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
-                            if skey in st.rotations:
-                                if is_clean_rigid:
-                                    st.rotations[skey] = st.rotations[skey].translate(dx, dy)
-                                else:
-                                    st.rotations[skey].canonical_base_dirty = True
+                        skey = _m2_seg_rot_key(sdef_m.id, anat)
+                        if skey in st.rotations:
+                            if is_clean_rigid:
+                                st.rotations[skey] = st.rotations[skey].translate(dx, dy)
+                            else:
+                                st.rotations[skey].canonical_base_dirty = True
             for ds in displaced_segs:
                 _mark_rot_dirty(seg_idx=ds)
             if llin is not None and op_table is not None:
@@ -2564,12 +2567,12 @@ def apply_m2_patch(
                         st.rotations[pid].canonical_base_dirty = True
                 for sdef_m in lspec.segments.values():
                     if sdef_m.part == pid:
-                        for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
-                            if skey in st.rotations:
-                                if is_clean_rigid:
-                                    st.rotations[skey] = st.rotations[skey].translate(dx, dy)
-                                else:
-                                    st.rotations[skey].canonical_base_dirty = True
+                        skey = _m2_seg_rot_key(sdef_m.id, anat)
+                        if skey in st.rotations:
+                            if is_clean_rigid:
+                                st.rotations[skey] = st.rotations[skey].translate(dx, dy)
+                            else:
+                                st.rotations[skey].canonical_base_dirty = True
             for dp in displaced_parts:
                 _mark_rot_dirty(dp)
                 for sdef_m in lspec.segments.values():
@@ -2824,7 +2827,7 @@ def apply_m2_patch(
             # Build per-target work units: (rot_key, part_name, layer_filter, seg_filter)
             work_units: List[Tuple[str, str, Optional[str], Optional[int]]] = []
             if seg_only_def is not None:
-                rot_k = seg_only_def.id if seg_only_def.id not in anat.part_to_idx else f"segment:{seg_only_def.id}"
+                rot_k = _m2_seg_rot_key(seg_only_def.id, anat)
                 work_units.append((rot_k, seg_only_def.part, seg_only_def.layer, seg_only_def.index))
             else:
                 def _gather_m2_rot(pid: str, direct_target: bool) -> None:
@@ -3072,9 +3075,9 @@ def apply_m2_patch(
                 for pid in lifted_part_set:
                     for sdef_m in lspec.segments.values():
                         if sdef_m.part == pid:
-                            for skey in (sdef_m.id, f"segment:{sdef_m.id}"):
-                                if skey in new_rot:
-                                    new_rot[skey].canonical_base_dirty = True
+                            skey = _m2_seg_rot_key(sdef_m.id, anat)
+                            if skey in new_rot:
+                                new_rot[skey].canonical_base_dirty = True
             elif seg_only_def is not None:
                 if seg_only_def.part in new_rot:
                     new_rot[seg_only_def.part].canonical_base_dirty = True
@@ -3084,15 +3087,14 @@ def apply_m2_patch(
                     new_rot[dp].canonical_base_dirty = True
                 for sdef_d in lspec.segments.values():
                     if sdef_d.part == dp:
-                        for skey in (sdef_d.id, f"segment:{sdef_d.id}"):
-                            if skey in new_rot:
-                                new_rot[skey].canonical_base_dirty = True
-            for ds in displaced_segs_rot:
-                if 0 <= ds < len(lspec.segment_names):
-                    sname = lspec.segment_names[ds]
-                    for skey in (sname, f"segment:{sname}"):
+                        skey = _m2_seg_rot_key(sdef_d.id, anat)
                         if skey in new_rot:
                             new_rot[skey].canonical_base_dirty = True
+            for ds in displaced_segs_rot:
+                if 0 <= ds < len(lspec.segment_names):
+                    skey = _m2_seg_rot_key(lspec.segment_names[ds], anat)
+                    if skey in new_rot:
+                        new_rot[skey].canonical_base_dirty = True
 
             if rotate_stats_out is not None:
                 rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_total
@@ -3921,7 +3923,7 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                 u_rot_seg_idxs = {
                     sdef_u.index
                     for sdef_u in lspec.segments.values()
-                    if sdef_u.part == u and (sdef_u.id in st.rotations or f"segment:{sdef_u.id}" in st.rotations)
+                    if sdef_u.part == u and _m2_seg_rot_key(sdef_u.id, anat) in st.rotations
                 }
                 for ld in lspec.vis_layers_desc:
                     ys, xs = np.nonzero(st.layer_parts[ld.id] == udef.index)
