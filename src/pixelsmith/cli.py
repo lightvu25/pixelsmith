@@ -100,6 +100,7 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
+from .rig25d import ARCHETYPES, Rig25DError, init_rig25d, validate_rig25d
 from .spec_compiler import (
     compile_prompt_to_work_order,
     format_work_order_summary,
@@ -1854,6 +1855,45 @@ def cmd_gate(a: argparse.Namespace) -> int:
     return int(rep["exit_code"])
 
 
+def cmd_rig_init(a: argparse.Namespace) -> int:
+    out_p = Path(a.out)
+    if out_p.exists() and not a.force:
+        raise Rig25DError(f"{out_p} already exists (use --force to overwrite)", code="existing-file")
+    pal = load_palette(a.palette) if a.palette else None
+    rig = init_rig25d(archetype=a.archetype, canvas_size=a.size, palette=pal)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+    w, h = rig["canvas_size"]
+    _print(
+        f"wrote {out_p} ({rig['schema']}, archetype={rig['archetype']}, "
+        f"{w}x{h}, {len(rig['actions'])} actions)"
+    )
+    return 0
+
+
+def cmd_rig_check(a: argparse.Namespace) -> int:
+    p = Path(a.rig)
+    if not p.is_file():
+        raise FileNotFoundError(f"rig file not found: {p}")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    rep = validate_rig25d(raw)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"rig25d ({rep['archetype']}): ok={rep['ik_ok']} "
+            f"ik_checks={len(rep['ik_diagnostics'])} unreachable={rep['unreachable_count']}"
+        )
+        for d in rep["ik_diagnostics"]:
+            if d["constraints_status"] != "SATISFIED":
+                res_s = f"{d['raw_residual_px']:.3f}px" if d["raw_residual_px"] is not None else "n/a"
+                _print(
+                    f"FAIL [ik-unreachable] {d['action']}[{d['frame_index']}].{d['chain']}: "
+                    f"{d['reachability_state']} residual={res_s}"
+                )
+    return 0 if rep["ik_ok"] else 1
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -2429,6 +2469,21 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--workspace-root", help="trusted workspace root directory")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_gate)
+
+    s = sub.add_parser("rig", help="2.5D rig presets (pixelsmith-rig25d/1) and non-clamping IK validation")
+    rgs = s.add_subparsers(dest="rigcmd", required=True)
+    x = rgs.add_parser("init", help="write a starter pixelsmith-rig25d/1 JSON preset")
+    x.add_argument("out", help="output rig JSON path")
+    x.add_argument("--archetype", choices=list(ARCHETYPES), default="humanoid")
+    x.add_argument("--size", type=_parse_size, default=(64, 64), help="canvas WxH (default 64x64)")
+    x.add_argument("--palette", help="palette preset, file, or comma-separated hex list (default sweetie16)")
+    x.add_argument("--force", action="store_true", help="overwrite existing output file")
+    x.set_defaults(func=cmd_rig_init)
+
+    x = rgs.add_parser("check", help="validate pixelsmith-rig25d/1 schema and non-clamping IK reachability")
+    x.add_argument("rig", help="path to rig25d JSON")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_rig_check)
     return p
 
 
