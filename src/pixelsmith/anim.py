@@ -51,6 +51,8 @@ from .layers import (
 from .export_layers import (
     open_isolated_export_session,
     png_bytes,
+    scale_png_bytes_nearest,
+    validate_export_scale,
     write_failure_crops_in_session,
     write_layered_bundle_in_session,
 )
@@ -846,6 +848,25 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
     }
 
 
+def _write_anim_export_scale_sidecars_in_session(
+    session: Any,
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    sheet_png_bytes: bytes,
+    export_scale: int,
+) -> None:
+    """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
+    if export_scale <= 1:
+        return
+    sub = f"export_{export_scale}x"
+    for i, f in enumerate(frames):
+        session.write_atomic_bytes((sub, "frames"), f"{spec.name}_{i:02d}.png", png_bytes(f.grid.to_image(export_scale)))
+    session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
+    k_gif_buf = io.BytesIO()
+    write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
+    session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
+
+
 def build_with_resolved(
     spec_path: str,
     out_dir: Optional[str] = None,
@@ -857,12 +878,14 @@ def build_with_resolved(
     hide_layers: Optional[Sequence[str]] = None,
     trace_enabled: bool = False,
     aseprite: bool = False,
+    export_scale: int = 1,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
     """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
 
     Note: when `only_keys=True`, all frames in `spec` are resolved before `keys_only(frames)`
     filters to key frames (post-resolution filter, not partial-DAG resolution).
     """
+    exp_scale = validate_export_scale(export_scale)
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
@@ -988,12 +1011,14 @@ def build_with_resolved(
                     write_mc_diff_sheet(frames, mc_buf, sc)
                     session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
 
+            _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
             session.verify_isolated_export()
 
         summary = {
             "name": spec.name,
             "frames": len(frames),
             "gif_frames": gif_frames,
+            "export_scale": exp_scale,
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
@@ -1012,6 +1037,7 @@ def build_with_resolved(
                 "layers_dir": str(out / "layers"),
                 "aseprite": str(ase_path) if ase_path else None,
                 "anatomy_crops": [str(c) for c in crops],
+                "export_scale_dir": str(out / f"export_{exp_scale}x") if exp_scale > 1 else None,
             },
         }
         return summary, spec, frames, cached_lint_report
@@ -1070,10 +1096,12 @@ def build_with_resolved(
 
             cached_lint_report = lint_animation(spec, frames)
             crops = write_failure_crops_in_session(session, frames, list(cached_lint_report["findings"]), out)
+        _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
     summary = {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
+        "export_scale": exp_scale,
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
@@ -1092,6 +1120,7 @@ def build_with_resolved(
             "layers_dir": None,
             "aseprite": str(ase_flat_path) if ase_flat_path else None,
             "anatomy_crops": [str(c) for c in crops],
+            "export_scale_dir": str(out / f"export_{exp_scale}x") if exp_scale > 1 else None,
         },
     }
     return summary, spec, frames, cached_lint_report
@@ -1108,6 +1137,7 @@ def build(
     hide_layers: Optional[Sequence[str]] = None,
     trace_enabled: bool = False,
     aseprite: bool = False,
+    export_scale: int = 1,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -1124,5 +1154,6 @@ def build(
         hide_layers=hide_layers,
         trace_enabled=trace_enabled,
         aseprite=aseprite,
+        export_scale=export_scale,
     )
     return summary

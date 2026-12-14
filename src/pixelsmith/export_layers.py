@@ -1172,3 +1172,23 @@ def verify_standalone_manifest(
     rep = _verify_manifest_and_images_with_reader(res_manifest.read_bytes(), _read_contained)
     rep["manifest"] = str(res_manifest)
     return rep
+
+
+def validate_export_scale(export_scale: Any) -> int:
+    """Validate integer nearest-neighbor upscale factor (>= 1) for additive export_{K}x/ sidecars."""
+    if not is_int_strict(export_scale) or int(export_scale) < 1:
+        raise SpecError(
+            f"export_scale must be an integer >= 1, got {export_scale!r}",
+            code="invalid-spec-field",
+        )
+    return int(export_scale)
+
+
+def scale_png_bytes_nearest(raw_png_bytes: bytes, scale: int) -> bytes:
+    """Return nearest-neighbor integer-upscaled PNG bytes preserving source mode."""
+    k = validate_export_scale(scale)
+    if k == 1:
+        return raw_png_bytes
+    with Image.open(io.BytesIO(raw_png_bytes)) as im:
+        scaled = im.resize((im.width * k, im.height * k), Image.Resampling.NEAREST)
+        return png_bytes(scaled)

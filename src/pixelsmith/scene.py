@@ -29,6 +29,12 @@ from .anatomy import (
 )
 from .compositor import CompositeLayerInput, _mul_un8, composite_rgba_stack, normalize_blend_mode
 from .dither import compute_dither_uv_offset, resolve_dither_anchor
+from .export_layers import (
+    open_isolated_export_session,
+    png_bytes,
+    scale_png_bytes_nearest,
+    validate_export_scale,
+)
 from .grid import Grid
 from .masks import apply_mask_to_rgba, build_mask_from_spec, shaft_mask, validate_mask_spec_structure
 from .motion_ops import quantize_hyst, sample_field_at, solve_scene_field_spring_series
@@ -36,6 +42,8 @@ from .motion_plan import validate_fields_list
 from .output_package import (
     SEPARABILITY_MODES,
     PackageLayerSpec,
+    _encode_gif_preview_bytes,
+    encode_apng_bytes,
     export_three_form_package,
     verify_output_package,
 )
@@ -4747,8 +4755,10 @@ def build_scene_package(
     preview_scale: int = 1,
     verify: bool = True,
     aseprite_cli: Optional[str | Path] = None,
+    export_scale: int = 1,
 ) -> Dict[str, Any]:
     """Build and export a `pixelsmith-scene/1` spec as a verified three-form package (`OD-F`)."""
+    exp_scale = validate_export_scale(export_scale)
     if isinstance(spec_or_path, (str, Path)):
         spec, bdir = load_scene_spec(spec_or_path)
     else:
@@ -4775,6 +4785,47 @@ def build_scene_package(
         preview_scale=preview_scale,
         extra_warnings=rendered["scene_warnings"],
     )
+    export_scale_dir: Optional[str] = None
+    if exp_scale > 1:
+        comp_frames, _ = composite_scene_frames(spec, rendered)
+        w, h = int(spec["canvas"]["width"]), int(spec["canvas"]["height"])
+        safe_name = Path(pkg["manifest"]["deliverables"]["composite_png"]["path"]).stem
+        asset_kind = str(spec["asset_kind"])
+        exp_root = Path(out_dir).resolve() / f"export_{exp_scale}x"
+        with open_isolated_export_session(exp_root) as exp_sess:
+            c0_scaled = Image.fromarray(comp_frames[0], "RGBA").resize(
+                (w * exp_scale, h * exp_scale), Image.Resampling.NEAREST
+            )
+            exp_sess.write_atomic_bytes((), f"{safe_name}.png", png_bytes(c0_scaled))
+            if asset_kind == "animated":
+                for fi, cf in enumerate(comp_frames):
+                    cf_scaled = Image.fromarray(cf, "RGBA").resize(
+                        (w * exp_scale, h * exp_scale), Image.Resampling.NEAREST
+                    )
+                    exp_sess.write_atomic_bytes(("composite_frames",), f"{fi:03d}.png", png_bytes(cf_scaled))
+                k_gif_bytes, _ = _encode_gif_preview_bytes(
+                    comp_frames,
+                    spec["frame_durations_ms"],
+                    loop=bool(spec["loop"]),
+                    direction=str(spec["direction"]),
+                    scale=exp_scale,
+                )
+                exp_sess.write_atomic_bytes((), f"{safe_name}.gif", k_gif_bytes)
+                if emit_apng:
+                    k_apng_bytes = encode_apng_bytes(
+                        comp_frames,
+                        spec["frame_durations_ms"],
+                        loop=bool(spec["loop"]),
+                        direction=str(spec["direction"]),
+                        scale=exp_scale,
+                    )
+                    exp_sess.write_atomic_bytes((), f"{safe_name}.apng", k_apng_bytes)
+                if emit_sheet:
+                    sh_rel = f"{safe_name}_sheet.png"
+                    sh_src = Path(out_dir) / sh_rel
+                    if sh_src.is_file():
+                        exp_sess.write_atomic_bytes((), sh_rel, scale_png_bytes_nearest(sh_src.read_bytes(), exp_scale))
+        export_scale_dir = str(exp_root)
     verification = (
         verify_output_package(out_dir, aseprite_exe=aseprite_cli)
         if verify
@@ -4785,6 +4836,8 @@ def build_scene_package(
         "verification": verification,
         "layer_meta": rendered["layer_meta"],
         "scene_warnings": rendered["scene_warnings"],
+        "export_scale": exp_scale,
+        "export_scale_dir": export_scale_dir,
         "spec": spec,
         "base_dir": bdir,
         "rendered": rendered,

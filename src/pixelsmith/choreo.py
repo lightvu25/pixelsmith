@@ -32,7 +32,7 @@ from .anatomy import (
     load_anatomy,
 )
 from .anim import AnimSpec, ResolvedFrame
-from .qa import check_grip_contracts
+from .qa import check_grip_contracts, evaluate_whole_body_and_action_qa
 
 CHOREO_SCHEMA = "pixelsmith-choreography/1"
 
@@ -635,6 +635,7 @@ def evaluate_choreo_qa(
                     ),
                 })
 
+    findings.extend(evaluate_whole_body_and_action_qa(spec, frames, choreo=choreo))
     t2_fails = [f for f in findings if f["tier"] == "tier2_contracts"]
     t3_warns = [f for f in findings if f["tier"] == "tier3_heuristics"]
     return {

@@ -589,6 +589,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         hide_layers=hide_layers,
         trace_enabled=eff_trace,
         aseprite=bool(getattr(a, "aseprite", False)),
+        export_scale=int(getattr(a, "export_scale", 1)),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -611,6 +612,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
             _print(f"  {k}: {summary['files'][k]}{extra}")
     if summary.get("hidden_out_dir"):
         _print(f"  hidden: {summary['hidden_out_dir']}")
+    if summary.get("files", {}).get("export_scale_dir"):
+        _print(f"  export_{summary['export_scale']}x: {summary['files']['export_scale_dir']}")
     if decision is not None and decision.config.verify_deterministic_digest:
         digest = compute_export_bundle_digest(summary["out_dir"], summary["files"])
         summary["export_digest"] = digest
@@ -1321,13 +1324,22 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
     if choreo is not None:
         ch_rep = evaluate_choreo_qa(choreo, spec, all_frames)
-        qa_rep["findings"].extend(ch_rep["findings"])
-        if ch_rep["tier2_state"] == "FAIL":
+        seen_ch = {
+            (str(f.get("tier") or ""), str(f.get("code") or ""), f.get("frame"), str(f.get("message") or ""))
+            for f in qa_rep["findings"]
+        }
+        new_ch_findings = [
+            f
+            for f in ch_rep["findings"]
+            if (str(f.get("tier") or ""), str(f.get("code") or ""), f.get("frame"), str(f.get("message") or "")) not in seen_ch
+        ]
+        qa_rep["findings"].extend(new_ch_findings)
+        if any(f.get("tier") == "tier2_contracts" for f in new_ch_findings):
             qa_rep["tier2_contracts"]["state"] = "FAIL"
-            qa_rep["tier2_contracts"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier2_contracts")
-        if ch_rep["tier3_state"] == "WARNING" and qa_rep["tier3_heuristics"]["state"] != "FAIL":
+            qa_rep["tier2_contracts"]["count"] += sum(1 for f in new_ch_findings if f["tier"] == "tier2_contracts")
+        if any(f.get("tier") == "tier3_heuristics" for f in new_ch_findings) and qa_rep["tier3_heuristics"]["state"] != "FAIL":
             qa_rep["tier3_heuristics"]["state"] = "WARNING"
-            qa_rep["tier3_heuristics"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier3_heuristics")
+            qa_rep["tier3_heuristics"]["count"] += sum(1 for f in new_ch_findings if f["tier"] == "tier3_heuristics")
     default_out = (spec.dir / "out" / "review_pack_keys") if only_keys else (spec.dir / "out" / "review_pack")
     out_dir = Path(a.out) if a.out else default_out
     eval_scope = KEYS_ONLY_EVALUATION_SCOPE if only_keys else "exploratory_gate_q_not_formal_c2"
@@ -1580,6 +1592,7 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         preview_scale=int(a.preview_scale),
         verify=bool(a.verify),
         aseprite_cli=a.aseprite_cli,
+        export_scale=int(getattr(a, "export_scale", 1)),
     )
     qa_rep = None
     ev_index = None
@@ -1627,6 +1640,9 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
     if ev_index is not None:
         payload["evidence_dir"] = ev_index["out_dir"]
         payload["evidence_index"] = ev_index
+    if res.get("export_scale_dir"):
+        payload["export_scale"] = res["export_scale"]
+        payload["export_scale_dir"] = res["export_scale_dir"]
     if a.json:
         _print(json.dumps(payload, indent=2))
     else:
@@ -1637,6 +1653,8 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
             f"{m['canvas_size'][0]}x{m['canvas_size'][1]}, {len(m['layers'])}L/{len(m['frames'])}F) "
             f"-> {a.out} [{status}]"
         )
+        if res.get("export_scale_dir"):
+            _print(f"  export_{res['export_scale']}x: {res['export_scale_dir']}")
         for wmsg in m["warnings"]:
             _print(f"WARN: {wmsg}")
         if ver and not ver["passed"]:
@@ -1980,6 +1998,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
+    x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")
@@ -2326,6 +2345,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--evidence-scale", type=int, default=6, help="integer nearest-neighbor zoom scale for evidence crops (default 6)")
     x.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
+    x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_build)
 
