@@ -47,6 +47,7 @@ from .choreo import (
     write_silhouette_strip,
 )
 from .export_layers import verify_standalone_manifest
+from .gate import format_gate_report, run_gate
 from .grid import Grid, GridError, load_grid
 from .inbetween import draft_inbetweens
 from .layers import (
@@ -1837,6 +1838,22 @@ def cmd_spec_resolve(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_gate(a: argparse.Namespace) -> int:
+    rep = run_gate(
+        a.target,
+        profile=a.profile,
+        build_missing=bool(getattr(a, "build", False)),
+        require_human_acceptance=bool(getattr(a, "require_human_acceptance", False)),
+        report_out=getattr(a, "report", None),
+        workspace_root=getattr(a, "workspace_root", None),
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        _print(format_gate_report(rep))
+    return int(rep["exit_code"])
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -2402,6 +2419,16 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--accept-defaults", action="store_true", help="accept recommended defaults for remaining open questions")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_spec_resolve)
+
+    s = sub.add_parser("gate", help="unified read-only-by-default Definition-of-Done validation gate")
+    s.add_argument("target", help="work_order.json, spec.json, scene.json, visual_plan.json, or directory")
+    s.add_argument("--profile", choices=["deliver", "review"], default="deliver", help="validation profile (default: deliver)")
+    s.add_argument("--build", action="store_true", help="build missing out/ packages before validating")
+    s.add_argument("--require-human-acceptance", action="store_true", help="fail unless signed human acceptance passes")
+    s.add_argument("--report", metavar="PATH", help="write compact VALIDATION_REPORT.md inside workspace root")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_gate)
     return p
 
 

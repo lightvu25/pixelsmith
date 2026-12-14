@@ -906,3 +906,550 @@ def test_export_scale_scene_and_anim_preserve_native_1x_and_reject_invalid(tmp_p
     # CLI rejects --export-scale < 1 cleanly with non-zero exit code
     assert cli_main(["anim", "build", str(sp_anim), "-o", str(tmp_path / "out_cli_bad_an"), "--workspace-root", str(ws_anim), "--export-scale", "0", "--no-lint"]) != 0
     assert cli_main(["scene", "build", str(sc_json), "-o", str(tmp_path / "out_cli_bad_sc"), "--export-scale", "0"]) != 0
+
+
+# ---------------------------------------------------------------------------
+# 8. Unified Read-Only Definition-of-Done Gate (Task 8)
+# ---------------------------------------------------------------------------
+
+
+def _make_gate_ready_rigged_dir(
+    ws: Path,
+    *,
+    n_frames: int = 12,
+    style: str = "smooth",
+    anim_name: str = "walk",
+    include_contracts: bool = True,
+    include_lock: bool = True,
+    with_pyproject: bool = True,
+) -> Path:
+    """Create a rigged M2 character directory with optional locks, visual_plan, and choreography."""
+    from pixelsmith.anatomy import check_no_approval_keys, write_anatomy_lock
+    from pixelsmith.visual_plan import save_visual_plan
+
+    ws.mkdir(parents=True, exist_ok=True)
+    if with_pyproject:
+        (ws / "pyproject.toml").write_text('[project]\nname = "gate_test"\n', encoding="utf-8")
+
+    w, h = 32, 32
+    c = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    p = np.full((h, w), -1, dtype=np.int16)
+    s = np.full((h, w), -1, dtype=np.int16)
+
+    # 0: torso (x=12..19, y=10..19)
+    c[10:20, 12:20] = 1
+    c[11:13, 14:18] = 2
+    p[10:20, 12:20] = 0
+    s[10:20, 12:20] = 0
+
+    # 1: head (x=13..18, y=5..9)
+    c[5:10, 13:19] = 2
+    c[7, 17] = 5
+    p[5:10, 13:19] = 1
+    s[5:10, 13:19] = 1
+
+    # 2: arm_l (back arm, x=9..11, y=11..17)
+    c[11:18, 9:12] = 4
+    p[11:18, 9:12] = 2
+    s[11:18, 9:12] = 2
+
+    # 3: arm_r (front arm, x=20..22, y=11..17)
+    c[11:18, 20:23] = 3
+    p[11:18, 20:23] = 3
+    s[11:18, 20:23] = 3
+
+    # 4: leg_l (x=12..14, y=20..27)
+    c[20:28, 12:15] = 4
+    p[20:28, 12:15] = 4
+    s[20:28, 12:15] = 4
+
+    # 5: leg_r (x=17..19, y=20..27)
+    c[20:28, 17:20] = 3
+    p[20:28, 17:20] = 5
+    s[20:28, 17:20] = 5
+
+    # 6: sword (held prop gripped to arm_r at x=23..24, y=10..16 -> 6 contact edges)
+    c[10:17, 23:25] = 5
+    p[10:17, 23:25] = 6
+    s[10:17, 23:25] = 6
+
+    Grid(c, PAL_CHAR[:6]).save(str(ws / "master.pgrid"))
+    part_names = ["torso", "head", "arm_l", "arm_r", "leg_l", "leg_r", "sword"]
+    save_parts_grid(str(ws / "master.parts"), p, part_names)
+
+    anat = {
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "groups": {
+            "legs": {"members": ["leg_l", "leg_r"]},
+            "arms": {"members": ["arm_l", "arm_r"]},
+        },
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "head": {"parent": "torso", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "arm_l": {"parent": "torso", "mirror_of": "arm_r", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "arm_r": {"parent": "torso", "mirror_of": "arm_l", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "leg_l": {"parent": "torso", "mirror_of": "leg_r", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "leg_r": {"parent": "torso", "mirror_of": "leg_l", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+            "sword": {"parent": "arm_r", "topology": "single", "connectivity": 8, "area_tolerance": 0.25},
+        },
+        "joints": {
+            "j_head": {"child": "head", "connectivity": 4, "min_contact_edges": 3},
+            "j_arm_l": {"child": "arm_l", "connectivity": 4, "min_contact_edges": 3},
+            "j_arm_r": {"child": "arm_r", "connectivity": 4, "min_contact_edges": 3},
+            "j_leg_l": {"child": "leg_l", "connectivity": 4, "min_contact_edges": 2},
+            "j_leg_r": {"child": "leg_r", "connectivity": 4, "min_contact_edges": 2},
+            "j_sword": {"child": "sword", "connectivity": 4, "min_contact_edges": 2},
+        },
+        "overlaps": [],
+        "separations": [],
+        "occlusions": [],
+        "cavities": [],
+    }
+    (ws / "anatomy.json").write_text(json.dumps(anat, indent=2), encoding="utf-8")
+
+    seg_names = ["seg_torso", "seg_head", "seg_arm_l", "seg_arm_r", "seg_leg_l", "seg_leg_r", "seg_sword"]
+    save_segments_grid(str(ws / "master.segments"), s, seg_names)
+    layers = {
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "bg_limbs", "name": "Back Limbs", "z": 10, "visible": True, "opacity": 255},
+            {"id": "body", "name": "Body", "z": 20, "visible": True, "opacity": 255},
+            {"id": "fg_limbs", "name": "Front Limbs", "z": 30, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_arm_l": {"part": "arm_l", "layer": "bg_limbs", "mirror_segment": None},
+            "seg_leg_l": {"part": "leg_l", "layer": "bg_limbs", "mirror_segment": None},
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_head": {"part": "head", "layer": "body", "mirror_segment": None},
+            "seg_arm_r": {"part": "arm_r", "layer": "fg_limbs", "mirror_segment": None},
+            "seg_leg_r": {"part": "leg_r", "layer": "fg_limbs", "mirror_segment": None},
+            "seg_sword": {"part": "sword", "layer": "fg_limbs", "mirror_segment": None},
+        },
+        "underpaint_contracts": [],
+    }
+    (ws / "layers.json").write_text(json.dumps(layers, indent=2), encoding="utf-8")
+
+    if include_contracts:
+        vp = new_visual_plan(subject="hero_walk", canvas=[w, h], outline_mode="selective")
+        vp["planes"]["mode"] = "layered"
+        vp["planes"]["layers_ref"] = "layers.json"
+        vp["anatomy"]["mode"] = "rigged"
+        vp["anatomy"]["anatomy_ref"] = "anatomy.json"
+        vp["motion"]["mode"] = "animated"
+        vp["materials"] = {
+            "armor": {"surface_class": "cloth", "palette_chars": ["1", "2", "5"], "assigned_parts": ["torso", "head"]},
+            "limbs": {"surface_class": "leather", "palette_chars": ["3", "4"], "assigned_parts": ["arm_l", "arm_r", "leg_l", "leg_r"]},
+            "blade": {"surface_class": "metal", "palette_chars": ["5"], "assigned_parts": ["sword"]},
+        }
+        save_visual_plan(vp, ws / "visual_plan.json")
+
+    if include_lock:
+        write_anatomy_lock(
+            str(ws / "anatomy.json"),
+            layers_path=str(ws / "layers.json"),
+            workspace_root=str(ws),
+        )
+
+    anim_dir = ws / "anims" / anim_name
+    anim_dir.mkdir(parents=True, exist_ok=True)
+    frames_spec = [{"id": "f0", "base": "master", "duration_ms": 140, "kind": "key"}]
+    beats = [{"frame_id": "f0", "phase": "contact"}]
+    phases = ["down", "passing", "up", "contact"]
+    for fi in range(1, n_frames):
+        fid = f"f{fi}"
+        phase_slot = fi % 4
+        torso_dy = -1 if phase_slot in (2, 3) else 0
+        leg_dx = 1 if phase_slot == 1 else (-1 if phase_slot == 3 else 0)
+        arm_dy = -1 if phase_slot in (1, 2) else 1
+        r_dy = torso_dy + arm_dy
+        l_dy = torso_dy - arm_dy
+        lines: List[str] = []
+        if torso_dy != 0:
+            lines.extend([
+                "layer body",
+                f"move_part head by 0,{torso_dy} --self-only",
+                f"move_part torso by 0,{torso_dy} --self-only",
+            ])
+        fg_lines: List[str] = []
+        if r_dy != 0:
+            fg_lines.append(f"move_part arm_r by 0,{r_dy} --self-only")
+            fg_lines.append(f"move_part sword by 0,{r_dy} --self-only")
+        if leg_dx != 0 or torso_dy != 0:
+            fg_lines.append(f"move_part leg_r by {leg_dx},{torso_dy} --self-only")
+        if fg_lines:
+            lines.append("layer fg_limbs")
+            lines.extend(fg_lines)
+        bg_lines: List[str] = []
+        if l_dy != 0:
+            bg_lines.append(f"move_part arm_l by 0,{l_dy} --self-only")
+        if leg_dx != 0 or torso_dy != 0:
+            bg_lines.append(f"move_part leg_l by {-leg_dx},{torso_dy} --self-only")
+        if bg_lines:
+            lines.append("layer bg_limbs")
+            lines.extend(bg_lines)
+        (anim_dir / f"{fid}.patch").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        dur = 160 if phase_slot == 2 else (90 if phase_slot == 1 else 110)
+        frames_spec.append({"id": fid, "base": "f0", "patch": f"{fid}.patch", "duration_ms": dur, "kind": "key"})
+        beats.append({"frame_id": fid, "phase": phases[(fi - 1) % len(phases)]})
+
+    spec = {
+        "name": f"hero_{anim_name}",
+        "master": "../../master.pgrid",
+        "anatomy": "../../anatomy.json",
+        "layers": "../../layers.json",
+        "loop": True,
+        "anchor": "none",
+        "root_motion": False,
+        "style": style,
+        "frames": frames_spec,
+    }
+    if include_contracts:
+        choreo = {
+            "schema": CHOREO_SCHEMA,
+            "spec": "spec.json",
+            "anatomy": "../../anatomy.json",
+            "layers": "../../layers.json",
+            "action_class": "walk",
+            "motion_mode": "hybrid_discrete",
+            "motion_contract": {
+                "trajectory_kind": "oscillatory",
+                "expected_key_iou_max": 0.99,
+                "body_participation_min": 0.4,
+                "grip_contacts": [{"hand_part": "arm_r", "prop_part": "sword", "min_contact_edges": 2}],
+            },
+            "part_roles": {
+                "group:legs": "primary_driver",
+                "torso": "supporting",
+                "head": "supporting",
+                "arm_r": "counterbalance",
+                "arm_l": "counterbalance",
+                "sword": "secondary_lag",
+            },
+            "beats": beats,
+        }
+        (anim_dir / "choreography.json").write_text(json.dumps(choreo, indent=2), encoding="utf-8")
+        spec["choreography"] = "choreography.json"
+
+    sp_p = anim_dir / "spec.json"
+    sp_p.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+    check_no_approval_keys(spec)
+    return sp_p
+
+
+def test_gate_work_order_readonly_default_multi_deliverable(tmp_path: Path):
+    from pixelsmith.gate import GATE_REPORT_SCHEMA, run_gate
+    from pixelsmith.spec_compiler import WORK_ORDER_SCHEMA
+
+    proj = tmp_path / "wo_proj"
+    proj.mkdir()
+
+    # Deliverable 1: complete 12f rigged character_sprite with built out/
+    char_dir = proj / "char_hero"
+    sp_char = _make_gate_ready_rigged_dir(char_dir, n_frames=12, style="smooth", with_pyproject=False)
+    build(str(sp_char), out_dir=str(sp_char.parent / "out"), workspace_root=str(proj), trace_enabled=True)
+
+    # Deliverable 2: scene_background lacking visual_plan.json and out/
+    scene_dir = proj / "scene_village"
+    scene_dir.mkdir()
+    bg = np.full((32, 48, 4), (50, 75, 110, 255), dtype=np.uint8)
+    _save_rgba(scene_dir / "sky.png", bg)
+    (scene_dir / "scene.json").write_text(
+        json.dumps({
+            "schema": SCENE_SCHEMA,
+            "name": "village_bg",
+            "canvas": {"width": 48, "height": 32},
+            "frames": 1,
+            "layers": [{"id": "sky", "kind": "image", "z": 0, "source": "sky.png", "static": True}],
+        }),
+        encoding="utf-8",
+    )
+
+    wo = {
+        "schema": WORK_ORDER_SCHEMA,
+        "status": "ready",
+        "prompt": "Create a hero with walk and a village scene",
+        "aseprite_policy": "local_only",
+        "deliverables": [
+            {
+                "id": "char_1_hero",
+                "kind": "character_sprite",
+                "subject": "hero",
+                "dir_name": "char_hero",
+                "native_size": [32, 32],
+                "export_scale": 1,
+                "target_export_size": [32, 32],
+                "form_mode": "volumetric_2d",
+                "animations": ["walk"],
+                "min_frames": 12,
+                "visual_plan_path": "char_hero/visual_plan.json",
+                "materialized": True,
+            },
+            {
+                "id": "scene_2_village",
+                "kind": "scene_background",
+                "subject": "village scene",
+                "dir_name": "scene_village",
+                "native_size": [48, 32],
+                "export_scale": 1,
+                "target_export_size": [48, 32],
+                "form_mode": "volumetric_2d",
+                "animations": [],
+                "materialized": True,
+            },
+        ],
+        "questions": [],
+        "assumptions": ["defaulted"],
+        "rules": ["form_contract: volumetric_2d"],
+    }
+    wo_path = proj / "work_order.json"
+    wo_path.write_text(json.dumps(wo, indent=2), encoding="utf-8")
+
+    before_tree = sorted(str(p.relative_to(proj)) for p in proj.rglob("*"))
+    rep = run_gate(wo_path, profile="deliver", build_missing=False)
+    after_tree = sorted(str(p.relative_to(proj)) for p in proj.rglob("*"))
+
+    assert before_tree == after_tree, "read-only gate must NOT create or mutate any files/dirs"
+    assert not (scene_dir / "out").exists()
+    assert rep["schema"] == GATE_REPORT_SCHEMA
+    assert rep["overall_passed"] is False
+    assert rep["exit_code"] == 1
+    assert rep["tier4_human_acceptance"] == "PENDING_HUMAN_REVIEW"
+    assert len(rep["deliverables"]) == 2
+    assert rep["deliverables"][0]["passed"] is True
+    assert rep["deliverables"][0]["tier1_state"] == "PASS"
+    assert rep["deliverables"][0]["tier2_state"] == "PASS"
+    assert rep["deliverables"][1]["passed"] is False
+    assert "missing-visual-plan" in rep["deliverables"][1]["codes"]
+    assert "missing-build-output" in rep["deliverables"][1]["codes"]
+
+
+def test_gate_frame_floor_enforcement_and_exemptions(tmp_path: Path):
+    from pixelsmith.gate import run_gate
+
+    # 1. Negative: 5-frame unexempt smooth spec fails deliver with production-frame-floor-unmet
+    ws_5f = tmp_path / "ws_5f_smooth"
+    sp_5f = _make_gate_ready_rigged_dir(ws_5f, n_frames=5, style="smooth")
+    rep_5f = run_gate(sp_5f, profile="deliver", build_missing=True)
+    assert rep_5f["overall_passed"] is False
+    assert rep_5f["exit_code"] == 1
+    assert "production-frame-floor-unmet" in rep_5f["deliverables"][0]["codes"]
+
+    # 2. Positive: sketch and limited exemptions pass frame floor (and pass deliver when contracted)
+    for ex_style in ("sketch", "limited"):
+        ws_ex = tmp_path / f"ws_5f_{ex_style}"
+        sp_ex = _make_gate_ready_rigged_dir(ws_ex, n_frames=5, style=ex_style)
+        rep_ex = run_gate(sp_ex, profile="deliver", build_missing=True)
+        assert "production-frame-floor-unmet" not in rep_ex["deliverables"][0]["codes"]
+        assert rep_ex["overall_passed"] is True
+        assert rep_ex["exit_code"] == 0
+
+    # 3. Positive: 6-frame legacy smooth spec passes review profile (INDETERMINATE Tier-2 allowed)
+    ws_leg = tmp_path / "ws_6f_legacy"
+    sp_leg = _make_gate_ready_rigged_dir(ws_leg, n_frames=6, style="smooth", include_contracts=False, include_lock=False)
+    rep_rev = run_gate(sp_leg, profile="review", build_missing=True)
+    assert "production-frame-floor-unmet" not in rep_rev["deliverables"][0]["codes"]
+    assert rep_rev["overall_passed"] is True
+    assert rep_rev["exit_code"] == 0
+    assert rep_rev["deliverables"][0]["tier2_state"] == "INDETERMINATE"
+
+    # 4. Positive: 12-frame smooth passes frame floor & deliver
+    ws_12f = tmp_path / "ws_12f_smooth"
+    sp_12f = _make_gate_ready_rigged_dir(ws_12f, n_frames=12, style="smooth")
+    rep_12f = run_gate(sp_12f, profile="deliver", build_missing=True)
+    assert "production-frame-floor-unmet" not in rep_12f["deliverables"][0]["codes"]
+    assert rep_12f["overall_passed"] is True
+    assert rep_12f["exit_code"] == 0
+
+
+def test_gate_complete_12f_validation_report_and_human_acceptance(tmp_path: Path):
+    from pixelsmith.anatomy import check_no_approval_keys
+    from pixelsmith.gate import GATE_REPORT_SCHEMA, run_gate
+    from pixelsmith.review_pack import write_acceptance
+
+    ws = tmp_path / "complete_12f"
+    sp = _make_gate_ready_rigged_dir(ws, n_frames=12, style="smooth")
+
+    # Read-only default fails when out/ does not exist yet
+    rep_ro = run_gate(sp, profile="deliver", build_missing=False)
+    assert rep_ro["overall_passed"] is False
+    assert rep_ro["exit_code"] == 1
+    assert not (sp.parent / "out").exists()
+
+    # build_missing=True + report_out writes VALIDATION_REPORT.md and passes
+    report_md = ws / "VALIDATION_REPORT.md"
+    rep_ok = run_gate(sp, profile="deliver", build_missing=True, report_out=report_md)
+    assert rep_ok["schema"] == GATE_REPORT_SCHEMA
+    assert rep_ok["exit_code"] == 0
+    assert rep_ok["overall_passed"] is True
+    assert rep_ok["deliverables"][0]["tier1_state"] == "PASS"
+    assert rep_ok["deliverables"][0]["tier2_state"] == "PASS"
+    assert rep_ok["tier4_human_acceptance"] == "PENDING_HUMAN_REVIEW"
+    check_no_approval_keys(rep_ok)
+
+    assert report_md.is_file()
+    md_text = report_md.read_text(encoding="utf-8")
+    assert "PENDING_HUMAN_REVIEW" in md_text
+    assert "approved" not in md_text.lower()
+    assert "approval" not in md_text.lower()
+
+    # require_human_acceptance=True without signed acceptance MUST fail closed (exit_code=1)
+    rep_need_human = run_gate(sp, profile="deliver", build_missing=False, require_human_acceptance=True)
+    assert rep_need_human["overall_passed"] is False
+    assert rep_need_human["exit_code"] == 1
+    assert rep_need_human["tier4_human_acceptance"] == "PENDING_HUMAN_REVIEW"
+    assert "human-acceptance-required" in rep_need_human["deliverables"][0]["codes"]
+
+    # Adding valid signed human acceptance satisfies require_human_acceptance=True
+    loaded_sp = load_spec(str(sp), workspace_root=str(ws))
+    write_acceptance(
+        loaded_sp,
+        sp.parent / "acceptance.json",
+        reviewer="artist_qa",
+        reviewed_at="2026-12-14T12:00:00Z",
+        visual_rating=5,
+        motion_rating=5,
+        defect_ticks=[],
+        verdict="accepted",
+        choreo_path=sp.parent / "choreography.json",
+        evaluation_scope="exploratory_gate_q_not_formal_c2",
+    )
+    rep_signed = run_gate(sp, profile="deliver", build_missing=False, require_human_acceptance=True)
+    assert rep_signed["overall_passed"] is True
+    assert rep_signed["exit_code"] == 0
+    assert rep_signed["tier4_human_acceptance"] == "PASS"
+
+    # Tampered manifest.json fails deliver even with valid lock & acceptance
+    man_p = sp.parent / "out" / "manifest.json"
+    man_obj = json.loads(man_p.read_text(encoding="utf-8"))
+    man_obj["frames"] = []
+    man_p.write_text(json.dumps(man_obj), encoding="utf-8")
+    rep_bad_man = run_gate(sp, profile="deliver", build_missing=False)
+    assert rep_bad_man["overall_passed"] is False
+    assert rep_bad_man["exit_code"] == 1
+    assert rep_bad_man["deliverables"][0]["manifest_verified"] is False
+
+
+def test_gate_cli_and_path_containment_security(tmp_path: Path, capsys, monkeypatch):
+    from pixelsmith import gate as gate_mod
+    from pixelsmith.gate import GATE_REPORT_SCHEMA, run_gate
+
+    ws = tmp_path / "cli_ws"
+    sp = _make_gate_ready_rigged_dir(ws, n_frames=12, style="smooth")
+    rep_file = ws / "VALIDATION_REPORT.md"
+
+    # CLI with --build --report --json returns 0 and emits valid JSON
+    rc_ok = cli_main([
+        "gate", str(sp), "--profile", "deliver", "--build",
+        "--report", str(rep_file), "--json",
+    ])
+    assert rc_ok == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["schema"] == GATE_REPORT_SCHEMA
+    assert payload["exit_code"] == 0
+    assert payload["overall_passed"] is True
+    assert rep_file.is_file()
+
+    # Directory target resolution on anim dir & direct scene.json target
+    rc_dir = cli_main(["gate", str(sp.parent), "--profile", "deliver"])
+    assert rc_dir == 0
+    dir_txt = capsys.readouterr().out
+    assert "PASS" in dir_txt and "PENDING_HUMAN_REVIEW" in dir_txt
+
+    # CLI compact text mode + --require-human-acceptance returns 1 cleanly
+    rc_req = cli_main(["gate", str(sp), "--profile", "deliver", "--require-human-acceptance"])
+    assert rc_req == 1
+    txt = capsys.readouterr().out
+    assert "PENDING_HUMAN_REVIEW" in txt
+    assert "FAIL" in txt
+
+    # Path containment: report_out escaping workspace root fails closed without writing
+    outside_md = tmp_path / "outside_escape.md"
+    with pytest.raises(SpecError) as exc_esc:
+        run_gate(sp, profile="deliver", build_missing=False, report_out=outside_md)
+    assert exc_esc.value.code == "path-escapes-trusted-root"
+    assert not outside_md.exists()
+
+    # Relative ../ escape on report_out fails closed
+    rel_escape = Path("..") / "outside_rel_escape.md"
+    with pytest.raises(SpecError) as exc_rel:
+        run_gate(sp, profile="deliver", build_missing=False, report_out=rel_escape)
+    assert exc_rel.value.code == "path-escapes-trusted-root"
+
+    # Symlink / junction guard on report_out fails closed
+    sym_report = ws / "sym_report.md"
+    orig_is_sym = gate_mod.is_symlink_or_junction
+    monkeypatch.setattr(gate_mod, "is_symlink_or_junction", lambda p: Path(p) == sym_report or orig_is_sym(p))
+    with pytest.raises(SpecError) as exc_sym:
+        run_gate(sp, profile="deliver", build_missing=False, report_out=sym_report)
+    assert exc_sym.value.code == "path-escapes-trusted-root"
+    assert not sym_report.exists()
+    monkeypatch.undo()
+
+    # Scene target with visual_plan + --build passes deliver, and visual_plan.json standalone check works
+    sc_ws = tmp_path / "scene_gate_ws"
+    sc_ws.mkdir()
+    bg = np.full((24, 32, 4), (40, 60, 95, 255), dtype=np.uint8)
+    _save_rgba(sc_ws / "bg.png", bg)
+    vp_sc = new_visual_plan(subject="gate_scene", canvas=[32, 24], light_dir="ambient")
+    vp_sc["planes"]["mode"] = "layered"
+    vp_sc["anatomy"]["mode"] = "not_applicable"
+    vp_sc["materials"] = {"sky": {"surface_class": "atmosphere", "palette_hex": ["#283c5f"]}}
+    (sc_ws / "visual_plan.json").write_text(json.dumps(vp_sc, indent=2), encoding="utf-8")
+    sc_p = sc_ws / "scene.json"
+    sc_p.write_text(
+        json.dumps({
+            "schema": SCENE_SCHEMA,
+            "name": "gate_scene",
+            "canvas": {"width": 32, "height": 24},
+            "frames": 1,
+            "layers": [{"id": "bg", "kind": "image", "z": 0, "source": "bg.png", "static": True}],
+        }),
+        encoding="utf-8",
+    )
+    rep_sc_ro = run_gate(sc_p, profile="deliver", build_missing=False)
+    assert rep_sc_ro["overall_passed"] is False and rep_sc_ro["exit_code"] == 1
+    assert not (sc_ws / "out").exists()
+    rep_sc_ok = run_gate(sc_ws, profile="deliver", build_missing=True)
+    assert rep_sc_ok["overall_passed"] is True and rep_sc_ok["exit_code"] == 0
+    assert rep_sc_ok["deliverables"][0]["manifest_verified"] is True
+
+    # Tampered master.pgrid without relocking fails lock check
+    mp_head, mp_sep, mp_body = (ws / "master.pgrid").read_text(encoding="utf-8").partition("---\n")
+    (ws / "master.pgrid").write_text(mp_head + mp_sep + mp_body.replace("1", "2", 1), encoding="utf-8")
+    rep_lock_bad = run_gate(sp, profile="deliver", build_missing=False)
+    assert rep_lock_bad["overall_passed"] is False
+    assert "lock-invalidated" in rep_lock_bad["deliverables"][0]["codes"]
+
+    # Work order with escaping dir_name fails closed
+    wo_bad = ws / "bad_work_order.json"
+    wo_bad.write_text(
+        json.dumps({
+            "schema": "pixelsmith-work-order/1",
+            "status": "ready",
+            "prompt": "bad escape",
+            "aseprite_policy": "local_only",
+            "deliverables": [{
+                "id": "bad_1",
+                "kind": "character_sprite",
+                "subject": "hero",
+                "dir_name": "../outside",
+                "export_scale": 1,
+                "form_mode": "volumetric_2d",
+                "animations": ["walk"],
+                "materialized": True,
+            }],
+            "questions": [],
+            "assumptions": ["test"],
+            "rules": ["test"],
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(SpecError) as exc_wo:
+        run_gate(wo_bad, profile="deliver", build_missing=False)
+    assert exc_wo.value.code in ("invalid-relative-path", "path-escapes-trusted-root")

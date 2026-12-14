@@ -47,6 +47,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.dither",
     "pixelsmith.export_layers",
     "pixelsmith.game_workflows",
+    "pixelsmith.gate",
     "pixelsmith.grid",
     "pixelsmith.inbetween",
     "pixelsmith.kinematics",
