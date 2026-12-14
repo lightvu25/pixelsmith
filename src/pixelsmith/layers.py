@@ -71,7 +71,7 @@ _LAYERS_TOP_REQ = {"schema", "anatomy", "flip_x_policy", "segments_grid", "layer
 _LAYERS_TOP_OPT = {"underpaint_contracts"}
 _LAYER_OBJ_REQ = {"id", "name", "z", "visible", "opacity"}
 _SEG_OBJ_REQ = {"part", "layer", "mirror_segment"}
-_SEG_OBJ_OPT = {"flip_reserve"}
+_SEG_OBJ_OPT = {"flip_reserve", "ephemeral_vfx"}
 _CONTRACT_REQ = {"layer", "segment", "underpaint_grid", "allowed_occluders", "expected_coverage_mask"}
 _CONTRACT_OPT = {"underpaint_segments", "candidate_regions"}
 
@@ -310,6 +310,7 @@ class SegmentDef:
     layer: str
     mirror_segment: Optional[str]
     flip_reserve: bool
+    ephemeral_vfx: bool = False
 
 
 @dataclass(frozen=True)
@@ -469,6 +470,7 @@ def load_layers(
         slayer = sobj["layer"]
         smirror = sobj["mirror_segment"]
         sreserve = sobj.get("flip_reserve", False)
+        seph = sobj.get("ephemeral_vfx", False)
         if not isinstance(spart, str) or not isinstance(slayer, str):
             raise LayerError(f"invalid-field-type: segments.{sid} part/layer", code="invalid-field-type")
         if spart not in anat.part_to_idx:
@@ -479,6 +481,8 @@ def load_layers(
             raise LayerError(f"invalid-field-type: segments.{sid}.mirror_segment", code="invalid-field-type")
         if not isinstance(sreserve, bool):
             raise LayerError(f"invalid-field-type: segments.{sid}.flip_reserve", code="invalid-field-type")
+        if not isinstance(seph, bool):
+            raise LayerError(f"invalid-field-type: segments.{sid}.ephemeral_vfx", code="invalid-field-type")
         if (spart, slayer) in seg_by_part_layer:
             raise LayerError(
                 f"duplicate-part-segment-on-layer: part {spart!r} already has segment on layer {slayer!r}",
@@ -492,6 +496,7 @@ def load_layers(
             layer=slayer,
             mirror_segment=smirror,
             flip_reserve=bool(sreserve),
+            ephemeral_vfx=bool(seph),
         )
         segments[sid] = sdef
         seg_by_part_layer[(spart, slayer)] = sdef
@@ -881,7 +886,9 @@ def _discover_f0_seam_pairs(lspec: LayersSpec) -> Tuple[Tuple[str, str, str], ..
         if len(slist) < 2:
             continue
         pdef = anat.parts[pname]
-        occ_segs = [s for s in slist if (st0.layer_segments[s.layer] == s.index).any()]
+        if pdef.ephemeral_vfx:
+            continue
+        occ_segs = [s for s in slist if not s.ephemeral_vfx and (st0.layer_segments[s.layer] == s.index).any()]
         if len(occ_segs) < 2:
             continue
         for i in range(len(occ_segs)):
@@ -1681,7 +1688,12 @@ def apply_m2_patch(
         st.layer_origin[lid] = new_orig
         st.rigid = new_rigid
         if llin is not None and op_table is not None and trace_writes:
-            is_vfx = ("vfx" in lid.lower()) or ("smear" in lid.lower())
+            is_vfx = (
+                ("vfx" in lid.lower())
+                or ("smear" in lid.lower())
+                or bool(target_seg is not None and target_seg.ephemeral_vfx)
+                or bool(active_own is not None and anat.parts[active_own].ephemeral_vfx)
+            )
             did_reown = bool(active_reown and len(direct_non_bij) >= 2)
             eff_kind = "vfx_smear" if is_vfx else (f"{op_kind}:reown" if did_reown else op_kind)
             oid = op_table.record(
@@ -3065,10 +3077,22 @@ def _eval_m2_frame_core(
                             _warn("forbidden-contact", f"{prefix}: {u!r} ({lu}) makes forbidden contact with {v!r} ({lv}) at {x_vis[0]}.", x_vis)
 
     # Depth-unshielded topology check G_k(u, c_u)
+    eph_seg_idxs = {s.index for s in lspec.segments.values() if s.ephemeral_vfx}
     for u, udef in anat.parts.items():
-        if not v_nodes_by_part[u] or _m2_active_complete_occlusion(u, st, union_masks, lspec, fid, is_f0):
+        if udef.ephemeral_vfx or anat.parts[st.sigma[u]].ephemeral_vfx:
             continue
-        nodes_u = set(v_nodes_by_part[u])
+        u_nodes = (
+            {
+                (lid, px, py)
+                for (lid, px, py) in v_nodes_by_part[u]
+                if int(st.layer_segments[lid][py, px]) not in eph_seg_idxs
+            }
+            if eph_seg_idxs
+            else set(v_nodes_by_part[u])
+        )
+        if not u_nodes or _m2_active_complete_occlusion(u, st, union_masks, lspec, fid, is_f0):
+            continue
+        nodes_u = set(u_nodes)
         bridge_masks: Optional[Dict[str, np.ndarray]] = None
         if u in valid_occ_bridges_topo:
             bridge_masks = {}
@@ -3092,7 +3116,7 @@ def _eval_m2_frame_core(
         )
         limit = 1 if udef.topology_mode == "single" else udef.max_components
         if n_comp > limit:
-            c_pts = [(x, y) for _l, x, y in sorted(v_nodes_by_part[u], key=lambda t: (t[2], t[1]))]
+            c_pts = [(x, y) for _l, x, y in sorted(u_nodes, key=lambda t: (t[2], t[1]))]
             _warn("topology-change", f"{prefix}: {u!r} has {n_comp} depth-unshielded components (max {limit}).", c_pts)
 
 
@@ -3132,8 +3156,13 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
 
     # Precompute Frame-0 enclosed holes via union + per-layer ValidInteriorSupport_0
     st0 = states_by_id["master"]
+    eph_seg_list = [s.index for s in lspec.segments.values() if s.ephemeral_vfx]
     h0_by_canon: Dict[str, List[Set[Tuple[int, int]]]] = {}
     for pname, pdef in anat.parts.items():
+        pname_segs = [s for s in lspec.segments.values() if s.part == pname]
+        if pdef.ephemeral_vfx or (pname_segs and all(s.ephemeral_vfx for s in pname_segs)):
+            h0_by_canon[pname] = []
+            continue
         m0_hole = lspec.m0_vis_union[pname] | _m2_valid_interior_support(pname, st0, lspec, frames[0].spec.id, True)
         h0_by_canon[pname] = _extract_enclosed_holes(m0_hole, pdef.connectivity)
 
@@ -3203,8 +3232,19 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
             # part-area-drift & new-part-hole (on M^union_F)
             for u, udef in anat.parts.items():
                 u0 = st.sigma[u]
-                mu = union_f[u]
-                a0 = int(lspec.m0_vis_union[u0].sum())
+                if udef.ephemeral_vfx or anat.parts[u0].ephemeral_vfx:
+                    continue
+                if eph_seg_list:
+                    mu = np.zeros((h, w), dtype=bool)
+                    m0_u = np.zeros((h, w), dtype=bool)
+                    u0_idx = anat.part_to_idx[u0]
+                    for ldef in lspec.vis_layers_desc:
+                        mu |= (st.layer_parts[ldef.id] == udef.index) & (~np.isin(st.layer_segments[ldef.id], eph_seg_list))
+                        m0_u |= (st0.layer_parts[ldef.id] == u0_idx) & (~np.isin(st0.layer_segments[ldef.id], eph_seg_list))
+                else:
+                    mu = union_f[u]
+                    m0_u = lspec.m0_vis_union[u0]
+                a0 = int(m0_u.sum())
                 af = int(mu.sum())
                 tol = anat.parts[u0].area_tolerance
                 if tol is not None and a0 > 0 and not _m2_active_complete_occlusion(u, st, union_f, lspec, fid, False):

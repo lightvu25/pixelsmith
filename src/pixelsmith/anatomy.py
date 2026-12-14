@@ -92,7 +92,7 @@ _ANAT_TOP_REQ = {"schema", "master", "parts_grid", "handedness", "parts", "joint
 _ANAT_TOP_OPT = {"groups", "overlaps", "separations", "occlusions", "cavities"}
 _ANAT_GROUP_KEYS = {"members"}
 _ANAT_PART_REQ = {"parent", "topology", "connectivity"}
-_ANAT_PART_OPT = {"mirror_of", "is_attachment_unit", "area_tolerance", "forbidden_contacts", "allowed_contacts"}
+_ANAT_PART_OPT = {"mirror_of", "is_attachment_unit", "area_tolerance", "forbidden_contacts", "allowed_contacts", "ephemeral_vfx"}
 _ANAT_JOINT_REQ = {"child", "connectivity", "min_contact_edges"}
 _ANAT_JOINT_OPT = {"anchor_box", "allowed_contact", "pin_policy"}
 _ANAT_PIN_REQ = {"mode"}
@@ -526,6 +526,7 @@ class PartDef:
     area_tolerance: Optional[float]
     forbidden_contacts: Tuple[str, ...]
     allowed_contacts: Tuple[str, ...]
+    ephemeral_vfx: bool = False
 
 
 @dataclass(frozen=True)
@@ -785,6 +786,15 @@ def load_anatomy(
         if not isinstance(is_att, bool):
             raise AnatomyError(f"invalid-field-type: parts.{pid}.is_attachment_unit", code="invalid-field-type")
 
+        eph_vfx = pobj.get("ephemeral_vfx", False)
+        if not isinstance(eph_vfx, bool):
+            raise AnatomyError(f"invalid-field-type: parts.{pid}.ephemeral_vfx", code="invalid-field-type")
+        if eph_vfx and parent is not None:
+            raise AnatomyError(
+                f"invalid-spec-field: parts.{pid}.ephemeral_vfx=true requires parent=null",
+                code="invalid-spec-field",
+            )
+
         conn = pobj["connectivity"]
         if not is_int_strict(conn) or conn not in (4, 8):
             raise AnatomyError(f"invalid-field-type: parts.{pid}.connectivity={conn!r}", code="invalid-field-type")
@@ -845,6 +855,7 @@ def load_anatomy(
             area_tolerance=area_tol,
             forbidden_contacts=tuple(forb_raw),
             allowed_contacts=tuple(allow_raw),
+            ephemeral_vfx=eph_vfx,
         )
 
     # Parent DAG acyclicity check
@@ -956,6 +967,7 @@ def load_anatomy(
         v_allow = set().union(*(_expand_local_ref(r, "allow") for r in vdef.allowed_contacts)) if vdef.allowed_contacts else set()
         if (
             udef.is_attachment_unit != vdef.is_attachment_unit
+            or udef.ephemeral_vfx != vdef.ephemeral_vfx
             or udef.connectivity != vdef.connectivity
             or udef.topology_mode != vdef.topology_mode
             or udef.max_components != vdef.max_components
@@ -1858,6 +1870,26 @@ def apply_m1_patch(
                 }
             )
 
+    def _record_paint_trace(
+        op_kind: str,
+        cmd_str: str,
+        t_acc: Optional[List[Tuple[int, int, int, int, bool]]],
+        lineno: int,
+    ) -> None:
+        if lin is not None and op_table is not None and t_acc:
+            own_name = anat.part_names[active_own] if active_own is not None else None
+            is_vfx = bool(own_name is not None and anat.parts[own_name].ephemeral_vfx)
+            oid = op_table.record(
+                frame_id=cur_frame_id,
+                source_file=source_file,
+                line_no=lineno,
+                op_kind="vfx_smear" if is_vfx else op_kind,
+                canonical_cmd=cmd_str,
+                part=own_name,
+                affected_px=len(t_acc),
+            )
+            lin.apply_paint_cells(t_acc, oid, vfx_smear=is_vfx)
+
     while i < len(lines):
         lineno = i + 1
         raw = lines[i].rstrip("\r")
@@ -1908,14 +1940,7 @@ def apply_m1_patch(
             u_acc: List[Tuple[int, int]] = []
             t_acc: Optional[List[Tuple[int, int, int, int, bool]]] = [] if lin is not None else None
             _paint_cell(x, y, col, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="set", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("set", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1939,14 +1964,7 @@ def apply_m1_patch(
             for py in range(y, y + bh):
                 for px in range(x, x + bw):
                     _paint_cell(px, py, col, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="fill", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("fill", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1995,14 +2013,7 @@ def apply_m1_patch(
                     bv = int(block[dy_r, dx_r])
                     if bv >= 0:  # '.' (-1) and '~' (-2) are strict no-ops on 'at'
                         _paint_cell(x + dx_r, y + dy_r, bv, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="at", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("at", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -3208,6 +3219,8 @@ def _eval_contacts_and_structure_for_frame(
 
     # Topology check
     for u, udef in anat.parts.items():
+        if udef.ephemeral_vfx or anat.parts[st.sigma[u]].ephemeral_vfx:
+            continue
         mu = part_masks[u]
         if not mu.any():
             continue
@@ -3254,6 +3267,9 @@ def lint_anatomy_frames(
     # Precompute Frame-0 enclosed holes per canonical part using ValidInteriorSupport_0
     h0_by_canon: Dict[str, List[Set[Tuple[int, int]]]] = {}
     for pname, pdef in anat.parts.items():
+        if pdef.ephemeral_vfx:
+            h0_by_canon[pname] = []
+            continue
         m0_hole = m0_masks[pname] | _valid_interior_support_mask(pname, states_by_id["master"], anat, frames[0].spec.id, True)
         h0_by_canon[pname] = _extract_enclosed_holes(m0_hole, pdef.connectivity)
 
@@ -3317,6 +3333,8 @@ def lint_anatomy_frames(
         # part-area-drift & new-part-hole
         for u, udef in anat.parts.items():
             u0 = st.sigma[u]
+            if udef.ephemeral_vfx or anat.parts[u0].ephemeral_vfx:
+                continue
             mu = st.part_grid == udef.index
             a0 = int(m0_masks[u0].sum())
             af = int(mu.sum())
