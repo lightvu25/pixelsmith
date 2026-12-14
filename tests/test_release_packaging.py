@@ -164,6 +164,16 @@ def test_release_workflow_depends_on_ci_and_guards_publish():
     assert "--expect-tag" in rel_yml
     assert "sha256sum -c SHA256SUMS.txt" in rel_yml
 
+    _, publish_section = rel_yml.split("\n  publish:\n", 1)
+    assert "uses: actions/checkout@v4" in publish_section
+    assert "uses: actions/download-artifact@v4" in publish_section
+    assert publish_section.index("uses: actions/checkout@v4") < publish_section.index("uses: actions/download-artifact@v4")
+    assert "GH_REPO: ${{ github.repository }}" in publish_section
+    assert 'gh release view "$TAG" --repo "$GH_REPO"' in publish_section
+    assert 'gh release upload "$TAG" dist/release/* --repo "$GH_REPO" --clobber' in publish_section
+    assert 'gh release create "$TAG" dist/release/*' in publish_section
+    assert '--repo "$GH_REPO"' in publish_section
+
 
 def test_skill_zip_handles_crlf_checkout_cross_platform(tmp_path: Path):
     """Ubuntu LF skill ZIP must verify cleanly against a Windows CRLF git checkout and stay tamper-sensitive."""
