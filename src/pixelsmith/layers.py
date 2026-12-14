@@ -358,6 +358,10 @@ class LayersSpec:
     def height(self) -> int:
         return self.anatomy_spec.height
 
+    @property
+    def layer_ids(self) -> Tuple[str, ...]:
+        return tuple(ld.id for ld in self.layers)
+
     def mirror_seg_name(self, seg_id: str) -> str:
         ms = self.segments[seg_id].mirror_segment
         return ms if ms is not None else seg_id
@@ -1485,6 +1489,7 @@ _RE_COPY = re.compile(rf"^copy\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+to
 _RE_SHIFT = re.compile(rf"^shift\s+{_INT}{_SEP}{_INT}(.*)$")
 _RE_SET = re.compile(rf"^set\s+{_INT}{_SEP}{_INT}\s+(\S)(.*)$")
 _RE_FILL = re.compile(rf"^fill\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+(\S)(.*)$")
+_RE_DEFORM_CLEAR = re.compile(rf"^deform_clear\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}(.*)$")
 _RE_REPLACE = re.compile(r"^replace\s+(\S)\s+(\S)(.*)$")
 _RE_FLIP = re.compile(r"^flip\s+x(.*)$")
 _RE_OWN = re.compile(rf"^own\s+{_ID}(.*)$")
@@ -1609,6 +1614,8 @@ def apply_m2_patch(
         lineno: int,
         op_kind: str = "paint",
         canonical_cmd: str = "",
+        local_deform: bool = False,
+        part_override: Optional[str] = None,
     ) -> None:
         # Pre-check ownership & reserve guards BEFORE mutating any array (Finding E)
         has_opaque = any(col >= 0 for _, _, col in writes)
@@ -1728,21 +1735,38 @@ def apply_m2_patch(
         st.layer_origin[lid] = new_orig
         st.rigid = new_rigid
         if llin is not None and op_table is not None and trace_writes:
-            is_vfx = (
+            is_deform_clear = op_kind == "deform_clear"
+            is_vfx = (not is_deform_clear) and (
                 ("vfx" in lid.lower())
                 or ("smear" in lid.lower())
                 or bool(target_seg is not None and target_seg.ephemeral_vfx)
                 or bool(active_own is not None and anat.parts[active_own].ephemeral_vfx)
             )
-            did_reown = bool(active_reown and len(direct_non_bij) >= 2)
-            eff_kind = "vfx_smear" if is_vfx else (f"{op_kind}:reown" if did_reown else op_kind)
+            did_reown = (not is_deform_clear) and bool(active_reown and len(direct_non_bij) >= 2)
+            if is_deform_clear:
+                eff_kind = "deform_clear"
+                part_rec = part_override
+            elif is_vfx:
+                eff_kind = "vfx_smear"
+                part_rec = active_own
+            else:
+                eff_kind = f"{op_kind}:deform" if local_deform else op_kind
+                if did_reown:
+                    eff_kind = f"{eff_kind}:reown"
+                part_rec = active_own
             oid = op_table.record(
                 frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
                 op_kind=eff_kind,
                 canonical_cmd=canonical_cmd or op_kind,
-                layer=lid, part=active_own, affected_px=len(trace_writes),
+                layer=lid, part=part_rec, affected_px=len(trace_writes),
             )
-            llin[lid].apply_paint_cells(trace_writes, oid, vfx_smear=is_vfx, layer_idx=layer_idx_by_id[lid])
+            llin[lid].apply_paint_cells(
+                trace_writes,
+                oid,
+                vfx_smear=is_vfx,
+                local_deform=(local_deform and not is_vfx and not is_deform_clear),
+                layer_idx=layer_idx_by_id[lid],
+            )
         _emit_unowned_warns(unowned_coords, lineno)
 
     while i < len(lines):
@@ -1841,21 +1865,109 @@ def apply_m2_patch(
             if active_layer is None:
                 raise _perr(lineno, "unscoped-coord-op-in-multilayer", "'fill' requires active 'layer <id>' in M2 mode")
             x, y, bw, bh, ch, rest = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5), m.group(6)
-            if rest.strip():
+            if rest and not rest[0].isspace():
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on fill: {rest!r}")
+            flags = rest.strip().split() if rest.strip() else []
+            if any(f != "--deform" for f in flags):
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on fill: {rest!r}")
             _check_box(x, y, bw, bh, w, h, lineno, "fill", "rect-out-of-bounds")
             col = _check_color(ch, n_pal, lineno)
             writes = [(px, py, col) for py in range(y, y + bh) for px in range(x, x + bw)]
-            _stage_pixel_local_writes(active_layer, writes, lineno, op_kind="fill", canonical_cmd=cmd)
+            _stage_pixel_local_writes(
+                active_layer,
+                writes,
+                lineno,
+                op_kind="fill",
+                canonical_cmd=cmd,
+                local_deform=("--deform" in flags),
+            )
             commands += 1
             continue
+
+        m = _RE_DEFORM_CLEAR.match(cmd)
+        if m:
+            x, y, bw, bh, rest = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)), m.group(5)
+            if rest and not rest[0].isspace():
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on deform_clear: {rest!r}")
+            toks = rest.strip().split() if rest.strip() else []
+            exp_layer: Optional[str] = None
+            exp_seg: Optional[str] = None
+            t_idx = 0
+            while t_idx < len(toks):
+                tk = toks[t_idx]
+                if tk == "layer":
+                    if t_idx + 1 >= len(toks):
+                        raise _perr(lineno, "invalid-patch-syntax", "deform_clear 'layer' requires an identifier")
+                    if exp_layer is not None:
+                        raise _perr(lineno, "invalid-patch-syntax", "duplicate 'layer' on deform_clear")
+                    exp_layer = toks[t_idx + 1]
+                    t_idx += 2
+                elif tk == "segment":
+                    if t_idx + 1 >= len(toks):
+                        raise _perr(lineno, "invalid-patch-syntax", "deform_clear 'segment' requires an identifier")
+                    if exp_seg is not None:
+                        raise _perr(lineno, "invalid-patch-syntax", "duplicate 'segment' on deform_clear")
+                    exp_seg = toks[t_idx + 1]
+                    t_idx += 2
+                else:
+                    raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {tk!r} on deform_clear")
+            _check_box(x, y, bw, bh, w, h, lineno, "deform_clear", "rect-out-of-bounds")
+            if exp_layer is not None and exp_layer not in lspec.layers_by_id:
+                raise _perr(lineno, "unknown-layer-in-patch", f"unknown layer {exp_layer!r}")
+            target_seg_idx: Optional[int] = None
+            part_for_rec: Optional[str] = None
+            if exp_seg is not None:
+                if exp_seg not in lspec.segments:
+                    raise _perr(lineno, "unknown-reference-id", f"unknown segment {exp_seg!r}")
+                sdef_dc = lspec.segments[exp_seg]
+                if exp_layer is not None and sdef_dc.layer != exp_layer:
+                    raise _perr(
+                        lineno,
+                        "part-not-on-layer",
+                        f"segment {exp_seg!r} is on layer {sdef_dc.layer!r}, not {exp_layer!r}",
+                    )
+                target_lid = sdef_dc.layer
+                target_seg_idx = sdef_dc.index
+                part_for_rec = sdef_dc.part
+            else:
+                target_lid = exp_layer if exp_layer is not None else active_layer
+                if target_lid is None:
+                    raise _perr(
+                        lineno,
+                        "unscoped-coord-op-in-multilayer",
+                        "'deform_clear' requires active 'layer <id>' or explicit 'layer'/'segment' target",
+                    )
+            c_dc = st.layer_colors[target_lid]
+            s_dc = st.layer_segments[target_lid]
+            dc_writes: List[Tuple[int, int, int]] = [
+                (px, py, TRANSPARENT)
+                for py in range(y, y + bh)
+                for px in range(x, x + bw)
+                if int(c_dc[py, px]) >= 0 and (target_seg_idx is None or int(s_dc[py, px]) == target_seg_idx)
+            ]
+            if dc_writes:
+                _stage_pixel_local_writes(
+                    target_lid,
+                    dc_writes,
+                    lineno,
+                    op_kind="deform_clear",
+                    canonical_cmd=cmd,
+                    part_override=part_for_rec,
+                )
+            commands += 1
+            continue
+        if cmd.startswith("deform_clear"):
+            raise _perr(lineno, "invalid-patch-syntax", f"invalid deform_clear syntax {cmd!r}")
 
         m = _RE_AT.match(cmd)
         if m:
             if active_layer is None:
                 raise _perr(lineno, "unscoped-coord-op-in-multilayer", "'at' requires active 'layer <id>' in M2 mode")
             x, y, rest = int(m.group(1)), int(m.group(2)), m.group(3)
-            if rest.strip():
+            if rest and not rest[0].isspace():
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on at: {rest!r}")
+            flags = rest.strip().split() if rest.strip() else []
+            if any(f != "--deform" for f in flags):
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected trailing tokens on at: {rest!r}")
             rows: List[str] = []
             while i < len(lines):
@@ -1883,7 +1995,14 @@ def apply_m2_patch(
                 for dx_r in range(rw)
                 if block[dy_r][dx_r] >= 0
             ]
-            _stage_pixel_local_writes(active_layer, writes, lineno, op_kind="at", canonical_cmd=cmd)
+            _stage_pixel_local_writes(
+                active_layer,
+                writes,
+                lineno,
+                op_kind="at",
+                canonical_cmd=cmd,
+                local_deform=("--deform" in flags),
+            )
             commands += 1
             continue
 

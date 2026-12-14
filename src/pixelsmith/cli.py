@@ -100,7 +100,14 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
-from .rig25d import ARCHETYPES, Rig25DError, init_rig25d, validate_rig25d
+from .rig25d import (
+    ARCHETYPES,
+    Rig25DError,
+    _assert_safe_path_components,
+    draft_rig25d_animation,
+    init_rig25d,
+    validate_rig25d,
+)
 from .spec_compiler import (
     compile_prompt_to_work_order,
     format_work_order_summary,
@@ -1857,6 +1864,9 @@ def cmd_gate(a: argparse.Namespace) -> int:
 
 def cmd_rig_init(a: argparse.Namespace) -> int:
     out_p = Path(a.out)
+    _assert_safe_path_components(out_p)
+    if out_p.is_dir():
+        raise Rig25DError(f"output path {out_p} is a directory", code="invalid-relative-path")
     if out_p.exists() and not a.force:
         raise Rig25DError(f"{out_p} already exists (use --force to overwrite)", code="existing-file")
     pal = load_palette(a.palette) if a.palette else None
@@ -1873,8 +1883,11 @@ def cmd_rig_init(a: argparse.Namespace) -> int:
 
 def cmd_rig_check(a: argparse.Namespace) -> int:
     p = Path(a.rig)
-    if not p.is_file():
+    _assert_safe_path_components(p)
+    if not p.exists():
         raise FileNotFoundError(f"rig file not found: {p}")
+    if not p.is_file():
+        raise Rig25DError(f"rig path is not a file: {p}", code="invalid-relative-path")
     raw = json.loads(p.read_text(encoding="utf-8"))
     rep = validate_rig25d(raw)
     if a.json:
@@ -1892,6 +1905,18 @@ def cmd_rig_check(a: argparse.Namespace) -> int:
                     f"{d['reachability_state']} residual={res_s}"
                 )
     return 0 if rep["ik_ok"] else 1
+
+
+def cmd_rig_draft(a: argparse.Namespace) -> int:
+    rep = draft_rig25d_animation(a.rig, action=a.action, out_dir=a.out, frames=a.frames)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}, "
+            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+        )
+    return 0
 
 
 # ------------------------------------------------------------------ parser
@@ -2484,6 +2509,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("rig", help="path to rig25d JSON")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_check)
+
+    x = rgs.add_parser("draft", help="rasterize a 2.5D rig action into an editable M2 project")
+    x.add_argument("rig", help="path to rig25d JSON")
+    x.add_argument("--action", required=True, help="action name in rig.actions")
+    x.add_argument("--out", required=True, help="output M2 animation directory")
+    x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_rig_draft)
     return p
 
 

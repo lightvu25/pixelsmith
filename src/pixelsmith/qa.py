@@ -384,8 +384,10 @@ def check_grip_contracts(
     frame_id: str = "master",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Tier-2: Validate weapon/prop grip contact beyond 1px corner touch."""
-    if not grip_contracts:
+    if grip_contracts is None:
         return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no grip_contracts declared"}]
+    if len(grip_contracts) == 0:
+        return [], []
     if part_grid is None or part_names is None:
         return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no anatomy parts grid"}]
 
@@ -1197,8 +1199,14 @@ def evaluate_anim_qa(
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
             # 1) Isolated PATCH_PAINT / PATCH_COPY painted via set/at onto a rigged or rigidly-displaced frame
             # Catches 1-4px stray clusters AND disconnected 5-24px stray blobs (no arbitrary <=6px total cap).
+            # Excludes ephemeral VFX and explicit `--deform` (`LINEAGE_LOCAL_DEFORM = 10`).
             eph_mask_cur = ephemeral_vfx_mask(rf, spec)
-            paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY)) & (~eph_mask_cur)
+            paint_mask = (
+                op
+                & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
+                & (cls != LINEAGE_LOCAL_DEFORM)
+                & (~eph_mask_cur)
+            )
             if has_rig_or_disp and paint_mask.any():
                 p_comps = connected_components_mask(paint_mask, 8)
                 tiny_paints: List[Tuple[int, int]] = []
@@ -1224,7 +1232,8 @@ def evaluate_anim_qa(
                         "message": f"frame ({fid}): {len(tiny_paints)} isolated painted pixel(s) at {tiny_paints[:6]} via {op_ref}.",
                     })
 
-            # 2) Isolated stationary erase (erased by set/fill/replace, NOT by move/move_part/shift or vfx_clear on VFX pixels)
+            # 2) Isolated stationary erase (erased by standard set/fill/replace, NOT by move/move_part/shift,
+            # vfx_clear on VFX pixels, or explicit deform_clear / fill:deform segment swap clears)
             erased = (~op) & (base_rf.grid.data >= 0)
             if has_rig_or_disp and erased.any() and op_table is not None:
                 base_lin = _frame_composite_lineage(base_rf)
