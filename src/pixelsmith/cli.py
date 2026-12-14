@@ -103,7 +103,15 @@ from .spec_compiler import (
     format_work_order_summary,
     resolve_work_order,
 )
-from .templates import MOTION_LAYER_PROFILES, STYLE_HELP, TEMPLATES, init_motion_plan_for_spec, list_templates, scaffold
+from .templates import (
+    MOTION_LAYER_PROFILES,
+    PRODUCTION_MIN_FRAMES,
+    STYLE_HELP,
+    TEMPLATES,
+    init_motion_plan_for_spec,
+    list_templates,
+    scaffold,
+)
 from .visual_plan import (
     VisualPlanError,
     format_visual_plan,
@@ -474,18 +482,20 @@ def cmd_patch(a: argparse.Namespace) -> int:
 
 def cmd_anim_new(a: argparse.Namespace) -> int:
     st = _load_style(a.style_file) if a.style_file else None
-    b = briefmod.effective(briefmod.apply_style(briefmod.load_brief(a.brief), st)) if a.brief else None
+    raw_b = briefmod.load_brief(a.brief) if a.brief else None
+    b = briefmod.effective(briefmod.apply_style(raw_b, st)) if raw_b is not None else None
     anim = b["animation"] if b else {}
     template = a.template or anim.get("type") or "idle"
     style = a.style or anim.get("style") or "smooth"
     playback = a.playback or (anim.get("playback") if b else None)
     frames = a.frames if a.frames is not None else anim.get("frames")
-    inbetweens = a.inbetweens if a.inbetweens is not None else (anim.get("inbetweens") if style == "smooth" else None)
+    brief_inb = raw_b["animation"].get("inbetweens") if raw_b else None
+    inbetweens = a.inbetweens if a.inbetweens is not None else (brief_inb if style in ("smooth", "snappy") else None)
     ppu = a.ppu or (b["general"].get("ppu") if b else None) or (int(st["ppu"]) if st and st.get("ppu") else None) or 16
     fps = anim.get("fps") if b else None
     anchor = "none" if (b and b["guidance"].get("camera_view") == "top-down") else None
-    if template != "custom":
-        frames = None  # fixed by the template
+    role = b.get("asset_role") if b else None
+    with_contracts = bool(getattr(a, "with_contracts", False))
     spec = scaffold(
         a.name,
         template,
@@ -498,14 +508,17 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         playback=playback,
         fps=fps,
         anchor=anchor,
+        role=role,
+        with_contracts=with_contracts,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
     fps_note = f" (constant {fps} fps: disabled uniform-timing and no-ease checks)" if fps else ""
+    contracts_note = " + choreography/motion_plan" if with_contracts else ""
     _print(
         f"wrote {Path(a.out) / 'spec.json'}: {template}, {style} style, {keys} key frames"
         + (f" + {between} in-betweens" if between else "")
-        + f"{fps_note}. Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
+        + f"{contracts_note}{fps_note}. Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
     )
     return 0
 
@@ -513,7 +526,8 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
 def cmd_anim_templates(a: argparse.Namespace) -> int:
     for name in sorted(TEMPLATES):
         t = TEMPLATES[name]
-        _print(f"{name} ({len(t['frames'])} frames): {t['description']}")
+        prod_min = PRODUCTION_MIN_FRAMES.get(name, 12)
+        _print(f"{name} ({len(t['frames'])} keys, {prod_min}+ prod): {t['description']}")
     _print("custom (N frames): blank template; pass --frames N")
     _print("")
     _print("styles (--style):")
@@ -1916,13 +1930,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--template", choices=list_templates(), help="animation type (default: from --brief, else idle)")
     x.add_argument("--style", choices=list(STYLE_HELP), help="sketch | limited | smooth | snappy (default: smooth)")
     x.add_argument("--playback", choices=["loop", "once", "pingpong"], help="default: the template's own")
-    x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth style only (default 1)")
+    x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth/snappy styles (default: auto 12+ frames)")
     x.add_argument("--brief", help="brief.json to take type, style, playback, fps, camera and ppu from")
     x.add_argument("--style-file", help="style.json (or folder) supplying fallback ppu")
     x.add_argument("--master", required=True, help="the approved master sprite (.pgrid)")
     x.add_argument("--out", required=True, help="output folder for spec.json and patches")
-    x.add_argument("--frames", type=int, help="frame count (custom template only)")
+    x.add_argument("--frames", type=int, help="target total frame count (distributes in-betweens when >= key poses)")
     x.add_argument("--ppu", type=int, help="Unity pixels per unit (default: from --brief, else 16)")
+    x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")

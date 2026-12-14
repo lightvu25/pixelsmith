@@ -341,15 +341,31 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
     elif spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
         from .motion_plan import load_motion_plan
 
-        w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        if workspace_root is not None:
+            w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        else:
+            try:
+                w_root = establish_trusted_workspace_root(p, err_cls=SpecError)
+            except SpecError as exc:
+                if exc.code != "untrusted-workspace-root":
+                    raise
+                # Standalone flat spec outside a .git/pyproject.toml repo: contain contracts within spec.dir.
+                w_root = p.resolve(strict=True).parent
         _res_sp, res_dir_flat = verify_entry_contained(p, w_root, err_cls=SpecError)
-        master_p_flat = resolve_contained_file(res_dir_flat, spec.master, w_root, w_root, max_leading_up=2, err_cls=SpecError)
-        flat_root = master_p_flat.parent.resolve(strict=True)
+        flat_root = res_dir_flat
+        try:
+            master_p_flat = resolve_contained_file(res_dir_flat, spec.master, w_root, w_root, max_leading_up=2, err_cls=SpecError)
+            flat_root = master_p_flat.parent.resolve(strict=True)
+        except SpecError:
+            if workspace_root is not None:
+                raise
+        bound_root = flat_root if res_dir_flat.is_relative_to(flat_root) else res_dir_flat
+        max_up = 2 if w_root != res_dir_flat else 0
         for fs in frames:
             if fs.override_patch is not None:
-                resolve_contained_file(res_dir_flat, fs.override_patch, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
+                resolve_contained_file(res_dir_flat, fs.override_patch, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
         if spec.motion_plan is not None:
-            mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
+            mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
             vp_obj = None
             vp_cand = flat_root / "visual_plan.json"
             if vp_cand.is_file():

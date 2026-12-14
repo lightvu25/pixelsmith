@@ -86,7 +86,7 @@ def test_every_template_and_style_scaffolds_a_loadable_spec(tmp_path, block_mast
     assert frames[0].spec.kind == "key"
     assert all(f.empty_patch for f in frames[1:])  # stubs are detectable
     has_between = any(f["kind"] == "inbetween" for f in spec["frames"])
-    assert has_between == (style == "smooth")
+    assert has_between == (style in ("smooth", "snappy"))
 
 
 def test_smooth_inserts_inbetweens_that_close_the_loop(tmp_path, block_master):
@@ -106,7 +106,8 @@ def test_smooth_inserts_inbetweens_that_close_the_loop(tmp_path, block_master):
 def test_one_shot_animation_has_no_closing_inbetween(tmp_path, block_master):
     spec = scaffold("a", "attack", str(block_master), str(tmp_path / "a"), style="smooth")
     assert spec["frames"][-1]["kind"] == "key"  # attack does not loop
-    assert len([f for f in spec["frames"] if f["kind"] == "inbetween"]) == len(TEMPLATES["attack"]["frames"]) - 1
+    assert len(spec["frames"]) == 12
+    assert len([f for f in spec["frames"] if f["kind"] == "inbetween"]) == 12 - len(TEMPLATES["attack"]["frames"])
 
 
 def test_two_inbetweens_and_pingpong(tmp_path, block_master):
@@ -123,14 +124,19 @@ def test_style_timing_changes(tmp_path, block_master):
     sketch = scaffold("b", "attack", str(block_master), str(tmp_path / "b"), style="sketch")["frames"]
     snappy = scaffold("c", "attack", str(block_master), str(tmp_path / "c"), style="snappy")["frames"]
     assert all(s["duration_ms"] >= 120 for s in sketch)
-    hit = next(i for i, f in enumerate(base) if f.get("events"))
-    assert snappy[hit]["duration_ms"] > base[hit]["duration_ms"]  # hit-stop on the strike
+    hit_base = next(f for f in base if f.get("events"))
+    hit_snappy = next(f for f in snappy if f.get("events"))
+    assert hit_snappy["duration_ms"] > hit_base["duration_ms"]  # hit-stop on the strike
     assert snappy[0]["duration_ms"] < base[0]["duration_ms"]  # quicker elsewhere
 
 
 def test_bad_scaffold_arguments(tmp_path, block_master):
-    with pytest.raises(ValueError, match="only scaffolded for the 'smooth'"):
+    with pytest.raises(ValueError, match="smooth.*snappy"):
         scaffold("x", "idle", str(block_master), str(tmp_path / "x"), style="limited", inbetweens=1)
+    with pytest.raises(ValueError, match="smooth.*snappy"):
+        scaffold("x2", "idle", str(block_master), str(tmp_path / "x2"), style="sketch", inbetweens=1)
+    sn = scaffold("xs", "idle", str(block_master), str(tmp_path / "xs"), style="snappy", inbetweens=1)
+    assert any(f["kind"] == "inbetween" for f in sn["frames"])
     with pytest.raises(ValueError, match="unknown style"):
         scaffold("x", "idle", str(block_master), str(tmp_path / "y"), style="wobbly")
     with pytest.raises(ValueError, match="playback"):
@@ -140,7 +146,9 @@ def test_bad_scaffold_arguments(tmp_path, block_master):
 def test_custom_template_frame_count(tmp_path, block_master):
     spec = scaffold("c", "custom", str(block_master), str(tmp_path / "c"), frames=7, style="limited")
     assert len(spec["frames"]) == 7
-    with pytest.raises(ValueError, match="fixed"):
+    spec_w12 = scaffold("w12", "walk", str(block_master), str(tmp_path / "w12"), frames=12)
+    assert len(spec_w12["frames"]) == 12
+    with pytest.raises(ValueError, match="at least 6 key poses"):
         scaffold("w", "walk", str(block_master), str(tmp_path / "w"), frames=3)
 
 
