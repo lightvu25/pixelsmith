@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -18,7 +19,7 @@ from .anatomy import (
     verify_entry_contained,
 )
 from .anim import load_spec, resolve_frames
-from .export_layers import open_isolated_export_session, png_bytes
+from .export_layers import png_bytes
 from .normal_map import synthesize_normal_map_2d, verify_normal_map_parity
 from .palette import parse_hex
 
@@ -396,9 +397,8 @@ def build_showcase(
         contact_arr[rr * canvas_h : (rr + 1) * canvas_h, cc * canvas_w : (cc + 1) * canvas_w] = tile
     contact_raw = png_bytes(Image.fromarray(contact_arr, mode="RGB"))
 
-    with open_isolated_export_session(out_p) as session:
-        session.write_atomic_bytes((), f"{stem}.gif", gif_raw)
-        session.write_atomic_bytes((), f"{stem}_contact.png", contact_raw)
+    _write_atomic_contained(out_abs, f"{stem}.gif", gif_raw, w_root)
+    _write_atomic_contained(out_abs, f"{stem}_contact.png", contact_raw, w_root)
 
     return {
         "name": stem,
@@ -411,6 +411,44 @@ def build_showcase(
         "gif": str(out_p / f"{stem}.gif"),
         "contact": str(out_p / f"{stem}_contact.png"),
     }
+
+
+def _write_atomic_contained(out_dir: Path, filename: str, data: bytes, w_root: Path) -> Path:
+    """Atomically write a single file inside `out_dir` without disturbing sibling files, rejecting symlinks."""
+    _assert_no_symlink_chain(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    res_dir = out_dir.resolve(strict=True)
+    if is_symlink_or_junction(out_dir) or not res_dir.is_relative_to(w_root):
+        raise SpecError(
+            f"path-escapes-trusted-root: output dir {out_dir} escapes trusted root {w_root}",
+            code="path-escapes-trusted-root",
+        )
+    dst = res_dir / filename
+    if is_symlink_or_junction(dst):
+        raise SpecError(
+            f"path-escapes-trusted-root: symlink/junction target {dst}",
+            code="path-escapes-trusted-root",
+        )
+    fd, tmp_name = tempfile.mkstemp(dir=str(res_dir), prefix=f".{filename}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if is_symlink_or_junction(dst):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction target {dst}",
+                code="path-escapes-trusted-root",
+            )
+        os.replace(tmp_path, dst)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return dst
 
 
 def _dominant_perimeter_rgb(band_rgb: np.ndarray) -> Tuple[int, int, int]:

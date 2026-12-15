@@ -173,3 +173,23 @@ def test_showcase_rejects_symlink_or_workspace_escape(tmp_path: Path):
     with pytest.raises(SpecError) as ei3:
         build_showcase([link_sp], ws / "exports", workspace_root=ws)
     assert ei3.value.code == "path-escapes-trusted-root"
+
+
+def test_showcase_preserves_existing_sibling_files_in_shared_out_dir(tmp_path: Path):
+    ws = tmp_path / "ws_shared"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    sp = _make_clip(ws, ws / "anims" / "idle", "hero_idle")
+    exp = ws / "exports"
+    exp.mkdir()
+    sentinel = exp / "idle.gif"
+    sentinel.write_bytes(b"GIF89a-sentinel")
+
+    build_showcase([sp], exp, name="hero_showcase", scale=2, workspace_root=ws)
+    build_showcase([sp], exp, name="hero_normal_showcase", scale=2, normal_side_by_side=True, workspace_root=ws)
+
+    assert sentinel.is_file() and sentinel.read_bytes() == b"GIF89a-sentinel"
+    assert (exp / "hero_showcase.gif").is_file()
+    assert (exp / "hero_showcase_contact.png").is_file()
+    assert (exp / "hero_normal_showcase.gif").is_file()
+    assert (exp / "hero_normal_showcase_contact.png").is_file()
