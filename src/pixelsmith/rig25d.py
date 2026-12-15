@@ -159,9 +159,9 @@ def _humanoid_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="neutral"),
-            _pose(0.25, -24.0, -8.0, {"hand_l": (-12.0, 28.0), "hand_r": (-3.0, 36.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-1.5, -1.0), squash=(1.06, 0.94), phase="anticipation"),
-            _pose(0.5, 30.0, 16.0, {"hand_l": (-10.0, 26.0), "hand_r": (20.0, 33.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(3.0, 0.0), squash=(0.94, 1.06), depth_offset=2.0, phase="strike"),
-            _pose(0.75, 22.0, 10.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 24.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.0, -0.5), phase="follow_through"),
+            _pose(0.28, -28.0, -12.0, {"hand_l": (-13.0, 29.0), "hand_r": (1.0, 44.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-2.0, -1.0), squash=(1.06, 0.94), depth_offset=-1.5, phase="anticipation"),
+            _pose(0.52, 34.0, 20.0, {"hand_l": (-10.0, 26.0), "hand_r": (19.5, 24.5), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(4.0, -1.0), squash=(0.94, 1.06), depth_offset=2.5, phase="strike"),
+            _pose(0.74, 24.0, 14.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 22.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.5, -1.0), phase="follow_through"),
             _pose(1.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -223,9 +223,9 @@ def _heavy_boss_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="neutral"),
-            _pose(0.3, -28.0, -10.0, {"hand_l": (-18.0, 30.0), "hand_r": (4.0, 48.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-2.0, -1.5), squash=(1.08, 0.92), phase="anticipation"),
-            _pose(0.55, 32.0, 20.0, {"hand_l": (-14.0, 25.0), "hand_r": (24.0, 22.0), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(3.0, -2.0), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
-            _pose(0.8, 18.0, 10.0, {"hand_l": (-15.0, 22.0), "hand_r": (20.0, 20.0), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, phase="follow_through"),
+            _pose(0.32, -30.0, -12.0, {"hand_l": (-18.0, 32.0), "hand_r": (5.0, 50.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-2.5, -1.5), squash=(1.08, 0.92), depth_offset=-2.0, phase="anticipation"),
+            _pose(0.55, 34.0, 22.0, {"hand_l": (-14.0, 25.0), "hand_r": (25.0, 21.5), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(4.0, -2.5), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
+            _pose(0.78, 20.0, 12.0, {"hand_l": (-15.0, 22.0), "hand_r": (21.5, 19.5), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, root_offset=(2.0, -1.5), phase="follow_through"),
             _pose(1.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -278,16 +278,17 @@ def _quadruped_preset() -> Dict[str, Any]:
             _pose(1.0, 4.0, 2.0, {"fore_l": (6.0, 4.0), "fore_r": (18.0, 5.0), "hind_l": (-6.0, 5.0), "hind_r": (-14.0, 4.0)}, phase="contact"),
         ],
         "run": [
-            _pose(0.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.08, 0.92), phase="apex"),
-            _pose(0.3, 2.0, 4.0, {"fore_l": (5.0, 5.0), "fore_r": (7.0, 5.0), "hind_l": (-4.0, 5.0), "hind_r": (-2.0, 5.0)}, root_offset=(0.0, -1.5), squash=(0.94, 1.06), phase="down"),
-            _pose(0.65, -4.0, 10.0, {"fore_l": (17.0, 7.0), "fore_r": (19.0, 6.0), "hind_l": (-17.0, 7.0), "hind_r": (-15.0, 6.0)}, root_offset=(0.0, 2.0), phase="passing"),
-            _pose(1.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.08, 0.92), phase="apex"),
+            _pose(0.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.06, 0.94), phase="apex"),
+            _pose(0.25, 2.0, 4.0, {"fore_l": (7.0, 4.5), "fore_r": (9.0, 5.0), "hind_l": (-6.0, 4.5), "hind_r": (-4.0, 5.0)}, root_offset=(0.0, -1.5), squash=(0.95, 1.05), phase="down"),
+            _pose(0.50, -5.0, 10.0, {"fore_l": (16.0, 7.5), "fore_r": (18.5, 6.5), "hind_l": (-21.0, 8.0), "hind_r": (-18.5, 7.0)}, root_offset=(0.0, 2.0), squash=(1.08, 0.92), phase="passing"),
+            _pose(0.75, 1.0, 5.0, {"fore_l": (9.5, 5.0), "fore_r": (12.0, 5.5), "hind_l": (-9.5, 5.0), "hind_r": (-7.5, 5.5)}, root_offset=(0.0, -1.0), squash=(0.96, 1.04), phase="contact"),
+            _pose(1.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.06, 0.94), phase="apex"),
         ],
         "attack": [
             _pose(0.0, 4.0, 0.0, {"fore_l": (11.0, 4.0), "fore_r": (14.0, 4.0), "hind_l": (-12.0, 4.0), "hind_r": (-9.0, 4.0)}, phase="neutral"),
-            _pose(0.3, -12.0, -12.0, {"fore_l": (5.0, 6.0), "fore_r": (8.0, 6.0), "hind_l": (-14.0, 4.0), "hind_r": (-11.0, 4.0)}, root_offset=(-2.5, -1.5), squash=(1.08, 0.92), phase="anticipation"),
-            _pose(0.55, 18.0, 14.0, {"fore_l": (22.0, 12.0), "fore_r": (24.0, 10.0), "hind_l": (-18.0, 5.0), "hind_r": (-15.0, 5.0)}, root_offset=(4.0, 2.0), squash=(0.94, 1.06), phase="strike"),
-            _pose(0.8, 10.0, 6.0, {"fore_l": (15.0, 4.0), "fore_r": (18.0, 4.0), "hind_l": (-13.0, 4.0), "hind_r": (-10.0, 4.0)}, phase="follow_through"),
+            _pose(0.30, -14.0, -14.0, {"fore_l": (8.0, 14.0), "fore_r": (11.0, 19.0), "hind_l": (-14.0, 4.0), "hind_r": (-11.0, 4.0)}, root_offset=(-2.5, 1.0), squash=(1.06, 0.94), depth_offset=-1.0, phase="anticipation"),
+            _pose(0.55, 22.0, 18.0, {"fore_l": (22.0, 6.5), "fore_r": (24.5, 5.0), "hind_l": (-18.0, 5.0), "hind_r": (-15.0, 5.0)}, root_offset=(4.5, -1.0), squash=(0.94, 1.06), depth_offset=2.0, phase="strike"),
+            _pose(0.78, 12.0, 8.0, {"fore_l": (16.0, 4.0), "fore_r": (19.0, 3.5), "hind_l": (-13.0, 4.0), "hind_r": (-10.0, 4.0)}, root_offset=(2.0, -0.5), phase="follow_through"),
             _pose(1.0, 4.0, 0.0, {"fore_l": (11.0, 4.0), "fore_r": (14.0, 4.0), "hind_l": (-12.0, 4.0), "hind_r": (-9.0, 4.0)}, phase="recovery"),
         ],
         "jump": [
@@ -344,9 +345,9 @@ def _slime_blob_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 0.0, 0.0, {"pseudopod_l": (-14.0, 2.0), "pseudopod_r": (14.0, 2.0)}, phase="neutral"),
-            _pose(0.25, -14.0, -12.0, {"pseudopod_l": (-16.0, 2.0), "pseudopod_r": (12.0, 3.0)}, root_offset=(-2.0, -2.0), squash=(1.22, 0.78), phase="anticipation"),
-            _pose(0.55, 18.0, 20.0, {"pseudopod_l": (-12.0, 4.0), "pseudopod_r": (19.0, 9.0)}, root_offset=(3.5, 2.0), squash=(0.85, 1.15), depth_offset=2.0, phase="strike"),
-            _pose(0.8, 8.0, 8.0, {"pseudopod_l": (-15.0, 2.0), "pseudopod_r": (17.0, 3.0)}, squash=(1.12, 0.88), phase="follow_through"),
+            _pose(0.28, -16.0, -14.0, {"pseudopod_l": (-15.0, 3.0), "pseudopod_r": (9.5, 17.5)}, root_offset=(-2.0, 2.0), squash=(0.86, 1.16), depth_offset=-1.5, phase="anticipation"),
+            _pose(0.55, 20.0, 22.0, {"pseudopod_l": (-12.0, 4.0), "pseudopod_r": (19.0, 3.5)}, root_offset=(3.5, -1.5), squash=(1.18, 0.84), depth_offset=2.5, phase="strike"),
+            _pose(0.78, 8.0, 8.0, {"pseudopod_l": (-15.0, 2.0), "pseudopod_r": (17.0, 2.5)}, root_offset=(1.5, -0.5), squash=(1.10, 0.90), phase="follow_through"),
             _pose(1.0, 0.0, 0.0, {"pseudopod_l": (-14.0, 2.0), "pseudopod_r": (14.0, 2.0)}, squash=(1.0, 1.0), phase="recovery"),
         ],
         "jump": [
@@ -1715,9 +1716,30 @@ def _resolve_action_class(action: str) -> str:
 
 
 def _frame_durations_with_ease(num_frames: int, action: str, poses: Sequence[Dict[str, Any]]) -> List[int]:
-    """Vary frame timing so extremes hold longer (passes `uniform-timing` & `no-ease`)."""
-    base_ms = 80 if action in ("attack", "run", "jump") else 100
-    hold_ms = 140 if action in ("attack", "run", "jump") else 160
+    """Vary frame timing so extremes & hit-stop hold longer (~2x smear ratio on attacks)."""
+    low_a = action.lower()
+    if low_a in ("attack", "slash", "claw_swipe", "strike"):
+        strike_k = _pick_strike_frame_idx(poses)
+        hit_hold_k = strike_k + 1 if strike_k + 1 < num_frames - 1 else strike_k
+        out_a: List[int] = []
+        for k in range(num_frames):
+            ph = str(poses[k].get("phase", ""))
+            if k == strike_k and strike_k != hit_hold_k:
+                out_a.append(55)  # Explosive smear snap
+            elif k == hit_hold_k:
+                out_a.append(140)  # ~2.5x hit-stop impact hold
+            elif ph == "anticipation":
+                out_a.append(130)  # Readable telegraph hold
+            elif k == 0 or k == num_frames - 1:
+                out_a.append(110)
+            else:
+                out_a.append(75)
+        if len(set(out_a)) == 1 and num_frames >= 2:
+            out_a[0] = 140
+        return out_a
+
+    base_ms = 80 if low_a in ("run", "jump") else 100
+    hold_ms = 140 if low_a in ("run", "jump") else 160
     out: List[int] = []
     for k in range(num_frames):
         ph = str(poses[k].get("phase", ""))
@@ -2609,11 +2631,16 @@ def draft_rig25d_animation(
         if sid != "seg_vfx"
     ]
 
-    # Track strike VFX frames for attack actions
+    # Track 3-frame crunchy attack smear decay lifecycle
     is_attack = action.lower() in ("attack", "slash", "claw_swipe", "strike")
     strike_k = _pick_strike_frame_idx(poses) if is_attack else -1
     follow_k = strike_k + 1 if (is_attack and strike_k + 1 < num_frames - 1) else -1
-    clear_k = (follow_k + 1) if follow_k > 0 else (strike_k + 1 if is_attack and strike_k + 1 < num_frames else -1)
+    follow2_k = follow_k + 1 if (follow_k > 0 and follow_k + 1 < num_frames - 1) else -1
+    clear_k = (
+        (follow2_k + 1)
+        if (follow2_k > 0 and follow2_k + 1 < num_frames)
+        else ((follow_k + 1) if (follow_k > 0 and follow_k + 1 < num_frames) else (strike_k + 1 if is_attack and strike_k + 1 < num_frames else -1))
+    )
     drv_limb = _primary_driver_limb(rig)
     vfx_frames: List[str] = []
 
@@ -2684,21 +2711,54 @@ def draft_rig25d_animation(
                 lines.append("".join(row_chars))
             lines.append("")
 
-        # Step 3: Ephemeral VFX slash arc on attack
-        vfx_c_str = f"{CHARSET[ramps['vfx'][0]]},{CHARSET[ramps['vfx'][-1]]}"
+        # Step 3: 3-frame crunchy attack smear decay (vfx_smear_fan + pushoff dust -> decaying serrated arc + splash -> slash_hit -> clear)
+        v_ramp = list(ramps["vfx"])
+        v_hot = CHARSET[v_ramp[-1]]
+        v_mid = CHARSET[v_ramp[len(v_ramp) // 2]]
+        v_tail = CHARSET[v_ramp[0]]
+        vfx_hot_to_tail = f"{v_hot},{v_mid},{v_tail}"
+        vfx_tail_cols = f"{v_mid},{v_tail}"
+        scale_vfx = min(w_c, h_c) / 64.0
         if is_attack and k == strike_k:
-            p0 = prev_r["limb_tips"][drv_limb]
-            p_mid = cur_r["limb_tips"][drv_limb]
-            p1 = rendered[min(num_frames - 1, k + 1)]["limb_tips"][drv_limb]
-            if p0 == p1:
-                p1 = (min(w_c - 2, p0[0] + max(4, int(round(6 * min(w_c, h_c) / 64.0)))), max(1, p0[1] - 3))
-            lines.append(f"vfx_swoosh {p0[0]},{p0[1]} to {p1[0]},{p1[1]} via {p_mid[0]},{p_mid[1]} width 2 colors {vfx_c_str} layer vfx")
+            tip_now = cur_r["limb_tips"][drv_limb]
+            cx_fan = max(4, min(w_c - 5, int(round(tip_now[0] - 8.0 * scale_vfx))))
+            cy_fan = max(4, min(h_c - 5, int(round(tip_now[1] - 4.0 * scale_vfx))))
+            r_in_f = max(4, int(round(6.0 * scale_vfx)))
+            r_out_f = max(r_in_f + 8, int(round(20.0 * scale_vfx)))
+            lines.append(
+                f"vfx_smear_fan {cx_fan},{cy_fan} r_in {r_in_f} r_out {r_out_f} "
+                f"from -115 to 28 colors {vfx_hot_to_tail} style serrated serration 5 layer vfx"
+            )
+            dust_x = max(4, min(w_c - 5, int(round(w_c * 0.42))))
+            dust_y = max(4, min(h_c - 3, int(round(h_c - 4.0 * scale_vfx))))
+            dust_r = max(3, int(round(5.0 * scale_vfx)))
+            lines.append(
+                f"vfx_dust {dust_x},{dust_y} r {dust_r} dir left style pushoff colors {vfx_tail_cols} seed 1 layer vfx"
+            )
             vfx_frames.append(fid)
         elif is_attack and k == follow_k:
             p_imp = cur_r["limb_tips"][drv_limb]
-            rad = max(2, int(round(3 * min(w_c, h_c) / 64.0)))
+            cx_dec = max(4, min(w_c - 5, int(round(p_imp[0] - 8.0 * scale_vfx))))
+            cy_dec = max(4, min(h_c - 5, int(round(p_imp[1] - 3.0 * scale_vfx))))
+            r_dec = max(8, int(round(17.0 * scale_vfx)))
+            ir_dec = max(4, int(round(11.0 * scale_vfx)))
+            imp_r = max(4, int(round(7.0 * scale_vfx)))
             lines.append("vfx_clear layer vfx")
-            lines.append(f"vfx_impact {p_imp[0]},{p_imp[1]} r {rad} colors {vfx_c_str} layer vfx")
+            lines.append(
+                f"vfx_smear_arc {cx_dec},{cy_dec} r {r_dec} inner_radius {ir_dec} "
+                f"from -55 to 36 thickness {max(2, int(round(4.0 * scale_vfx)))} colors {vfx_hot_to_tail} style serrated layer vfx"
+            )
+            lines.append(
+                f"vfx_impact {p_imp[0]},{p_imp[1]} r {imp_r} rays 7 style splash angle 25 colors {vfx_hot_to_tail} seed 2 layer vfx"
+            )
+            vfx_frames.append(fid)
+        elif is_attack and k == follow2_k:
+            p_imp2 = cur_r["limb_tips"][drv_limb]
+            small_r = max(3, int(round(5.0 * scale_vfx)))
+            lines.append("vfx_clear layer vfx")
+            lines.append(
+                f"vfx_impact {p_imp2[0]},{p_imp2[1]} r {small_r} rays 4 style slash_hit angle -35 colors {vfx_tail_cols} seed 3 layer vfx"
+            )
             vfx_frames.append(fid)
         elif is_attack and k == clear_k:
             lines.append("vfx_clear layer vfx")
