@@ -167,3 +167,34 @@ def test_rotate_cmd_suffix_method_positive_negative_and_5tuple_compat(tmp_path: 
         f0_state=st0_m2,
     )
     assert (m2_seg.state.layer_segments["body"] == 1).any()
+
+
+def test_rotsprite_despeckles_newly_aliased_1px_orphans_while_preserving_source_1px_glint():
+    from pixelsmith.qa import _orphan_mask_8conn
+
+    pal = load_palette("sweetie16")
+    # Curved multi-tone shaded disk with stepped bevel + 2x2 clusters (0 source 1px orphans!)
+    yy, xx = np.mgrid[0:48, 0:48]
+    r2 = (xx - 24.0) ** 2 + (yy - 24.0) ** 2
+    c = np.full((48, 48), -1, dtype=np.int16)
+    inside = r2 <= 13.0 ** 2
+    ndotl = ((xx - 24.0) * -0.6 + (yy - 24.0) * -0.8) / 13.0
+    c[inside] = np.where(ndotl[inside] > 0.45, 5, np.where(ndotl[inside] > 0.0, 4, np.where(ndotl[inside] > -0.45, 3, 2)))
+    # Add diagonal stripe + 2x2 armor plates
+    c[(inside) & (((xx + yy) // 3) % 3 == 0)] = 6
+    # Clean any accidental 1px source orphans so source has strictly 0 orphans
+    src_orph = _orphan_mask_8conn(c)
+    c[src_orph] = 3
+    assert int(_orphan_mask_8conn(c).sum()) == 0
+
+    m = c >= 0
+    for ang in (-3.5, 17.0, 29.0, -24.0):
+        out_c, _, _ = rotate_indexed_mask_with_map(c, m, pal, ang, (24.0, 24.0), method="rotsprite")
+        assert int(_orphan_mask_8conn(out_c).sum()) == 0, f"rotsprite at {ang} deg introduced 1px interior color orphans"
+
+    # Intentional 1px eye glint (color 12) in source -> MUST survive rotation!
+    c2 = c.copy()
+    c2[24, 24] = 12
+    assert bool(_orphan_mask_8conn(c2)[24, 24])
+    out_c2, _, _ = rotate_indexed_mask_with_map(c2, c2 >= 0, pal, 17.0, (24.0, 24.0), method="rotsprite")
+    assert int((out_c2 == 12).sum()) >= 1, "intentional 1px source glint must not be erased by rotsprite despeckle"

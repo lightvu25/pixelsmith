@@ -438,6 +438,71 @@ def count_rotated_clipped_pixels(
     return int(oob.sum()), first_xy
 
 
+def _orphan_mask_8conn_local(arr: np.ndarray) -> np.ndarray:
+    op = arr >= 0
+    if not op.any():
+        return np.zeros_like(op)
+    h, w = arr.shape
+    pad = np.pad(arr, 1, constant_values=-999)
+    same = np.zeros_like(op)
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy == 0 and dx == 0:
+                continue
+            same |= pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] == arr
+    return op & (~same)
+
+
+def _despeckle_rotsprite_orphans(
+    picked_c: np.ndarray,
+    picked_sx: np.ndarray,
+    picked_sy: np.ndarray,
+    src_colors: np.ndarray,
+) -> None:
+    """Clean newly-aliased 1px color speckles from Scale3x RotSprite without removing intentional 1px source glints."""
+    src_orph = _orphan_mask_8conn_local(src_colors)
+    sh, sw = src_colors.shape
+    bh, bw = picked_c.shape
+    for _ in range(3):
+        cur_orph = _orphan_mask_8conn_local(picked_c)
+        if not cur_orph.any():
+            break
+        oys, oxs = np.nonzero(cur_orph)
+        changed = False
+        for ly, lx in zip(oys.tolist(), oxs.tolist()):
+            sx0, sy0 = int(picked_sx[ly, lx]), int(picked_sy[ly, lx])
+            if 0 <= sx0 < sw and 0 <= sy0 < sh and bool(src_orph[sy0, sx0]):
+                continue
+            pool: List[Tuple[int, int, int]] = []
+            for ddy, ddx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                ny, nx = ly + ddy, lx + ddx
+                if 0 <= ny < bh and 0 <= nx < bw and int(picked_c[ny, nx]) >= 0:
+                    pool.append((int(picked_c[ny, nx]), int(picked_sx[ny, nx]), int(picked_sy[ny, nx])))
+            if not pool:
+                for ddy in (-1, 0, 1):
+                    for ddx in (-1, 0, 1):
+                        if ddy == 0 and ddx == 0:
+                            continue
+                        ny, nx = ly + ddy, lx + ddx
+                        if 0 <= ny < bh and 0 <= nx < bw and int(picked_c[ny, nx]) >= 0:
+                            pool.append((int(picked_c[ny, nx]), int(picked_sx[ny, nx]), int(picked_sy[ny, nx])))
+            if not pool:
+                continue
+            counts: Dict[int, int] = {}
+            for cv, _, _ in pool:
+                counts[cv] = counts.get(cv, 0) + 1
+            best_c = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+            for cv, nsx, nsy in pool:
+                if cv == best_c:
+                    picked_c[ly, lx] = cv
+                    picked_sx[ly, lx] = nsx
+                    picked_sy[ly, lx] = nsy
+                    changed = True
+                    break
+        if not changed:
+            break
+
+
 def rotate_indexed_mask_with_map(
     colors: np.ndarray,
     mask: np.ndarray,
@@ -501,6 +566,7 @@ def rotate_indexed_mask_with_map(
         keep = picked_c >= 0
         if not keep.any():
             return out_colors, out_mask, {}
+        _despeckle_rotsprite_orphans(picked_c, picked_sx, picked_sy, src_colors)
         out_colors[dy0 : dy1 + 1, dx0 : dx1 + 1][keep] = picked_c[keep]
         out_mask[dy0 : dy1 + 1, dx0 : dx1 + 1] = keep
         kys, kxs = np.nonzero(keep)
