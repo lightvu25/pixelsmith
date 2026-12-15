@@ -71,3 +71,23 @@ copy 0,12,16,1 to 0,11
 - Forgetting to refill the row a `move` vacated.
 - Using a palette character that doesn't exist. The error lists the valid ones.
 - Redrawing with one giant `at` block. That's a redraw; keep patches small.
+
+## Part Rotation (`method rotsprite`) & High-Impact Combat VFX
+
+On M1 (`anatomy.json`) and M2 (`layers.json`) rigs, prefer contour-preserving `method rotsprite` (AdvMAME3x Scale3x pre-upscale + inverse rotation) over `supersample` whenever rotating sharp blades, thin 1px outlines, or diagonal armor plates:
+
+```
+rotate_part arm by -35 around 32,28 method rotsprite --with-children --over
+rotate_segment seg_sword by 40 pivot j_wrist method rotsprite --over
+```
+
+Ephemeral combat VFX directives write `LINEAGE_VFX_SMEAR` pixels (always target a declared `ephemeral_vfx: true` layer/part on rigged specs; pass `--over` to overwrite existing pixels, and clear before recovery with `vfx_clear`):
+
+| Command | Effect |
+|---|---|
+| `vfx_smear_fan CX,CY r_in RIN r_out ROUT from A0 to A1 colors C0,C1[,C2] [style solid\|serrated\|streaked] [serration N] [layer L] [--over]` | Giant filled sweeping slash wedge/crescent (Dead Cells / Slynyrd impact smear). |
+| `vfx_smear_arc CX,CY r R from A0 to A1 [thickness T] [inner_radius IR] [style smooth\|serrated\|tapered] colors C0,C1... [layer L] [--over]` | Tapered or serrated decaying slash crescent. |
+| `vfx_speed_lines X0,Y0 to X1,Y1 [count N] [spread S] [seed K] colors C0[,C1] [layer L] [--over]` | Directional crisp motion/dash speed streaks. |
+| `vfx_impact CX,CY r R [rays N] [style rays\|splash\|slash_hit] [angle DEG] [seed K] colors C0,C1... [layer L] [--over]` | Radial starburst, directional comic splash droplets, or diagonal slash-hit glint. |
+| `vfx_dust CX,CY r R [dir left\|right\|up\|radial] [style clump\|wisp\|pushoff] [seed K] colors C0,C1... [layer L] [--over]` | Clump puff, trailing dash wisp, or ground-hugging foot push-off burst. |
+| `vfx_clear [layer L]` | Clears all ephemeral VFX pixels before recovery. |
