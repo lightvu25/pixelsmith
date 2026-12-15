@@ -1913,12 +1913,24 @@ def cmd_rig_check(a: argparse.Namespace) -> int:
 
 
 def cmd_rig_draft(a: argparse.Namespace) -> int:
-    rep = draft_rig25d_animation(a.rig, action=a.action, out_dir=a.out, frames=a.frames)
+    rep = draft_rig25d_animation(
+        a.rig,
+        action=a.action,
+        out_dir=a.out,
+        frames=a.frames,
+        normal_maps=bool(a.normal_maps),
+        normal_y_convention=a.normal_y_convention,
+        skin_master=a.skin_master,
+        skin_anatomy=a.anatomy,
+        skin_layers=a.layers,
+        part_map=a.part_map,
+    )
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
+        mode = " skin-master" if rep.get("skin_mode") else ""
         _print(
-            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}, "
+            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}{mode}, "
             f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
         )
     return 0
@@ -2541,6 +2553,12 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--action", required=True, help="action name in rig.actions")
     x.add_argument("--out", required=True, help="output M2 animation directory")
     x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
+    x.add_argument("--normal-maps", action="store_true", help="emit analytic 3D normal cache and enable normal_maps in spec.json")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default="opengl", help="normal map green-channel convention (default opengl)")
+    x.add_argument("--skin-master", help="hand-crafted master .pgrid to animate via base=f0 rotsprite patches")
+    x.add_argument("--anatomy", help="anatomy.json for --skin-master (default: sibling anatomy.json)")
+    x.add_argument("--layers", help="layers.json for --skin-master (default: sibling layers.json if present)")
+    x.add_argument("--part-map", help="JSON file path or inline JSON mapping IK chain -> part or [upper, lower]")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_draft)
 

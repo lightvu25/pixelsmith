@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -22,16 +23,19 @@ from .anatomy import (
     is_int_strict,
     is_num_strict,
     is_symlink_or_junction,
+    load_anatomy,
     save_parts_grid,
+    verify_entry_contained,
     write_anatomy_lock,
 )
 from .choreo import ACTION_CLASSES, V1_PHASES, validate_choreography
-from .grid import TRANSPARENT, Grid
+from .grid import TRANSPARENT, Grid, load_grid
 from .kinematics import solve_two_bone_2d
-from .layers import SEG_NONE, save_mask_grid, save_segments_grid
+from .layers import SEG_NONE, load_layers, save_mask_grid, save_segments_grid
 from .motion_plan import load_motion_plan
 from .normal_map import NORMAL_Y_CONVENTIONS, encode_normal_rgba, normalize_y_convention
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
+from .rotate import resolve_joint_pivot, rotate_point
 from .visual_plan import new_visual_plan, validate_visual_plan
 
 RIG25D_SCHEMA = "pixelsmith-rig25d/1"
@@ -1767,6 +1771,572 @@ def _assert_safe_path_components(p: Path) -> None:
         cur = cur.parent
 
 
+def _wrap_deg(angle_deg: float) -> float:
+    return ((float(angle_deg) + 180.0) % 360.0) - 180.0
+
+
+def _solve_pose_ik_screen(
+    rig: Dict[str, Any],
+    pose: Dict[str, Any],
+) -> Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]:
+    """Return `(shoulder_scr, elbow_scr, tip_scr)` per IK chain in screen coords (`+x` right, `+y` down)."""
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    scale = min(w_c, h_c) / 64.0
+    arch = str(rig["archetype"])
+    props = rig["proportions"]
+    chains = rig["ik_chains"]
+
+    ro_x, ro_y = float(pose["root_offset"][0]), float(pose["root_offset"][1])
+    sx_sq, sy_sq = float(pose["squash"][0]), float(pose["squash"][1])
+    sz_sq = 1.0 / max(0.35, min(2.5, sx_sq * sy_sq))
+    yaw_rad = math.radians(float(pose["torso_yaw_deg"]))
+    lean_rad = math.radians(float(pose["torso_lean_deg"]))
+    d_off = float(pose.get("depth_offset", 0.0))
+    root_h = float(props["root_height_px"])
+
+    def _to_world(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:
+        rx, ry, rz = _rot_yaw_lean(lx * sx_sq, ly * sy_sq, lz * sz_sq, yaw_rad, lean_rad)
+        return (rx + ro_x, ry + root_h + ro_y, rz + d_off)
+
+    out: Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = {}
+    for cname, ch in chains.items():
+        ox_raw, oy_raw = float(ch["origin"][0]), float(ch["origin"][1])
+        lx_sock = ox_raw * 0.80
+        ly_sock = (oy_raw - root_h) * 0.85
+        lz_sock = (-0.35 if cname.endswith("_l") else (0.35 if cname.endswith("_r") else 0.0)) if arch == "quadruped" else 0.0
+        ox_w, oy_w, _oz_w = _to_world(lx_sock, ly_sock, lz_sock)
+        tx_raw, ty_raw = float(pose["ik_targets"][cname][0]), float(pose["ik_targets"][cname][1])
+        tx_w = tx_raw + ro_x
+        ty_w = max(1.5 * scale, ty_raw + ro_y)
+        ik_res = solve_two_bone_2d(
+            (ox_w, oy_w),
+            (tx_w, ty_w),
+            float(ch["l1"]),
+            float(ch["l2"]),
+            bend_sign=int(ch.get("bend_sign", 1)),
+            target_space="root",
+        )
+        ex_w, ey_w = float(ik_res["elbow_xy"][0]), float(ik_res["elbow_xy"][1])
+        sx_t, sy_t = float(ik_res["solved_target"][0]), float(ik_res["solved_target"][1])
+        out[cname] = ((ox_w, -oy_w), (ex_w, -ey_w), (sx_t, -sy_t))
+    return out
+
+
+def _draft_skin_master_animation(
+    rig: Dict[str, Any],
+    *,
+    rp: Path,
+    action: str,
+    out_p: Path,
+    num_frames: int,
+    norm_conv: str,
+    normal_maps: bool,
+    skin_master: str | Path,
+    skin_anatomy: Optional[str | Path],
+    skin_layers: Optional[str | Path],
+    part_map: Optional[Dict[str, Any] | str | Path],
+) -> Dict[str, Any]:
+    """Drive a hand-crafted 2D master (M1 or M2) from a rig25d IK motion curve with `base: 'f0'` + rotsprite."""
+    w_root = _standalone_workspace_fallback(rp)
+
+    sm_p = Path(skin_master)
+    _assert_safe_path_components(sm_p)
+    verify_entry_contained(sm_p, w_root, err_cls=Rig25DError)
+    if not sm_p.exists():
+        raise FileNotFoundError(f"skin_master file not found: {sm_p}")
+    if not sm_p.is_file():
+        raise Rig25DError(f"skin_master is not a file: {sm_p}", code="invalid-relative-path")
+
+    sa_p = Path(skin_anatomy) if skin_anatomy is not None else (sm_p.parent / "anatomy.json")
+    _assert_safe_path_components(sa_p)
+    verify_entry_contained(sa_p, w_root, err_cls=Rig25DError)
+    if not sa_p.exists() or not sa_p.is_file():
+        raise Rig25DError(f"skin_anatomy file not found: {sa_p}", code="missing-reference-file")
+
+    sl_p: Optional[Path]
+    if skin_layers is not None:
+        sl_p = Path(skin_layers)
+        _assert_safe_path_components(sl_p)
+        verify_entry_contained(sl_p, w_root, err_cls=Rig25DError)
+        if not sl_p.exists() or not sl_p.is_file():
+            raise Rig25DError(f"skin_layers file not found: {sl_p}", code="missing-reference-file")
+    else:
+        cand_layers = sm_p.parent / "layers.json"
+        if cand_layers.exists():
+            _assert_safe_path_components(cand_layers)
+            verify_entry_contained(cand_layers, w_root, err_cls=Rig25DError)
+            sl_p = cand_layers
+        else:
+            sl_p = None
+
+    raw_pm: Optional[Dict[str, Any]] = None
+    if part_map is not None:
+        if isinstance(part_map, dict):
+            raw_pm = dict(part_map)
+        elif isinstance(part_map, (str, Path)):
+            pm_s = str(part_map).strip()
+            if isinstance(part_map, str) and pm_s.startswith("{"):
+                try:
+                    loaded_pm = json.loads(pm_s)
+                except json.JSONDecodeError as exc:
+                    raise Rig25DError(f"invalid inline part_map JSON: {exc}", code="invalid-spec-field") from exc
+                if not isinstance(loaded_pm, dict):
+                    raise Rig25DError("part_map must be a JSON object", code="invalid-spec-field")
+                raw_pm = loaded_pm
+            else:
+                pm_p = Path(part_map)
+                _assert_safe_path_components(pm_p)
+                verify_entry_contained(pm_p, w_root, err_cls=Rig25DError)
+                if not pm_p.exists() or not pm_p.is_file():
+                    raise Rig25DError(f"part_map file not found: {pm_p}", code="missing-reference-file")
+                try:
+                    loaded_pm = json.loads(pm_p.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise Rig25DError(f"{pm_p}: invalid JSON ({exc})", code="invalid-spec-field") from exc
+                if not isinstance(loaded_pm, dict):
+                    raise Rig25DError(f"{pm_p}: part_map must be a JSON object", code="invalid-spec-field")
+                raw_pm = loaded_pm
+        else:
+            raise Rig25DError("part_map must be a dict or path to JSON object", code="invalid-spec-field")
+
+    anat = load_anatomy(str(sa_p), workspace_root=w_root)
+    lspec = load_layers(str(sl_p), workspace_root=w_root) if sl_p is not None else None
+
+    # Validate & resolve part_map against rig IK chains and master anatomy parts
+    chains = rig["ik_chains"]
+    resolved_pm: Dict[str, Any] = {}
+    if raw_pm is None:
+        for cname in chains:
+            if cname in anat.parts:
+                resolved_pm[cname] = cname
+            elif f"{cname}_upper" in anat.parts and f"{cname}_lower" in anat.parts:
+                resolved_pm[cname] = [f"{cname}_upper", f"{cname}_lower"]
+    else:
+        for cname, val in raw_pm.items():
+            if cname not in chains:
+                raise Rig25DError(
+                    f"part_map key {cname!r} is not an IK chain in rig ({sorted(chains)})",
+                    code="unknown-reference-id",
+                )
+            if isinstance(val, str):
+                if val not in anat.parts:
+                    raise Rig25DError(
+                        f"part_map[{cname!r}] references unknown anatomy part {val!r}",
+                        code="unknown-reference-id",
+                    )
+                resolved_pm[cname] = val
+            elif isinstance(val, (list, tuple)) and len(val) == 2 and all(isinstance(x, str) for x in val):
+                u_p, l_p = val[0], val[1]
+                if u_p not in anat.parts or l_p not in anat.parts:
+                    raise Rig25DError(
+                        f"part_map[{cname!r}] references unknown anatomy part in {list(val)!r}",
+                        code="unknown-reference-id",
+                    )
+                resolved_pm[cname] = [u_p, l_p]
+            else:
+                raise Rig25DError(
+                    f"part_map[{cname!r}] must be a part name string or [upper, lower] pair, got {val!r}",
+                    code="invalid-spec-field",
+                )
+
+    out_p.mkdir(parents=True, exist_ok=True)
+
+    # Copy master.pgrid, master.parts, anatomy.json, and optional layers.json / segments / underpaint verbatim
+    src_master_g = load_grid(str(sm_p))
+    w_c, h_c = src_master_g.width, src_master_g.height
+    if (w_c, h_c) != (anat.width, anat.height):
+        raise Rig25DError(
+            f"skin_master size {(w_c, h_c)} does not match anatomy size {(anat.width, anat.height)}",
+            code="canvas-mismatch",
+        )
+    pal_rgb = list(src_master_g.palette)
+    pal_hex = [to_hex(rgb) for rgb in pal_rgb]
+
+    shutil.copyfile(sm_p, out_p / "master.pgrid")
+    src_anat_raw = json.loads(sa_p.read_text(encoding="utf-8"))
+    src_parts_p = (sa_p.parent / src_anat_raw["parts_grid"]).resolve()
+    verify_entry_contained(src_parts_p, w_root, err_cls=Rig25DError)
+    shutil.copyfile(src_parts_p, out_p / "master.parts")
+
+    out_anat_raw = copy.deepcopy(src_anat_raw)
+    out_anat_raw["master"] = "master.pgrid"
+    out_anat_raw["parts_grid"] = "master.parts"
+    anat_p = out_p / "anatomy.json"
+    anat_p.write_text(json.dumps(out_anat_raw, indent=2) + "\n", encoding="utf-8")
+
+    layers_p: Optional[Path] = None
+    if sl_p is not None and lspec is not None:
+        src_layers_raw = json.loads(sl_p.read_text(encoding="utf-8"))
+        src_segs_p = (sl_p.parent / src_layers_raw["segments_grid"]).resolve()
+        verify_entry_contained(src_segs_p, w_root, err_cls=Rig25DError)
+        shutil.copyfile(src_segs_p, out_p / "master.segments")
+
+        out_layers_raw = copy.deepcopy(src_layers_raw)
+        out_layers_raw["anatomy"] = "anatomy.json"
+        out_layers_raw["segments_grid"] = "master.segments"
+        if out_layers_raw.get("underpaint_contracts"):
+            up_out = out_p / "underpaint"
+            up_out.mkdir(parents=True, exist_ok=True)
+            for uc in out_layers_raw["underpaint_contracts"]:
+                for fk in ("underpaint_grid", "underpaint_segments", "expected_coverage_mask"):
+                    rel_val = uc.get(fk)
+                    if isinstance(rel_val, str) and rel_val:
+                        src_f = (sl_p.parent / rel_val).resolve()
+                        verify_entry_contained(src_f, w_root, err_cls=Rig25DError)
+                        dst_rel = f"underpaint/{src_f.name}"
+                        shutil.copyfile(src_f, out_p / dst_rel)
+                        uc[fk] = dst_rel
+        layers_p = out_p / "layers.json"
+        layers_p.write_text(json.dumps(out_layers_raw, indent=2) + "\n", encoding="utf-8")
+
+    # Reload copied anatomy/layers so pivot/bbox checks run on exact output files
+    out_anat = load_anatomy(str(anat_p), workspace_root=w_root)
+    out_lspec = load_layers(str(layers_p), workspace_root=w_root) if layers_p is not None else None
+
+    # Compute Frame-0 part masks & joint pivots
+    def _part_mask_f0(pid: str) -> np.ndarray:
+        pidx = out_anat.part_to_idx[pid]
+        if out_lspec is not None:
+            from .layers import init_m2_frame0
+
+            m2_0 = init_m2_frame0(out_lspec)
+            m = np.zeros((h_c, w_c), dtype=bool)
+            for ld in out_lspec.layers:
+                m |= m2_0.layer_parts[ld.id] == pidx
+            return m
+        return out_anat.parts_grid == pidx
+
+    part_masks_f0: Dict[str, np.ndarray] = {pid: _part_mask_f0(pid) for pid in out_anat.parts}
+    all_occ_f0 = np.zeros((h_c, w_c), dtype=bool)
+    for m_p in part_masks_f0.values():
+        all_occ_f0 |= m_p
+
+    def _subtree_mask_f0(pid: str) -> np.ndarray:
+        m = part_masks_f0[pid].copy()
+        for ch in out_anat.children_by_part.get(pid, ()):
+            m |= _subtree_mask_f0(ch)
+        return m
+
+    def _clamp_delta(mask: np.ndarray, dx: int, dy: int) -> Tuple[int, int]:
+        if not mask.any():
+            return 0, 0
+        ys, xs = np.nonzero(mask)
+        min_x, max_x = int(xs.min()), int(xs.max())
+        min_y, max_y = int(ys.min()), int(ys.max())
+        cdx = max(-min_x, min((w_c - 1) - max_x, int(dx)))
+        cdy = max(-min_y, min((h_c - 1) - max_y, int(dy)))
+        return cdx, cdy
+
+    piv0: Dict[str, Tuple[float, float]] = {}
+    for pid in out_anat.parts:
+        j_c = out_anat.joint_by_child.get(pid)
+        if j_c is not None:
+            piv0[pid] = resolve_joint_pivot(out_anat, j_c.id)
+        elif part_masks_f0[pid].any():
+            ys, xs = np.nonzero(part_masks_f0[pid])
+            piv0[pid] = (float(xs.mean()), float(ys.mean()))
+        else:
+            piv0[pid] = (w_c * 0.5, h_c * 0.5)
+
+    root_part = "torso" if "torso" in out_anat.parts else next(
+        (pid for pid, pdef in out_anat.parts.items() if pdef.parent is None),
+        next(iter(out_anat.parts)),
+    )
+    root_sub_mask = _subtree_mask_f0(root_part)
+
+    arch = str(rig["archetype"])
+    is_loop = action in CYCLIC_ACTIONS
+    keyframes = rig["actions"][action]
+    poses = sample_action_poses(rig, action, num_frames, loop=is_loop, easing="smoothstep")
+    ik_by_frame = [_solve_pose_ik_screen(rig, pose) for pose in poses]
+    durations = _frame_durations_with_ease(num_frames, action, poses)
+    key_ts = {round(float(kf["t"]), 6) for kf in keyframes}
+
+    sx_scale = float(w_c) / float(rig["canvas_size"][0])
+    sy_scale = float(h_c) / float(rig["canvas_size"][1])
+    ro0_x, ro0_y = float(poses[0]["root_offset"][0]), float(poses[0]["root_offset"][1])
+
+    is_attack = action.lower() in ("attack", "slash", "claw_swipe", "strike")
+    strike_k = _pick_strike_frame_idx(poses) if is_attack else -1
+
+    frame_entries: List[Dict[str, Any]] = [
+        {
+            "id": "f0",
+            "base": "master",
+            "duration_ms": durations[0],
+            "kind": "key",
+            "events": [],
+        }
+    ]
+    patch_paths: List[Path] = []
+
+    for k in range(1, num_frames):
+        fid = f"f{k}"
+        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+        root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
+
+        lines: List[str] = [f"# skin-master {arch}.{action} frame {fid} (base=f0, t={poses[k]['t']:.3f})"]
+        if root_dx != 0 or root_dy != 0:
+            root_flag = "--with-children" if out_anat.children_by_part.get(root_part) else "--self-only"
+            lines.append(f"move_part {root_part} by {root_dx},{root_dy} {root_flag} --over")
+
+        for cname, target_spec in resolved_pm.items():
+            s0, e0, t0 = ik_by_frame[0][cname]
+            sk, ek, tk = ik_by_frame[k][cname]
+            if isinstance(target_spec, str):
+                pid = target_spec
+                ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
+                angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
+                delta = _wrap_deg(angk - ang0)
+                if abs(delta) >= 0.25:
+                    px, py = piv0[pid][0] + root_dx, piv0[pid][1] + root_dy
+                    pflag = "--with-children" if out_anat.children_by_part.get(pid) else "--self-only"
+                    lines.append(
+                        f"rotate_part {pid} by {delta:.2f} around {px:.2f},{py:.2f} method rotsprite {pflag} --over"
+                    )
+            else:
+                u_part, l_part = target_spec[0], target_spec[1]
+                ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+                ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
+                delta_u = _wrap_deg(ang_uk - ang_u0)
+
+                ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
+                ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
+                delta_l_world = _wrap_deg(ang_lk - ang_l0)
+
+                sh_x, sh_y = piv0[u_part][0] + root_dx, piv0[u_part][1] + root_dy
+                el_x0, el_y0 = piv0[l_part][0] + root_dx, piv0[l_part][1] + root_dy
+                other_children = [c for c in out_anat.children_by_part.get(u_part, ()) if c != l_part]
+                low_flag = "--with-children" if out_anat.children_by_part.get(l_part) else "--self-only"
+
+                if not other_children:
+                    if abs(delta_u) >= 0.25:
+                        lines.append(
+                            f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --self-only --over"
+                        )
+                    el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                    raw_edx = int(round(el_rx - el_x0))
+                    raw_edy = int(round(el_ry - el_y0))
+                    # Shift lower mask by root delta first to compute valid clamp
+                    low_sub_m = _subtree_mask_f0(l_part)
+                    if low_sub_m.any():
+                        lys, lxs = np.nonzero(low_sub_m)
+                        cur_min_x = int(lxs.min()) + root_dx
+                        cur_max_x = int(lxs.max()) + root_dx
+                        cur_min_y = int(lys.min()) + root_dy
+                        cur_max_y = int(lys.max()) + root_dy
+                        edx = max(-cur_min_x, min((w_c - 1) - cur_max_x, raw_edx))
+                        edy = max(-cur_min_y, min((h_c - 1) - cur_max_y, raw_edy))
+                    else:
+                        edx, edy = 0, 0
+                    if edx != 0 or edy != 0:
+                        lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
+                    if abs(delta_l_world) >= 0.25:
+                        lines.append(
+                            f"rotate_part {l_part} by {delta_l_world:.2f} around {el_x0 + edx:.2f},{el_y0 + edy:.2f} method rotsprite {low_flag} --over"
+                        )
+                else:
+                    if abs(delta_u) >= 0.25:
+                        lines.append(
+                            f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --with-children --over"
+                        )
+                    el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                    delta_elbow = _wrap_deg(delta_l_world - delta_u)
+                    if abs(delta_elbow) >= 0.25:
+                        lines.append(
+                            f"rotate_part {l_part} by {delta_elbow:.2f} around {el_rx:.2f},{el_ry:.2f} method rotsprite {low_flag} --over"
+                        )
+
+        patch_name = f"{fid}.patch"
+        patch_p = out_p / patch_name
+        patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        patch_paths.append(patch_p)
+
+        is_key = k == num_frames - 1 or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
+        f_evs = ["hit"] if (is_attack and k == strike_k) else []
+        frame_entries.append({
+            "id": fid,
+            "base": "f0",
+            "patch": patch_name,
+            "duration_ms": durations[k],
+            "kind": "key" if is_key else "inbetween",
+            "events": f_evs,
+        })
+
+    spec_name = f"{arch}_{action}"
+    need_root_motion = action in ("attack", "run", "jump", "death")
+    anchor_mode = "none" if action in ("jump", "death") else "bottom"
+    spec_obj: Dict[str, Any] = {
+        "name": spec_name,
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "choreography": "choreography.json",
+        "motion_plan": "motion_plan.json",
+        "loop": is_loop,
+        "direction": "forward",
+        "anchor": anchor_mode,
+        "root_motion": need_root_motion,
+        "ppu": 16,
+        "pivot": "bottom",
+        "style": "smooth",
+        "frames": frame_entries,
+    }
+    if layers_p is not None:
+        spec_obj["layers"] = "layers.json"
+    if action in ("walk", "run", "attack"):
+        spec_obj["checks"] = {"baseline_tolerance": 3, "centroid_tolerance": 4.0}
+    if normal_maps:
+        spec_obj["normal_maps"] = True
+        spec_obj["normal_y_convention"] = norm_conv
+    spec_p = out_p / "spec.json"
+    spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8")
+
+    # visual_plan.json covering every part in master anatomy
+    all_used_chars = [
+        CHARSET[int(v)]
+        for v in sorted(set(np.unique(src_master_g.data[src_master_g.data >= 0]).tolist()))
+    ] or [CHARSET[0]]
+    non_vfx_parts = [pid for pid, pd in out_anat.parts.items() if not pd.ephemeral_vfx]
+    vfx_parts = [pid for pid, pd in out_anat.parts.items() if pd.ephemeral_vfx]
+    materials_vp: Dict[str, Any] = {
+        "body": {
+            "surface_class": "slime" if arch == "slime_blob" else "leather",
+            "palette_chars": all_used_chars,
+            "assigned_parts": non_vfx_parts,
+        }
+    }
+    if vfx_parts:
+        materials_vp["vfx"] = {
+            "surface_class": "vfx",
+            "palette_chars": all_used_chars[: min(2, len(all_used_chars))],
+            "assigned_parts": vfx_parts,
+        }
+    vp_obj = new_visual_plan(
+        subject=f"{arch} {action} (skin-master)",
+        canvas=[w_c, h_c],
+        palette_source=",".join(pal_hex),
+        light_dir="top-left",
+        outline_mode="selective",
+        plane_mode="layered" if out_lspec is not None else "flat",
+        anatomy_mode="rigged",
+        form_mode="volumetric_2d",
+        motion_mode="animated",
+        materials=materials_vp,
+        anatomy_ref="anatomy.json",
+        layers_ref="layers.json" if out_lspec is not None else None,
+    )
+    if out_lspec is not None:
+        vp_obj["planes"]["depth_order"] = [ld.id for ld in out_lspec.layers]
+    vp_obj["motion"]["choreography_ref"] = "choreography.json"
+    vp_p = out_p / "visual_plan.json"
+    validate_visual_plan(vp_obj, plan_dir=out_p, palette=pal_rgb, anatomy_parts=list(out_anat.parts), workspace_root=w_root)
+    vp_p.write_text(json.dumps(vp_obj, indent=2) + "\n", encoding="utf-8")
+
+    # choreography.json
+    action_cls = _resolve_action_class(action)
+    mapped_parts: List[str] = []
+    for val in resolved_pm.values():
+        if isinstance(val, str):
+            mapped_parts.append(val)
+        else:
+            mapped_parts.extend(val)
+    drv_part = mapped_parts[0] if mapped_parts else root_part
+    part_roles: Dict[str, str] = {}
+    for pid in non_vfx_parts:
+        if pid == drv_part:
+            part_roles[pid] = "primary_driver"
+        elif pid == root_part:
+            part_roles[pid] = "supporting"
+        elif pid in mapped_parts:
+            part_roles[pid] = "counterbalance"
+        else:
+            part_roles[pid] = "secondary_lag"
+    traj_kind = "arc" if action_cls in ("slash", "claw_swipe", "attack_hero", "attack_enemy", "jump", "death") else (
+        "oscillatory" if action_cls in ("idle", "walk", "run") else "minimal"
+    )
+    mc_obj: Dict[str, Any] = {
+        "trajectory_kind": traj_kind,
+        "expected_key_iou_max": 0.99 if action_cls == "idle" else 0.96,
+        "body_participation_min": 0.0 if action_cls in ("idle", "stoic_cast") else 0.40,
+        "grip_contacts": [],
+    }
+    default_phase = "contact" if is_loop else "neutral"
+    beats = []
+    for k, fe in enumerate(frame_entries):
+        ph = str(poses[k].get("phase", default_phase))
+        if ph not in V1_PHASES:
+            ph = default_phase
+        beats.append({"frame_id": fe["id"], "phase": ph, "intent": f"{action_cls} {ph}"})
+    choreo_obj: Dict[str, Any] = {
+        "schema": "pixelsmith-choreography/1",
+        "spec": "spec.json",
+        "anatomy": "anatomy.json",
+        "visual_plan": "visual_plan.json",
+        "action_class": action_cls,
+        "motion_mode": "hybrid_discrete",
+        "motion_contract": mc_obj,
+        "part_roles": part_roles,
+        "beats": beats,
+    }
+    if layers_p is not None:
+        choreo_obj["layers"] = "layers.json"
+    validate_choreography(choreo_obj)
+    choreo_p = out_p / "choreography.json"
+    choreo_p.write_text(json.dumps(choreo_obj, indent=2) + "\n", encoding="utf-8")
+
+    # motion_plan.json
+    part_compliance: Dict[str, Any] = {}
+    for pid, pd in out_anat.parts.items():
+        if pd.ephemeral_vfx:
+            vfx_lid = "vfx"
+            if out_lspec is not None:
+                for sd in out_lspec.segments.values():
+                    if sd.part == pid:
+                        vfx_lid = sd.layer
+                        break
+            part_compliance[pid] = {"class": "vfx_emissive", "layer": vfx_lid}
+        else:
+            part_compliance[pid] = {"class": "elastic_body" if arch == "slime_blob" else "rigid_skeleton"}
+    mp_obj = {
+        "schema": "pixelsmith-motion-plan/1",
+        "execution_profile": "character_cyclic" if is_loop else "character_action",
+        "part_compliance": part_compliance,
+        "operators": [],
+    }
+    mp_p = out_p / "motion_plan.json"
+    mp_p.write_text(json.dumps(mp_obj, indent=2) + "\n", encoding="utf-8")
+    load_motion_plan(mp_p, visual_plan=vp_obj)
+
+    lock_p = write_anatomy_lock(
+        str(anat_p),
+        workspace_root=w_root,
+        layers_path=str(layers_p) if layers_p is not None else None,
+    )
+
+    out_rep: Dict[str, Any] = {
+        "schema": RIG25D_SCHEMA,
+        "skin_mode": True,
+        "part_map": resolved_pm,
+        "archetype": arch,
+        "action": action,
+        "frames": num_frames,
+        "out_dir": str(out_p),
+        "spec": str(spec_p),
+        "anatomy": str(anat_p),
+        "anatomy_lock": str(lock_p),
+        "visual_plan": str(vp_p),
+        "choreography": str(choreo_p),
+        "motion_plan": str(mp_p),
+        "patches": [str(p) for p in patch_paths],
+        "depth_swaps": [],
+        "vfx_frames": [],
+    }
+    if layers_p is not None:
+        out_rep["layers"] = str(layers_p)
+    return out_rep
+
+
 def draft_rig25d_animation(
     rig_path: str | Path,
     *,
@@ -1775,8 +2345,12 @@ def draft_rig25d_animation(
     frames: Optional[int] = None,
     normal_maps: bool = False,
     normal_y_convention: str = "opengl",
+    skin_master: Optional[str | Path] = None,
+    skin_anatomy: Optional[str | Path] = None,
+    skin_layers: Optional[str | Path] = None,
+    part_map: Optional[Dict[str, Any] | str | Path] = None,
 ) -> Dict[str, Any]:
-    """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project with `--deform` / `deform_clear`."""
+    """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project, or drive a 2D `--skin-master`."""
     norm_conv = normalize_y_convention(normal_y_convention)
     rp = Path(rig_path)
     _assert_safe_path_components(rp)
@@ -1811,6 +2385,22 @@ def draft_rig25d_animation(
     _assert_safe_path_components(out_p)
     if out_p.exists() and not out_p.is_dir():
         raise Rig25DError(f"output path {out_p} exists and is not a directory", code="invalid-relative-path")
+
+    if skin_master is not None:
+        return _draft_skin_master_animation(
+            rig,
+            rp=rp,
+            action=action,
+            out_p=out_p,
+            num_frames=num_frames,
+            norm_conv=norm_conv,
+            normal_maps=normal_maps,
+            skin_master=skin_master,
+            skin_anatomy=skin_anatomy,
+            skin_layers=skin_layers,
+            part_map=part_map,
+        )
+
     out_p.mkdir(parents=True, exist_ok=True)
 
     arch = str(rig["archetype"])
