@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from PIL import Image
 
 from .anatomy import (
     PART_NONE,
@@ -28,13 +30,30 @@ from .grid import TRANSPARENT, Grid
 from .kinematics import solve_two_bone_2d
 from .layers import SEG_NONE, save_mask_grid, save_segments_grid
 from .motion_plan import load_motion_plan
+from .normal_map import NORMAL_Y_CONVENTIONS, encode_normal_rgba, normalize_y_convention
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
 from .visual_plan import new_visual_plan, validate_visual_plan
 
 RIG25D_SCHEMA = "pixelsmith-rig25d/1"
+NORMAL_CACHE_SCHEMA = "pixelsmith-normal-cache/1"
 
 ARCHETYPES: Tuple[str, ...] = ("humanoid", "heavy_boss", "quadruped", "slime_blob")
 CYCLIC_ACTIONS = frozenset({"idle", "walk", "run"})
+SURFACE_DETAIL_PRESETS: Tuple[str, ...] = (
+    "auto",
+    "armored",
+    "organic_muscle",
+    "cloth_draped",
+    "chitin_plates",
+    "slime_translucent",
+    "none",
+)
+_ARCHETYPE_AUTO_SURFACE: Dict[str, str] = {
+    "humanoid": "armored",
+    "heavy_boss": "chitin_plates",
+    "quadruped": "organic_muscle",
+    "slime_blob": "slime_translucent",
+}
 
 
 class Rig25DError(SpecError):
@@ -42,7 +61,9 @@ class Rig25DError(SpecError):
 
 
 _RIG_TOP_REQ = {"schema", "archetype", "canvas_size", "palette", "proportions", "ik_chains", "actions"}
-_RIG_TOP_OPT = {"notes"}
+_RIG_TOP_OPT = {"notes", "surface_detail"}
+_SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides"}
+_SURFACE_PART_OVERRIDE_OPT = {"preset", "bands", "joint_accent", "grit"}
 
 _PROP_REQ = {
     "root_height_px",
@@ -599,6 +620,71 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
         if not isinstance(raw["notes"], str):
             raise Rig25DError("invalid-field-type: rig25d.notes must be a string", code="invalid-field-type")
         rig_norm["notes"] = raw["notes"]
+    if "surface_detail" in raw:
+        sd_raw = raw["surface_detail"]
+        if not isinstance(sd_raw, dict):
+            raise Rig25DError("invalid-field-type: rig25d.surface_detail must be an object", code="invalid-field-type")
+        check_closed_keys(sd_raw, set(), _SURFACE_DETAIL_OPT, "rig25d.surface_detail", err_cls=Rig25DError)
+        sd_norm: Dict[str, Any] = {}
+        if "preset" in sd_raw:
+            pv = sd_raw["preset"]
+            if not isinstance(pv, str) or pv not in SURFACE_DETAIL_PRESETS:
+                raise Rig25DError(
+                    f"invalid-spec-field: surface_detail.preset must be one of {SURFACE_DETAIL_PRESETS}, got {pv!r}",
+                    code="invalid-spec-field",
+                )
+            sd_norm["preset"] = pv
+        if "ao_strength" in sd_raw:
+            sd_norm["ao_strength"] = _check_finite_num(
+                sd_raw["ao_strength"], "surface_detail.ao_strength", min_val=0.0, max_val=0.6
+            )
+        if "rim_highlight" in sd_raw:
+            if not isinstance(sd_raw["rim_highlight"], bool):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.rim_highlight must be boolean",
+                    code="invalid-field-type",
+                )
+            sd_norm["rim_highlight"] = sd_raw["rim_highlight"]
+        if "uv_lock" in sd_raw:
+            if not isinstance(sd_raw["uv_lock"], bool):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.uv_lock must be boolean",
+                    code="invalid-field-type",
+                )
+            sd_norm["uv_lock"] = sd_raw["uv_lock"]
+        if "part_overrides" in sd_raw:
+            po_raw = sd_raw["part_overrides"]
+            if not isinstance(po_raw, dict):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.part_overrides must be an object",
+                    code="invalid-field-type",
+                )
+            po_norm: Dict[str, Dict[str, Any]] = {}
+            for pname, pcfg in po_raw.items():
+                if not isinstance(pname, str) or not pname:
+                    raise Rig25DError("invalid-field-type: part_overrides key must be non-empty string", code="invalid-field-type")
+                if not isinstance(pcfg, dict):
+                    raise Rig25DError(f"invalid-field-type: part_overrides.{pname} must be an object", code="invalid-field-type")
+                check_closed_keys(pcfg, set(), _SURFACE_PART_OVERRIDE_OPT, f"surface_detail.part_overrides.{pname}", err_cls=Rig25DError)
+                entry_p: Dict[str, Any] = {}
+                if "preset" in pcfg:
+                    pp = pcfg["preset"]
+                    if not isinstance(pp, str) or pp not in SURFACE_DETAIL_PRESETS:
+                        raise Rig25DError(f"invalid-spec-field: part_overrides.{pname}.preset invalid: {pp!r}", code="invalid-spec-field")
+                    entry_p["preset"] = pp
+                if "bands" in pcfg:
+                    if not is_int_strict(pcfg["bands"]) or int(pcfg["bands"]) < 1 or int(pcfg["bands"]) > 12:
+                        raise Rig25DError(f"invalid-spec-field: part_overrides.{pname}.bands must be int 1..12", code="invalid-spec-field")
+                    entry_p["bands"] = int(pcfg["bands"])
+                if "joint_accent" in pcfg:
+                    if not isinstance(pcfg["joint_accent"], bool):
+                        raise Rig25DError(f"invalid-field-type: part_overrides.{pname}.joint_accent must be bool", code="invalid-field-type")
+                    entry_p["joint_accent"] = pcfg["joint_accent"]
+                if "grit" in pcfg:
+                    entry_p["grit"] = _check_finite_num(pcfg["grit"], f"part_overrides.{pname}.grit", min_val=0.0, max_val=1.0)
+                po_norm[pname] = entry_p
+            sd_norm["part_overrides"] = po_norm
+        rig_norm["surface_detail"] = sd_norm
 
     ik_diagnostics: List[Dict[str, Any]] = []
     unreachable_count = 0
@@ -798,8 +884,12 @@ def _build_material_ramps(palette_hex: Sequence[str]) -> Dict[str, List[int]]:
     def _q(frac: float) -> int:
         return order[min(n - 1, max(0, int(round(frac * (n - 1)))))]
 
-    limb_bg = _dedup_keep_order([order[0], _q(0.18)])
-    limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
+    if n >= 6:
+        limb_bg = _dedup_keep_order([order[0], _q(0.14), _q(0.30)])
+        limb_fg = _dedup_keep_order([order[0], _q(0.46), _q(0.72), order[n - 1]])
+    else:
+        limb_bg = _dedup_keep_order([order[0], _q(0.18)])
+        limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
     torso = _dedup_keep_order([order[0], _q(0.28), _q(0.56), _q(0.84)])
     head = _dedup_keep_order([order[0], _q(0.38), _q(0.68), _q(0.92)])
     vfx = _dedup_keep_order([_q(0.78), order[n - 1]])
@@ -831,6 +921,161 @@ def _quantize_ramp(ramp: Sequence[int], shade: float) -> int:
     return int(ramp[idx])
 
 
+def _resolve_surface_detail_cfg(rig: Dict[str, Any], part_name: Optional[str] = None) -> Dict[str, Any]:
+    """Resolve effective surface detail settings for a rig/part."""
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    arch = str(rig["archetype"])
+    raw = rig.get("surface_detail") or {}
+    preset = str(raw.get("preset", "auto"))
+    if preset == "auto":
+        preset = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored") if max(w_c, h_c) >= 48 else "none"
+    ao_default = 0.30 if max(w_c, h_c) >= 64 else (0.16 if max(w_c, h_c) >= 48 else 0.0)
+    cfg: Dict[str, Any] = {
+        "preset": preset,
+        "ao_strength": float(raw.get("ao_strength", ao_default)),
+        "rim_highlight": bool(raw.get("rim_highlight", preset != "none")),
+        "uv_lock": bool(raw.get("uv_lock", True)),
+        "bands": 4,
+        "joint_accent": True,
+        "grit": 0.25,
+    }
+    if part_name and isinstance(raw.get("part_overrides"), dict):
+        po = raw["part_overrides"].get(part_name)
+        if isinstance(po, dict):
+            for k, v in po.items():
+                if k == "preset" and v == "auto":
+                    cfg["preset"] = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored")
+                else:
+                    cfg[k] = v
+    return cfg
+
+
+def _eval_uv_detail_vec(
+    u: np.ndarray,
+    v: np.ndarray,
+    *,
+    preset: str,
+    shape_kind: str,
+    bands: int = 4,
+    joint_accent: bool = True,
+    grit: float = 0.25,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute UV-locked `(shade_delta, bump_u, bump_v)` producing 2x2-coherent anatomical clusters."""
+    zeros = np.zeros_like(u, dtype=np.float32)
+    if preset == "none":
+        return zeros, zeros, zeros
+
+    # Snap UV slightly so adjacent pixels form coherent 2x2+ pixel clusters rather than 1px static
+    if shape_kind == "capsule":
+        # u in [0, 1] along bone, v in [-1, 1] around bone circumference
+        s_q = np.floor(u * 10.0) / 10.0
+        v_q = np.floor((v + 1.0) * 6.0) / 6.0 - 1.0
+        delta = np.zeros_like(u, dtype=np.float32)
+        bu = np.zeros_like(u, dtype=np.float32)
+        bv = np.zeros_like(u, dtype=np.float32)
+
+        if preset == "armored":
+            # Joint cuffs & greave plate seams + longitudinal armor bevel flute
+            cuff = ((u >= 0.08) & (u <= 0.22)) | ((u >= 0.44) & (u <= 0.58)) | ((u >= 0.78) & (u <= 0.92))
+            seam = (np.abs(u - 0.23) < 0.045) | (np.abs(u - 0.59) < 0.045) | (np.abs(u - 0.77) < 0.045)
+            flute = np.sin(v_q * math.pi * 3.0)
+            delta = np.where(cuff & joint_accent, 0.24, 0.0) + 0.16 * flute
+            delta = np.where(seam, -0.30, delta)
+            bu = np.where(seam, -0.32, np.where(cuff, 0.18, 0.0))
+            bv = 0.24 * np.cos(v_q * math.pi * 3.0)
+        elif preset == "chitin_plates":
+            # Overlapping chevron chitin segments along limb
+            seg_wave = np.sin((u * (bands + 1.5) + 0.25 * np.abs(v_q)) * 2.0 * math.pi)
+            ridge = np.cos(v_q * math.pi * 2.5)
+            delta = 0.24 * np.sign(seg_wave) * (np.abs(seg_wave) > 0.25) + 0.14 * ridge
+            bu = 0.30 * np.cos((u * (bands + 1.5)) * 2.0 * math.pi)
+            bv = 0.20 * np.sin(v_q * math.pi * 2.5)
+        elif preset == "organic_muscle":
+            # Tendon striations + sculpted joint pads + muscle bulge clusters
+            tendon = np.sin(v_q * math.pi * 3.5 + s_q * 2.2)
+            joint_pad = ((u >= 0.08) & (u <= 0.24)) | ((u >= 0.45) & (u <= 0.60)) | ((u >= 0.80) & (u <= 0.94))
+            crease = (np.abs(u - 0.44) < 0.05) | (np.abs(u - 0.79) < 0.05)
+            delta = 0.22 * tendon + np.where(joint_pad & joint_accent, 0.18, -0.06)
+            delta = np.where(crease, -0.28, delta)
+            bu = np.where(crease, -0.26, 0.12 * np.cos(s_q * math.pi * 4.0))
+            bv = 0.24 * np.cos(v_q * math.pi * 3.5)
+        elif preset == "cloth_draped":
+            fold = np.sin((u * 3.5 + v_q * 2.0) * math.pi)
+            hem = (u >= 0.78) & (u <= 0.92)
+            delta = 0.22 * fold + np.where(hem, 0.20, 0.0)
+            bu = 0.22 * np.cos((u * 3.5 + v_q * 2.0) * math.pi)
+            bv = 0.16 * fold
+        else:  # slime_translucent
+            bubble = (np.sin(s_q * math.pi * 5.0) * np.cos(v_q * math.pi * 3.0)) > 0.42
+            delta = np.where(bubble, 0.26, -0.06 * np.sin(u * math.pi * 3.0))
+            bu = np.where(bubble, 0.15, 0.0)
+            bv = np.where(bubble, 0.15, 0.0)
+
+        # Deterministic coarse UV cluster break so no huge monotone strip survives
+        if grit > 0.0 and preset != "slime_translucent":
+            cell = np.sin(np.floor(u * 6.0) * 12.9898 + np.floor((v + 1.0) * 4.0) * 78.233)
+            delta = delta + float(grit) * 0.36 * np.sign(cell) * (np.abs(cell) > 0.45)
+        return delta.astype(np.float32), bu.astype(np.float32), bv.astype(np.float32)
+
+    # Ellipsoid: u_lon in [-1, 1], v_lat in [-1, 1]
+    u_q = np.floor((u + 1.0) * 5.0) / 5.0 - 1.0
+    v_q = np.floor((v + 1.0) * 5.0) / 5.0 - 1.0
+    delta = np.zeros_like(u, dtype=np.float32)
+    bu = np.zeros_like(u, dtype=np.float32)
+    bv = np.zeros_like(u, dtype=np.float32)
+
+    if preset == "armored":
+        # Breastplate/collar/belt plate breaks + sternum ridge + shoulder trim
+        belt = (v >= -0.35) & (v <= -0.15)
+        collar = (v >= 0.42) & (v <= 0.62)
+        seam = (np.abs(v + 0.14) < 0.055) | (np.abs(v - 0.41) < 0.055) | (np.abs(u) < 0.07)
+        plate_facet = np.sin(u_q * math.pi * 3.0) * np.cos(v_q * math.pi * 2.5)
+        delta = 0.22 * plate_facet + np.where(belt | collar, 0.24, 0.0)
+        delta = np.where(seam, -0.30, delta)
+        bu = np.where(np.abs(u) < 0.07, -0.28, 0.22 * np.cos(u_q * math.pi * 3.0))
+        bv = np.where(seam, -0.28, 0.18 * np.sin(v_q * math.pi * 2.5))
+    elif preset == "chitin_plates":
+        chev = np.sin((v * (bands + 1.0) + 0.35 * np.abs(u_q)) * math.pi * 1.8)
+        spine = np.abs(u) < 0.14
+        delta = 0.26 * np.sign(chev) * (np.abs(chev) > 0.22) + np.where(spine, 0.20, 0.0)
+        bu = 0.22 * np.sin(u_q * math.pi * 3.0)
+        bv = 0.28 * np.cos((v * (bands + 1.0)) * math.pi * 1.8)
+    elif preset == "organic_muscle":
+        ribs = np.sin(v_q * math.pi * 3.5) * np.cos(u_q * math.pi * 2.5)
+        dorsal = (v > 0.30) & (np.abs(u) < 0.45)
+        fur_band = (np.abs(v - 0.15) < 0.09) | (np.abs(v + 0.30) < 0.09)
+        delta = 0.24 * ribs + np.where(dorsal, 0.18, 0.0) + np.where(fur_band, -0.22, 0.0)
+        bu = 0.20 * np.sin(u_q * math.pi * 2.5)
+        bv = 0.24 * np.cos(v_q * math.pi * 3.5)
+    elif preset == "cloth_draped":
+        folds = np.sin((u_q * 3.0 + v_q * 2.2) * math.pi)
+        sash = np.abs(u - v * 0.65) < 0.16
+        delta = 0.22 * folds + np.where(sash, 0.24, 0.0)
+        bu = 0.20 * np.cos((u_q * 3.0 + v_q * 2.2) * math.pi)
+        bv = 0.18 * folds
+    else:  # slime_translucent
+        speck = (np.sin(u_q * math.pi * 4.0) * np.sin(v_q * math.pi * 4.0)) > 0.45
+        delta = np.where(speck, 0.25, 0.0)
+        bu = np.where(speck, 0.15, 0.0)
+        bv = np.where(speck, 0.15, 0.0)
+
+    if grit > 0.0 and preset != "slime_translucent":
+        cell = np.sin(np.floor((u + 1.0) * 5.0) * 17.13 + np.floor((v + 1.0) * 5.0) * 43.71)
+        delta = delta + float(grit) * 0.34 * np.sign(cell) * (np.abs(cell) > 0.45)
+
+    return delta.astype(np.float32), bu.astype(np.float32), bv.astype(np.float32)
+
+
+def _quantize_ramp_vec(ramp: Sequence[int], shade: np.ndarray) -> np.ndarray:
+    ramp_arr = np.asarray(ramp, dtype=np.int16)
+    n_r = len(ramp_arr)
+    if n_r <= 1:
+        return np.full(shade.shape, int(ramp_arr[0]), dtype=np.int16)
+    s = np.clip(shade, 0.0, 0.999999)
+    idx = np.minimum(n_r - 1, (s * float(n_r)).astype(np.int32))
+    return ramp_arr[idx]
+
+
 def _rasterize_ellipsoid(
     zbuf: np.ndarray,
     cbuf: np.ndarray,
@@ -847,8 +1092,11 @@ def _rasterize_ellipsoid(
     ramp: Sequence[int],
     light_dir: Tuple[float, float, float],
     shade_bias: float = 0.0,
+    shbuf: Optional[np.ndarray] = None,
+    nbuf: Optional[np.ndarray] = None,
+    detail_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Analytic 3D oriented ellipsoid rasterizer updating `(zbuf, cbuf, pbuf, sbuf)`."""
+    """Vectorized analytic 3D oriented ellipsoid rasterizer with UV-locked detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
     by_c = h_canvas - 1.0
     cx, cy, cz = center_world
@@ -871,44 +1119,89 @@ def _rasterize_ellipsoid(
     if a_coef <= 1e-12:
         return
 
+    py_g, px_g = np.mgrid[py_min : py_max + 1, px_min : px_max + 1]
+    dx = (px_g.astype(np.float64) - cx_c) - cx
+    dy = (by_c - py_g.astype(np.float64)) - cy
+
+    q0 = (dx * u_ax[0] + dy * u_ax[1]) * inv_rx
+    q1 = (dx * v_ax[0] + dy * v_ax[1]) * inv_ry
+    q2 = (dx * w_ax[0] + dy * w_ax[1]) * inv_rz
+    b_coef = q0 * du + q1 * dv + q2 * dw
+    c_coef = q0 * q0 + q1 * q1 + q2 * q2 - 1.0
+    disc = b_coef * b_coef - a_coef * c_coef
+    hit = disc >= 0.0
+    if not hit.any():
+        return
+
+    z_rel = (-b_coef + np.sqrt(np.maximum(0.0, disc))) / a_coef
+    z_hit = cz + z_rel
+    z_sub = zbuf[py_min : py_max + 1, px_min : px_max + 1]
+    take = hit & (z_hit > z_sub)
+    if not take.any():
+        return
+
+    qh0 = q0 + z_rel * du
+    qh1 = q1 + z_rel * dv
+    qh2 = q2 + z_rel * dw
+    nl0, nl1, nl2 = qh0 * inv_rx, qh1 * inv_ry, qh2 * inv_rz
+    nx = nl0 * u_ax[0] + nl1 * v_ax[0] + nl2 * w_ax[0]
+    ny = nl0 * u_ax[1] + nl1 * v_ax[1] + nl2 * w_ax[1]
+    nz = nl0 * u_ax[2] + nl1 * v_ax[2] + nl2 * w_ax[2]
+    nmag = np.sqrt(nx * nx + ny * ny + nz * nz)
+    safe_n = np.where(nmag > 1e-12, nmag, 1.0)
+    nx = nx / safe_n
+    ny = ny / safe_n
+    nz = nz / safe_n
+
+    dcfg = detail_cfg or {"preset": "none", "rim_highlight": False, "uv_lock": False}
+    preset = str(dcfg.get("preset", "none"))
+    if preset != "none":
+        if bool(dcfg.get("uv_lock", True)):
+            u_uv = np.arctan2(qh0, qh2) / math.pi
+            v_uv = np.arcsin(np.clip(qh1, -1.0, 1.0)) / (0.5 * math.pi)
+        else:
+            u_uv = dx / max(1.0, rx)
+            v_uv = dy / max(1.0, ry)
+        s_delta, bu, bv = _eval_uv_detail_vec(
+            u_uv.astype(np.float32),
+            v_uv.astype(np.float32),
+            preset=preset,
+            shape_kind="ellipsoid",
+            bands=int(dcfg.get("bands", 4)),
+            joint_accent=bool(dcfg.get("joint_accent", True)),
+            grit=float(dcfg.get("grit", 0.25)),
+        )
+        nx = nx + bu * u_ax[0] + bv * v_ax[0]
+        ny = ny + bu * u_ax[1] + bv * v_ax[1]
+        nz = np.maximum(0.05, nz + 0.35 * (bu * u_ax[2] + bv * v_ax[2]))
+        nmag2 = np.sqrt(nx * nx + ny * ny + nz * nz)
+        safe_n2 = np.where(nmag2 > 1e-12, nmag2, 1.0)
+        nx, ny, nz = nx / safe_n2, ny / safe_n2, nz / safe_n2
+    else:
+        s_delta = np.zeros_like(nx, dtype=np.float32)
+
     lx_dir, ly_dir, lz_dir = light_dir
-    for py in range(py_min, py_max + 1):
-        wy = by_c - float(py)
-        dy = wy - cy
-        for px in range(px_min, px_max + 1):
-            wx = float(px) - cx_c
-            dx = wx - cx
-            q0 = (dx * u_ax[0] + dy * u_ax[1]) * inv_rx
-            q1 = (dx * v_ax[0] + dy * v_ax[1]) * inv_ry
-            q2 = (dx * w_ax[0] + dy * w_ax[1]) * inv_rz
-            b_coef = q0 * du + q1 * dv + q2 * dw
-            c_coef = q0 * q0 + q1 * q1 + q2 * q2 - 1.0
-            disc = b_coef * b_coef - a_coef * c_coef
-            if disc < 0.0:
-                continue
-            z_rel = (-b_coef + math.sqrt(disc)) / a_coef
-            z_hit = cz + z_rel
-            if z_hit <= float(zbuf[py, px]):
-                continue
-            qh0 = q0 + z_rel * du
-            qh1 = q1 + z_rel * dv
-            qh2 = q2 + z_rel * dw
-            nl0, nl1, nl2 = qh0 * inv_rx, qh1 * inv_ry, qh2 * inv_rz
-            nx = nl0 * u_ax[0] + nl1 * v_ax[0] + nl2 * w_ax[0]
-            ny = nl0 * u_ax[1] + nl1 * v_ax[1] + nl2 * w_ax[1]
-            nz = nl0 * u_ax[2] + nl1 * v_ax[2] + nl2 * w_ax[2]
-            nmag = math.sqrt(nx * nx + ny * ny + nz * nz)
-            if nmag > 1e-12:
-                nx /= nmag
-                ny /= nmag
-                nz /= nmag
-            ndotl = max(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
-            rim = 0.0 if abs(nz) < 0.24 else 1.0
-            shade = (0.18 + 0.82 * ndotl + shade_bias) * rim
-            zbuf[py, px] = z_hit
-            cbuf[py, px] = _quantize_ramp(ramp, shade)
-            pbuf[py, px] = part_idx
-            sbuf[py, px] = seg_idx
+    ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
+    rim_out = np.where(np.abs(nz) < 0.24, 0.0, 1.0)
+    rim_boost = (
+        np.where((ndotl >= 0.68) & (nz >= 0.24) & (nz <= 0.62), 0.18, 0.0)
+        if bool(dcfg.get("rim_highlight", False))
+        else 0.0
+    )
+    shade = (0.18 + 0.82 * ndotl + shade_bias + s_delta + rim_boost) * rim_out
+    q_col = _quantize_ramp_vec(ramp, shade)
+
+    z_sub[take] = z_hit[take]
+    cbuf[py_min : py_max + 1, px_min : px_max + 1][take] = q_col[take]
+    pbuf[py_min : py_max + 1, px_min : px_max + 1][take] = part_idx
+    sbuf[py_min : py_max + 1, px_min : px_max + 1][take] = seg_idx
+    if shbuf is not None:
+        shbuf[py_min : py_max + 1, px_min : px_max + 1][take] = shade[take].astype(np.float32)
+    if nbuf is not None:
+        n_sub = nbuf[py_min : py_max + 1, px_min : px_max + 1]
+        n_sub[take, 0] = nx[take].astype(np.float32)
+        n_sub[take, 1] = ny[take].astype(np.float32)
+        n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
 
 
 def _rasterize_capsule(
@@ -928,8 +1221,11 @@ def _rasterize_capsule(
     ramp: Sequence[int],
     light_dir: Tuple[float, float, float],
     shade_bias: float = 0.0,
+    shbuf: Optional[np.ndarray] = None,
+    nbuf: Optional[np.ndarray] = None,
+    detail_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Analytic 3D tapered capsule rasterizer updating `(zbuf, cbuf, pbuf, sbuf)`."""
+    """Vectorized analytic 3D tapered capsule rasterizer with bone-locked UV detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
     by_c = h_canvas - 1.0
     ax, ay, az = p_a
@@ -945,33 +1241,163 @@ def _rasterize_capsule(
     if px_min > px_max or py_min > py_max:
         return
 
+    py_g, px_g = np.mgrid[py_min : py_max + 1, px_min : px_max + 1]
+    wx = px_g.astype(np.float64) - cx_c
+    wy = by_c - py_g.astype(np.float64)
+
+    if ab_len2 <= 1e-12:
+        s = np.zeros_like(wx)
+        tx, ty = 1.0, 0.0
+    else:
+        s = np.clip(((wx - ax) * abx + (wy - ay) * aby) / ab_len2, 0.0, 1.0)
+        ab_len = math.sqrt(ab_len2)
+        tx, ty = abx / ab_len, aby / ab_len
+    px_n, py_n = -ty, tx
+
+    pc_x = ax + s * abx
+    pc_y = ay + s * aby
+    pc_z = az + s * (bz - az)
+    rs = r_a + s * (r_b - r_a)
+    dx = wx - pc_x
+    dy = wy - pc_y
+    d2 = dx * dx + dy * dy
+    hit = d2 <= (rs * rs)
+    if not hit.any():
+        return
+
+    dz = np.sqrt(np.maximum(0.0, rs * rs - d2))
+    z_hit = pc_z + dz
+    z_sub = zbuf[py_min : py_max + 1, px_min : px_max + 1]
+    take = hit & (z_hit > z_sub)
+    if not take.any():
+        return
+
+    inv_r = 1.0 / np.maximum(1e-9, rs)
+    nx = dx * inv_r
+    ny = dy * inv_r
+    nz = dz * inv_r
+
+    dcfg = detail_cfg or {"preset": "none", "rim_highlight": False, "uv_lock": False}
+    preset = str(dcfg.get("preset", "none"))
+    if preset != "none":
+        if bool(dcfg.get("uv_lock", True)):
+            d_perp = dx * px_n + dy * py_n
+            u_uv = s
+            v_uv = np.arctan2(d_perp, dz) / math.pi
+        else:
+            u_uv = (wx - ax) / max(1.0, math.sqrt(ab_len2) + r_a)
+            v_uv = (wy - ay) / max(1.0, r_a + r_b)
+        s_delta, bu, bv = _eval_uv_detail_vec(
+            u_uv.astype(np.float32),
+            v_uv.astype(np.float32),
+            preset=preset,
+            shape_kind="capsule",
+            bands=int(dcfg.get("bands", 4)),
+            joint_accent=bool(dcfg.get("joint_accent", True)),
+            grit=float(dcfg.get("grit", 0.25)),
+        )
+        nx = nx + bu * tx + bv * px_n
+        ny = ny + bu * ty + bv * py_n
+        nz = np.maximum(0.05, nz)
+        nmag = np.sqrt(nx * nx + ny * ny + nz * nz)
+        safe_n = np.where(nmag > 1e-12, nmag, 1.0)
+        nx, ny, nz = nx / safe_n, ny / safe_n, nz / safe_n
+    else:
+        s_delta = np.zeros_like(nx, dtype=np.float32)
+
     lx_dir, ly_dir, lz_dir = light_dir
-    for py in range(py_min, py_max + 1):
-        wy = by_c - float(py)
-        for px in range(px_min, px_max + 1):
-            wx = float(px) - cx_c
-            s = 0.0 if ab_len2 <= 1e-12 else max(0.0, min(1.0, ((wx - ax) * abx + (wy - ay) * aby) / ab_len2))
-            pc_x = ax + s * abx
-            pc_y = ay + s * aby
-            pc_z = az + s * (bz - az)
-            rs = r_a + s * (r_b - r_a)
-            dx, dy = wx - pc_x, wy - pc_y
-            d2 = dx * dx + dy * dy
-            if d2 > rs * rs:
+    ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
+    rim_out = np.where(nz < 0.22, 0.0, 1.0)
+    rim_boost = (
+        np.where((ndotl >= 0.68) & (nz >= 0.22) & (nz <= 0.62), 0.18, 0.0)
+        if bool(dcfg.get("rim_highlight", False))
+        else 0.0
+    )
+    shade = (0.20 + 0.80 * ndotl + shade_bias + s_delta + rim_boost) * rim_out
+    q_col = _quantize_ramp_vec(ramp, shade)
+
+    z_sub[take] = z_hit[take]
+    cbuf[py_min : py_max + 1, px_min : px_max + 1][take] = q_col[take]
+    pbuf[py_min : py_max + 1, px_min : px_max + 1][take] = part_idx
+    sbuf[py_min : py_max + 1, px_min : px_max + 1][take] = seg_idx
+    if shbuf is not None:
+        shbuf[py_min : py_max + 1, px_min : px_max + 1][take] = shade[take].astype(np.float32)
+    if nbuf is not None:
+        n_sub = nbuf[py_min : py_max + 1, px_min : px_max + 1]
+        n_sub[take, 0] = nx[take].astype(np.float32)
+        n_sub[take, 1] = ny[take].astype(np.float32)
+        n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
+
+
+def _apply_depth_ao_pass(
+    lids: Tuple[str, ...],
+    zbufs: Dict[str, np.ndarray],
+    cbufs: Dict[str, np.ndarray],
+    pbufs: Dict[str, np.ndarray],
+    shbufs: Dict[str, np.ndarray],
+    *,
+    part_ramps: Dict[int, List[int]],
+    ao_strength: float,
+    scale: float,
+    light_dir: Tuple[float, float, float],
+) -> None:
+    """Vectorized depth-buffer inter-part AO & overhang cast shadow darkening."""
+    if ao_strength <= 1e-6:
+        return
+    h, w = cbufs[lids[0]].shape
+    # Composite top-visible z and part across limbs_front -> torso_core -> limbs_back
+    z_comp = np.full((h, w), -1e9, dtype=np.float64)
+    p_comp = np.full((h, w), PART_NONE, dtype=np.int16)
+    for lid in reversed(lids):
+        op = cbufs[lid] >= 0
+        take = op & (p_comp == PART_NONE)
+        z_comp[take] = zbufs[lid][take]
+        p_comp[take] = pbufs[lid][take]
+
+    r1 = max(1, int(round(1.5 * scale)))
+    r2 = max(2, int(round(3.0 * scale)))
+    # Biased slightly toward light origin (-lx_screen = +lx_world? light_dir=(-0.6, 0.7) -> top-left means pixels above-left cast shadows)
+    l_dx = -1 if light_dir[0] < 0 else 1
+    l_dy = -1 if light_dir[1] > 0 else 1  # +Y world is up -> -y in screen coords
+    offsets = (
+        (l_dy * r1, l_dx * r1, 1.0),
+        (l_dy * r2, l_dx * r2, 0.85),
+        (l_dy * r1, 0, 0.75),
+        (0, l_dx * r1, 0.75),
+        (-r1, 0, 0.45),
+        (r1, 0, 0.35),
+        (0, -r1, 0.35),
+        (0, r1, 0.35),
+    )
+    z_thresh = 0.35 * scale
+    zp = np.pad(z_comp, r2, mode="constant", constant_values=-1e9)
+    pp = np.pad(p_comp, r2, mode="constant", constant_values=PART_NONE)
+
+    for lid in lids:
+        op_l = cbufs[lid] >= 0
+        if not op_l.any():
+            continue
+        z_cur = zbufs[lid]
+        p_cur = pbufs[lid]
+        occ = np.zeros((h, w), dtype=np.float32)
+        for dy, dx, wt in offsets:
+            zn = zp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
+            pn = pp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
+            occluded = op_l & (pn != PART_NONE) & (pn != p_cur) & ((zn - z_cur) > z_thresh)
+            if occluded.any():
+                occ[occluded] += float(wt)
+        occ = np.clip(occ / 2.2, 0.0, 1.0)
+        affected = op_l & (occ > 0.05)
+        if not affected.any():
+            continue
+        new_sh = np.maximum(0.0, shbufs[lid] - float(ao_strength) * occ)
+        shbufs[lid][affected] = new_sh[affected]
+        for pid in [int(v) for v in np.unique(p_cur[affected]).tolist()]:
+            ramp = part_ramps.get(pid)
+            if ramp is None:
                 continue
-            dz = math.sqrt(max(0.0, rs * rs - d2))
-            z_hit = pc_z + dz
-            if z_hit <= float(zbuf[py, px]):
-                continue
-            inv_r = 1.0 / max(1e-9, rs)
-            nx, ny, nz = dx * inv_r, dy * inv_r, dz * inv_r
-            ndotl = max(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
-            rim = 0.0 if nz < 0.22 else 1.0
-            shade = (0.20 + 0.80 * ndotl + shade_bias) * rim
-            zbuf[py, px] = z_hit
-            cbuf[py, px] = _quantize_ramp(ramp, shade)
-            pbuf[py, px] = part_idx
-            sbuf[py, px] = seg_idx
+            pm = affected & (p_cur == pid)
+            cbufs[lid][pm] = _quantize_ramp_vec(ramp, new_sh[pm])
 
 
 def _fill_tiny_part_holes(cbuf: np.ndarray, pbuf: np.ndarray, sbuf: np.ndarray) -> None:
@@ -1100,6 +1526,13 @@ def _render_pose_m2(
     cbufs = {lid: np.full((h_c, w_c), TRANSPARENT, dtype=np.int16) for lid in lids}
     pbufs = {lid: np.full((h_c, w_c), PART_NONE, dtype=np.int16) for lid in lids}
     sbufs = {lid: np.full((h_c, w_c), SEG_NONE, dtype=np.int16) for lid in lids}
+    shbufs = {lid: np.zeros((h_c, w_c), dtype=np.float32) for lid in lids}
+    nbufs = {lid: np.zeros((h_c, w_c, 3), dtype=np.float32) for lid in lids}
+    for lid in lids:
+        nbufs[lid][..., 2] = 1.0
+
+    part_ramps: Dict[int, List[int]] = {part_to_idx["torso"]: list(ramps["torso"])}
+    base_dcfg = _resolve_surface_detail_cfg(rig)
 
     # Torso + optional head onto torso_core
     _rasterize_ellipsoid(
@@ -1112,8 +1545,12 @@ def _render_pose_m2(
         seg_idx=seg_to_idx["seg_torso"],
         ramp=ramps["torso"],
         light_dir=light_dir,
+        shbuf=shbufs["torso_core"],
+        nbuf=nbufs["torso_core"],
+        detail_cfg=_resolve_surface_detail_cfg(rig, "torso"),
     )
     if has_head:
+        part_ramps[part_to_idx["head"]] = list(ramps["head"])
         _rasterize_ellipsoid(
             zbufs["torso_core"], cbufs["torso_core"], pbufs["torso_core"], sbufs["torso_core"],
             center_world=_to_world(*h_local_c),
@@ -1124,6 +1561,9 @@ def _render_pose_m2(
             seg_idx=seg_to_idx["seg_head"],
             ramp=ramps["head"],
             light_dir=light_dir,
+            shbuf=shbufs["torso_core"],
+            nbuf=nbufs["torso_core"],
+            detail_cfg=_resolve_surface_detail_cfg(rig, "head"),
         )
 
     # Limb radii per archetype
@@ -1181,7 +1621,9 @@ def _render_pose_m2(
         )
 
         limb_ramp = ramps["limb_fg"] if is_fg else ramps["limb_bg"]
-        bias = 0.05 if is_fg else -0.20
+        bias = 0.05 if is_fg else -0.15
+        part_ramps[part_to_idx[cname]] = list(limb_ramp)
+        limb_dcfg = _resolve_surface_detail_cfg(rig, cname)
         _rasterize_capsule(
             zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
             p_a=(ox_w, oy_w, oz_w),
@@ -1193,6 +1635,9 @@ def _render_pose_m2(
             ramp=limb_ramp,
             light_dir=light_dir,
             shade_bias=bias,
+            shbuf=shbufs[lid],
+            nbuf=nbufs[lid],
+            detail_cfg=limb_dcfg,
         )
         _rasterize_capsule(
             zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
@@ -1205,16 +1650,42 @@ def _render_pose_m2(
             ramp=limb_ramp,
             light_dir=light_dir,
             shade_bias=bias,
+            shbuf=shbufs[lid],
+            nbuf=nbufs[lid],
+            detail_cfg=limb_dcfg,
         )
+
+    _apply_depth_ao_pass(
+        lids,
+        zbufs,
+        cbufs,
+        pbufs,
+        shbufs,
+        part_ramps=part_ramps,
+        ao_strength=float(base_dcfg["ao_strength"]),
+        scale=scale,
+        light_dir=light_dir,
+    )
 
     for lid in lids:
         _fill_tiny_part_holes(cbufs[lid], pbufs[lid], sbufs[lid])
         _cleanup_1px_orphans(cbufs[lid], pbufs[lid])
 
+    comp_normal = np.zeros((h_c, w_c, 3), dtype=np.float32)
+    comp_normal[..., 2] = 1.0
+    comp_filled = np.zeros((h_c, w_c), dtype=bool)
+    for lid in ("limbs_front", "torso_core", "limbs_back"):
+        take_n = (~comp_filled) & (cbufs[lid] >= 0)
+        if take_n.any():
+            comp_normal[take_n] = nbufs[lid][take_n]
+            comp_filled |= take_n
+
     return {
         "layer_colors": cbufs,
         "layer_parts": pbufs,
         "layer_segs": sbufs,
+        "layer_normals": nbufs,
+        "composite_normal": comp_normal,
         "limb_layers": limb_layers,
         "limb_tips": limb_tips_canvas,
     }
@@ -1302,8 +1773,11 @@ def draft_rig25d_animation(
     action: str,
     out_dir: str | Path,
     frames: Optional[int] = None,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
 ) -> Dict[str, Any]:
     """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project with `--deform` / `deform_clear`."""
+    norm_conv = normalize_y_convention(normal_y_convention)
     rp = Path(rig_path)
     _assert_safe_path_components(rp)
     if not rp.exists():
@@ -1682,6 +2156,9 @@ def draft_rig25d_animation(
     }
     if checks_cfg:
         spec_obj["checks"] = checks_cfg
+    if normal_maps:
+        spec_obj["normal_maps"] = True
+        spec_obj["normal_y_convention"] = norm_conv
     spec_p = out_p / "spec.json"
     spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8")
 
@@ -1690,12 +2167,20 @@ def draft_rig25d_animation(
     torso_chars = [CHARSET[i] for i in sorted(set(ramps["torso"]))]
     head_chars = [CHARSET[i] for i in sorted(set(ramps["head"]))]
     vfx_chars = [CHARSET[i] for i in sorted(set(ramps["vfx"]))]
-    materials_vp = {
-        "torso": {"surface_class": "cloth", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
-        "head": {"surface_class": "skin", "palette_chars": head_chars, "assigned_parts": ["head"]},
-        "limb": {"surface_class": "leather", "palette_chars": limb_chars, "assigned_parts": limb_names},
-        "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
-    }
+    if arch == "slime_blob":
+        materials_vp = {
+            "torso": {"surface_class": "slime", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
+            "head": {"surface_class": "slime", "palette_chars": head_chars, "assigned_parts": ["head"]},
+            "limb": {"surface_class": "slime", "palette_chars": limb_chars, "assigned_parts": limb_names},
+            "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
+        }
+    else:
+        materials_vp = {
+            "torso": {"surface_class": "cloth", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
+            "head": {"surface_class": "skin", "palette_chars": head_chars, "assigned_parts": ["head"]},
+            "limb": {"surface_class": "leather", "palette_chars": limb_chars, "assigned_parts": limb_names},
+            "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
+        }
     vp_obj = new_visual_plan(
         subject=f"{arch} {action}",
         canvas=[w_c, h_c],
@@ -1784,7 +2269,46 @@ def draft_rig25d_animation(
         layers_path=str(layers_p),
     )
 
-    return {
+    normal_cache_p: Optional[Path] = None
+    if normal_maps:
+        from .anim import load_spec, resolve_frames
+
+        spec_loaded = load_spec(str(spec_p), workspace_root=str(w_root))
+        resolved_frames = resolve_frames(spec_loaded)
+        norm_dir = out_p / "normals"
+        norm_dir.mkdir(parents=True, exist_ok=True)
+        cache_frames: Dict[str, Dict[str, str]] = {}
+        for k, rf in enumerate(resolved_frames):
+            fid = rf.spec.id
+            op = rf.grid.data >= 0
+            n_xyz = rendered[k]["composite_normal"].copy()
+            # Ephemeral VFX pixels always face viewer (0, 0, 1)
+            if rf.m2_state is not None and "vfx" in rf.m2_state.layer_colors:
+                vm = rf.m2_state.layer_colors["vfx"] >= 0
+                if vm.any():
+                    n_xyz[vm, 0] = 0.0
+                    n_xyz[vm, 1] = 0.0
+                    n_xyz[vm, 2] = 1.0
+            norm_rgba = encode_normal_rgba(n_xyz, op, y_convention=norm_conv)
+            rel_norm = f"normals/{fid}_normal.png"
+            Image.fromarray(norm_rgba, mode="RGBA").save(out_p / rel_norm, format="PNG")
+            frame_sha = hashlib.sha256(np.ascontiguousarray(rf.grid.data, dtype=np.int16).tobytes()).hexdigest()
+            cache_frames[fid] = {"sha256": frame_sha, "normal_png": rel_norm}
+        normal_cache_p = norm_dir / "normal_cache.json"
+        normal_cache_p.write_text(
+            json.dumps(
+                {
+                    "schema": NORMAL_CACHE_SCHEMA,
+                    "y_convention": norm_conv,
+                    "frames": cache_frames,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    out_rep: Dict[str, Any] = {
         "schema": RIG25D_SCHEMA,
         "archetype": arch,
         "action": action,
@@ -1801,3 +2325,6 @@ def draft_rig25d_animation(
         "depth_swaps": depth_swaps,
         "vfx_frames": vfx_frames,
     }
+    if normal_cache_p is not None:
+        out_rep["normal_cache"] = str(normal_cache_p)
+    return out_rep
