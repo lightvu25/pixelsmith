@@ -116,6 +116,10 @@ def test_vfx_speed_lines_splash_slash_hit_and_wisp_dust_positive_and_negative():
         parse_vfx_command("vfx_impact 20,20 r 8 colors c,a style laser", 16, lineno=4)
     assert ei2.value.code == "invalid-patch-syntax"
 
+    with pytest.raises(PatchError) as ei3:
+        parse_vfx_command("vfx_speed_lines 4,20 to 30,20 count 4 spread 8 colors c,a seed -1", 16, lineno=5)
+    assert ei3.value.code == "invalid-patch-syntax"
+
 
 def test_patch_and_motion_plan_vfx_emit_lineage_is_vfx_smear_8(tmp_path: Path):
     ws = tmp_path / "ws_vfx_mp"

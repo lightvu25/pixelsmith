@@ -583,6 +583,16 @@ def _evaluate_animation_target(
     has_normal_out = (not needs_normal_maps) or (
         (out_dir / f"{spec.name}_normal.png").is_file()
         and all((out_dir / "frames" / f"{spec.name}_{i:02d}_normal.png").is_file() for i in range(len(spec.frames)))
+        and (
+            expected_export_scale <= 1
+            or (
+                (out_dir / f"export_{expected_export_scale}x" / f"{spec.name}_normal.png").is_file()
+                and all(
+                    (out_dir / f"export_{expected_export_scale}x" / "frames" / f"{spec.name}_{i:02d}_normal.png").is_file()
+                    for i in range(len(spec.frames))
+                )
+            )
+        )
     )
     output_ready = has_core_out and has_manifest and has_scale_dir and has_normal_out
 
@@ -1298,6 +1308,14 @@ def _verify_out_normal_maps(
             not (frames_dir / f"{spec_name}_{i:02d}_normal.png").is_file()
             for i in range(n_frames)
         )
+        if not missing_any and expected_export_scale > 1:
+            sdir = out_dir / f"export_{expected_export_scale}x"
+            sframes_dir = sdir / "frames"
+            if not (sdir / f"{spec_name}_normal.png").is_file() or any(
+                not (sframes_dir / f"{spec_name}_{i:02d}_normal.png").is_file()
+                for i in range(n_frames)
+            ):
+                missing_any = True
         if missing_any:
             findings.append(
                 (
@@ -1322,6 +1340,13 @@ def _verify_out_normal_maps(
         sn = sdir / f"{spec_name}_normal.png"
         if sd.is_file() and sn.is_file():
             pairs.append((sd, sn))
+        sframes_dir = sdir / "frames"
+        if sframes_dir.is_dir():
+            for i in range(n_frames):
+                sfd = sframes_dir / f"{spec_name}_{i:02d}.png"
+                sfn = sframes_dir / f"{spec_name}_{i:02d}_normal.png"
+                if sfd.is_file() and sfn.is_file():
+                    pairs.append((sfd, sfn))
 
     for diff_p, norm_p in pairs:
         try:

@@ -148,7 +148,7 @@ def test_flat_and_m2_build_normal_maps_export_scale_2_and_gate_passes(tmp_path: 
 
     meta_f = json.loads((out_f / "flat_gem.json").read_text(encoding="utf-8"))
     assert meta_f["meta"]["pixelsmith"]["normalSheet"] == "flat_gem_normal.png"
-    assert meta_f["meta"]["pixelsmith"]["normalConvention"] == "opengl"
+    assert meta_f["meta"]["pixelsmith"]["normalConvention"] == "opengl_yup"
     assert meta_f["meta"]["pixelsmith"]["unitySecondaryTexture"] == {
         "name": "_NormalMap",
         "file": "flat_gem_normal.png",
@@ -271,3 +271,207 @@ def test_spec_compiler_to_brief_to_cmd_anim_new_normal_maps_propagation(tmp_path
     with pytest.raises(SpecError) as ei:
         validate_work_order(bad_wo)
     assert ei.value.code == "invalid-field-type"
+
+
+def test_m2_segment_ephemeral_vfx_flat_normal_in_anim_and_showcase_and_manifest_normal_sheet_parity(tmp_path: Path):
+    from pixelsmith.showcase import _frame_normal_rgba
+    from pixelsmith.anim import load_spec, resolve_frames
+
+    ws = tmp_path / "ws_seg_vfx"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+
+    c = np.full((24, 24), -1, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    # Non-ephemeral part "blade" split across static seg_blade and ephemeral_vfx seg_smear!
+    c[4:20, 4:12] = 3
+    p[4:20, 4:12] = 0
+    s[4:20, 4:12] = 0
+    c[5:19, 13:20] = 12
+    p[5:19, 13:20] = 0
+    s[5:19, 13:20] = 1
+
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["blade"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_blade", "seg_smear"])
+    (ws / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {"blade": {"parent": None, "topology": {"mode": "multi", "max_components": 2}, "connectivity": 8}},
+        "joints": {},
+    }), encoding="utf-8")
+    (ws / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "blade_l", "name": "Blade", "z": 10, "visible": True, "opacity": 255},
+            {"id": "vfx_l", "name": "VFX", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_blade": {"part": "blade", "layer": "blade_l", "mirror_segment": None},
+            "seg_smear": {"part": "blade", "layer": "vfx_l", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+    }), encoding="utf-8")
+    (ws / "f1.patch").write_text("move_segment seg_blade by 1,0 --over\n", encoding="utf-8")
+    sp = ws / "spec.json"
+    sp.write_text(json.dumps({
+        "name": "seg_vfx_anim",
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "loop": False,
+        "style": "limited",
+        "normal_maps": True,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "events": []},
+            {"id": "f1", "base": "f0", "patch": "f1.patch", "duration_ms": 100, "kind": "key", "events": []},
+        ],
+    }), encoding="utf-8")
+
+    summ = anim_build(str(sp), workspace_root=str(ws), normal_maps=True)
+    out_d = Path(summ["out_dir"])
+    n0 = np.asarray(Image.open(out_d / "frames" / "seg_vfx_anim_00_normal.png").convert("RGBA"), dtype=np.uint8)
+    assert np.all(n0[5:19, 13:20] == np.array([128, 128, 255, 255], dtype=np.uint8)), (
+        "anim build must flatten segment-level ephemeral_vfx pixels to (128,128,255,255)"
+    )
+
+    # Also test showcase._frame_normal_rgba when out/frames/*_normal.png is absent (2D fallback path)
+    (out_d / "frames" / "seg_vfx_anim_00_normal.png").unlink()
+    spec_obj = load_spec(str(sp), workspace_root=str(ws))
+    rfs = resolve_frames(spec_obj)
+    sn0 = _frame_normal_rgba(spec_obj, rfs[0], 0)
+    assert np.all(sn0[5:19, 13:20] == np.array([128, 128, 255, 255], dtype=np.uint8)), (
+        "showcase 2D fallback must flatten segment-level ephemeral_vfx pixels to (128,128,255,255)"
+    )
+
+    # Rebuild cleanly and verify manifest rejects corrupted normal_sheet alpha!
+    anim_build(str(sp), workspace_root=str(ws), normal_maps=True)
+    ns_p = out_d / "seg_vfx_anim_normal.png"
+    ns_arr = np.asarray(Image.open(ns_p).convert("RGBA"), dtype=np.uint8).copy()
+    ns_arr[0, 0] = (128, 128, 255, 255)  # opaque pixel where diffuse sheet (0,0) is transparent
+    Image.fromarray(ns_arr, mode="RGBA").save(ns_p, format="PNG")
+    with pytest.raises(SpecError) as ei:
+        verify_standalone_manifest(out_d / "manifest.json", workspace_root=out_d)
+    assert ei.value.code == "normal-map-parity-mismatch"
+
+
+def test_flat_vfx_smear_lineage_flat_normal_and_cache_path_traversal_fallback(tmp_path: Path):
+    ws = tmp_path / "ws_flat_vfx"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    c = np.full((32, 32), -1, dtype=np.int16)
+    c[10:22, 6:14] = 3
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    (ws / "f1.patch").write_text(
+        "vfx_smear_fan 14,16 r_in 4 r_out 14 from -40 to 40 colors c,a style solid --over\n",
+        encoding="utf-8",
+    )
+    sp = ws / "spec.json"
+    sp.write_text(json.dumps({
+        "name": "flat_vfx",
+        "master": "master.pgrid",
+        "loop": False,
+        "style": "limited",
+        "normal_maps": True,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "events": []},
+            {"id": "f1", "base": "f0", "patch": "f1.patch", "duration_ms": 100, "kind": "key", "events": []},
+        ],
+    }), encoding="utf-8")
+
+    # Poison normal_cache.json with an escaping relative path (must be rejected safely and fall back to 2D synthesis)
+    (ws / "normals").mkdir()
+    (ws / "normals" / "normal_cache.json").write_text(json.dumps({
+        "schema": "pixelsmith-normal-cache/1",
+        "y_convention": "opengl",
+        "frames": {"f0": {"sha256": "deadbeef", "normal_png": "../outside.png"}},
+    }), encoding="utf-8")
+
+    summ = anim_build(str(sp), workspace_root=str(ws), normal_maps=True)
+    out_d = Path(summ["out_dir"])
+    d1 = np.asarray(Image.open(out_d / "frames" / "flat_vfx_01.png").convert("RGBA"), dtype=np.uint8)
+    n1 = np.asarray(Image.open(out_d / "frames" / "flat_vfx_01_normal.png").convert("RGBA"), dtype=np.uint8)
+    # Pixels strictly to the right of x=14 came from vfx_smear_fan -> MUST have flat viewer-facing normals!
+    smear_region = d1[:, 15:, 3] > 0
+    assert smear_region.any()
+    assert np.all(n1[:, 15:][smear_region] == np.array([128, 128, 255, 255], dtype=np.uint8)), (
+        "flat spec LINEAGE_VFX_SMEAR pixels must encode flat (128,128,255,255)"
+    )
+
+
+def test_normal_cache_symlink_parent_is_rejected_and_falls_back(tmp_path: Path):
+    """Important #4: cached normal_png traversing a symlinked/junctioned parent dir must not be read from outside spec.dir."""
+    import hashlib
+    import os
+    import subprocess
+
+    ws = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    ws.mkdir()
+    outside.mkdir()
+
+    grid = Grid(np.full((16, 16), 1, dtype=np.int16), [(20, 20, 24), (160, 170, 200)])
+    grid.save(str(ws / "master.pgrid"))
+    sp = ws / "spec.json"
+    sp.write_text(json.dumps({
+        "name": "cache_sym",
+        "master": "master.pgrid",
+        "loop": False,
+        "style": "limited",
+        "normal_maps": True,
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "events": []},
+        ],
+    }), encoding="utf-8")
+
+    # Put a poisoned (but parity-valid!) normal PNG inside ws/sub_poison AND outside/f0_normal.png.
+    # Point a symlink/junction inside ws/normals/alias -> ws/sub_poison so EVEN `resolve()` stays inside ws!
+    # The old code (`resolve()` BEFORE `is_symlink_or_junction()`) would mistakenly accept this!
+    sub_poison = ws / "sub_poison"
+    sub_poison.mkdir()
+    poison = np.empty((16, 16, 4), dtype=np.uint8)
+    poison[..., 0] = 100
+    poison[..., 1] = 180
+    poison[..., 2] = 220
+    poison[..., 3] = 255
+    Image.fromarray(poison, mode="RGBA").save(sub_poison / "f0_normal.png", format="PNG")
+
+    normals_dir = ws / "normals"
+    normals_dir.mkdir()
+    alias_dir = normals_dir / "alias"
+    linked = False
+    try:
+        alias_dir.symlink_to(sub_poison, target_is_directory=True)
+        linked = True
+    except OSError:
+        if os.name == "nt":
+            r = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(alias_dir), str(sub_poison)],
+                capture_output=True,
+                text=True,
+            )
+            linked = r.returncode == 0
+    if not linked:
+        pytest.skip("symlinks/junctions unavailable in this environment")
+
+    f0_sha = hashlib.sha256(np.ascontiguousarray(grid.data, dtype=np.int16).tobytes()).hexdigest()
+    (normals_dir / "normal_cache.json").write_text(json.dumps({
+        "schema": "pixelsmith-normal-cache/1",
+        "y_convention": "opengl",
+        "frames": {"f0": {"sha256": f0_sha, "normal_png": "normals/alias/f0_normal.png"}},
+    }), encoding="utf-8")
+
+    summ = anim_build(str(sp), workspace_root=str(ws), normal_maps=True)
+    out_n0 = np.asarray(
+        Image.open(Path(summ["out_dir"]) / "frames" / "cache_sym_00_normal.png").convert("RGBA"),
+        dtype=np.uint8,
+    )
+    assert not np.array_equal(out_n0, poison), "symlinked/junctioned cache parent must be rejected, not read!"
+

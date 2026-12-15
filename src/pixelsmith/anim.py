@@ -835,6 +835,7 @@ def _resolve_frame_normal_bytes(
     from .normal_map import (
         normalize_y_convention,
         pack_normal_sheet,
+        resolve_frame_normal_masks,
         synthesize_normal_map_2d,
         verify_normal_map_parity,
     )
@@ -856,19 +857,11 @@ def _resolve_frame_normal_bytes(
         except (OSError, json.JSONDecodeError):
             cache_frames = {}
 
-    anat = spec.anatomy_spec
-    ephem_pidxs = (
-        {anat.part_to_idx[pid] for pid, pd in anat.parts.items() if pd.ephemeral_vfx}
-        if anat is not None
-        else set()
-    )
-
     frame_norm_bytes: List[bytes] = []
     frame_norm_arrays: List[np.ndarray] = []
     for rf in frames:
         fid = rf.spec.id
         data = rf.grid.data
-        h, w = data.shape
         frame_sha = hashlib.sha256(np.ascontiguousarray(data, dtype=np.int16).tobytes()).hexdigest()
 
         used_cache = False
@@ -878,14 +871,20 @@ def _resolve_frame_normal_bytes(
             and c_entry.get("sha256") == frame_sha
             and isinstance(c_entry.get("normal_png"), str)
         ):
-            cand_p = (spec.dir / c_entry["normal_png"]).resolve(strict=False)
-            if (
-                cand_p.is_file()
-                and cand_p.is_relative_to(spec_dir_res)
-                and not is_symlink_or_junction(cand_p)
-            ):
-                raw_nb = cand_p.read_bytes()
+            try:
+                cand_p = resolve_contained_file(
+                    spec.dir,
+                    c_entry["normal_png"],
+                    spec_dir_res,
+                    spec_dir_res,
+                    max_leading_up=0,
+                    err_cls=SpecError,
+                )
+            except SpecError:
+                cand_p = None
+            if cand_p is not None and cand_p.is_file():
                 try:
+                    raw_nb = cand_p.read_bytes()
                     with Image.open(io.BytesIO(raw_nb)) as nim:
                         n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
                     d_rgba = np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
@@ -898,16 +897,7 @@ def _resolve_frame_normal_bytes(
                     used_cache = False
 
         if not used_cache:
-            part_g: Optional[np.ndarray] = None
-            vfx_m: Optional[np.ndarray] = None
-            if rf.m2_state is not None:
-                part_g = rf.m2_state.stack.comp_part
-                if ephem_pidxs:
-                    vfx_m = np.isin(part_g, list(ephem_pidxs))
-            elif rf.m1_state is not None:
-                part_g = rf.m1_state.part_grid
-                if ephem_pidxs:
-                    vfx_m = np.isin(part_g, list(ephem_pidxs))
+            part_g, vfx_m = resolve_frame_normal_masks(spec, rf)
             n_rgba = synthesize_normal_map_2d(
                 rf.grid,
                 part_grid=part_g,
@@ -960,9 +950,11 @@ def sheet_json(
         "palette": [to_hex(c) for c in g0.palette],
     }
     if normal_maps:
+        from .normal_map import convention_label
+
         norm_sheet_name = f"{spec.name}_normal.png"
         ps_meta["normalSheet"] = norm_sheet_name
-        ps_meta["normalConvention"] = normal_y_convention
+        ps_meta["normalConvention"] = convention_label(normal_y_convention)
         ps_meta["unitySecondaryTexture"] = {
             "name": "_NormalMap",
             "file": norm_sheet_name,
@@ -1052,12 +1044,16 @@ def build_with_resolved(
     )
     op_table: Optional[BuildOpTable] = None
     motion_ctx: Optional[object] = None
+    need_trace = bool(trace_enabled or eff_normal_maps)
     if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
-        if trace_enabled:
-            op_table = _make_op_table(spec)
-        frames, motion_ctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
-    elif trace_enabled:
-        frames, op_table = resolve_frames_with_trace(spec)
+        internal_op_table = _make_op_table(spec) if need_trace else None
+        frames, motion_ctx = resolve_frames_with_motion_context(
+            spec, trace_enabled=need_trace, op_table=internal_op_table
+        )
+        op_table = internal_op_table if trace_enabled else None
+    elif need_trace:
+        frames, internal_op_table = resolve_frames_with_trace(spec)
+        op_table = internal_op_table if trace_enabled else None
     else:
         frames = resolve_frames(spec)
     replay_findings: List[dict] = []

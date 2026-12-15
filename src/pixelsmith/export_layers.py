@@ -374,17 +374,19 @@ def _verify_manifest_and_images_with_reader(manifest_bytes: bytes, read_rel_byte
     m = validate_manifest_dict(raw)
     w, h = int(m["size"]["w"]), int(m["size"]["h"])
     layers_meta = m["layers"]
+    flat_rgba_by_idx: List[np.ndarray] = []
     for fobj in m["frames"]:
         idx_f = int(fobj["index"])
         flat_bytes = read_rel_bytes(fobj["flattened_png"])
         layer_bytes = {lobj["id"]: read_rel_bytes(fobj["layer_pngs"][lobj["id"]]) for lobj in layers_meta}
         verify_frame_rgba_equivalence(w, h, layers_meta, flat_bytes, layer_bytes, frame_index=idx_f)
+        with Image.open(io.BytesIO(flat_bytes)) as fim:
+            d_rgba = np.array(fim.convert("RGBA"), dtype=np.uint8)
+        flat_rgba_by_idx.append(d_rgba)
         if fobj.get("normal_png"):
             from .normal_map import verify_normal_map_parity
 
             norm_bytes = read_rel_bytes(fobj["normal_png"])
-            with Image.open(io.BytesIO(flat_bytes)) as fim:
-                d_rgba = np.array(fim.convert("RGBA"), dtype=np.uint8)
             with Image.open(io.BytesIO(norm_bytes)) as nim:
                 n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
             par_findings = verify_normal_map_parity(d_rgba, n_rgba, label=f"frame {idx_f}")
@@ -394,15 +396,49 @@ def _verify_manifest_and_images_with_reader(manifest_bytes: bytes, read_rel_byte
                     code="normal-map-parity-mismatch",
                 )
     if m.get("normal_sheet"):
+        from .normal_map import TRANSPARENT_NORMAL_RGBA, verify_normal_map_parity
+
         ns_bytes = read_rel_bytes(m["normal_sheet"])
         try:
             with Image.open(io.BytesIO(ns_bytes)) as nsim:
-                nsim.convert("RGBA")
+                ns_rgba = np.array(nsim.convert("RGBA"), dtype=np.uint8)
         except Exception as exc:
             raise SpecError(
                 f"normal-map-parity-mismatch: unreadable normal_sheet {m['normal_sheet']!r} ({exc})",
                 code="normal-map-parity-mismatch",
             ) from exc
+        ns_h, ns_w = ns_rgba.shape[:2]
+        n_frames = len(flat_rgba_by_idx)
+        if ns_h < h or ns_w < w or (ns_h % h) != 0 or (ns_w % w) != 0:
+            raise SpecError(
+                f"normal-map-parity-mismatch: normal_sheet {m['normal_sheet']!r} size {ns_w}x{ns_h} is not a multiple of frame size {w}x{h}",
+                code="normal-map-parity-mismatch",
+            )
+        cols = ns_w // w
+        rows = ns_h // h
+        if cols * rows < n_frames:
+            raise SpecError(
+                f"normal-map-parity-mismatch: normal_sheet {m['normal_sheet']!r} grid {cols}x{rows} cannot hold {n_frames} frames",
+                code="normal-map-parity-mismatch",
+            )
+        for idx_c, d_rgba in enumerate(flat_rgba_by_idx):
+            r_c, c_c = idx_c // cols, idx_c % cols
+            cell = ns_rgba[r_c * h : (r_c + 1) * h, c_c * w : (c_c + 1) * w]
+            par_c = verify_normal_map_parity(d_rgba, cell, label=f"{m['normal_sheet']}[{idx_c}]")
+            if par_c:
+                raise SpecError(
+                    f"normal-map-parity-mismatch: {par_c[0]['message']}",
+                    code="normal-map-parity-mismatch",
+                )
+        expected_tr = np.array(TRANSPARENT_NORMAL_RGBA, dtype=np.uint8)
+        for idx_pad in range(n_frames, cols * rows):
+            r_c, c_c = idx_pad // cols, idx_pad % cols
+            pad_cell = ns_rgba[r_c * h : (r_c + 1) * h, c_c * w : (c_c + 1) * w]
+            if np.any(pad_cell != expected_tr):
+                raise SpecError(
+                    f"normal-map-parity-mismatch: unused padding cell {idx_pad} in {m['normal_sheet']!r} != {TRANSPARENT_NORMAL_RGBA}",
+                    code="normal-map-parity-mismatch",
+                )
     return {
         "ok": True,
         "schema": m["schema"],

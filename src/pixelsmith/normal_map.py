@@ -11,14 +11,23 @@ from __future__ import annotations
 
 import io
 import math
+import os
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
 
-from .anatomy import SpecError, establish_trusted_workspace_root, is_symlink_or_junction, verify_entry_contained
+from .anatomy import (
+    SpecError,
+    _longest_workspace_prefix,
+    establish_trusted_workspace_root,
+    is_symlink_or_junction,
+    verify_entry_contained,
+)
 from .grid import Grid, load_grid
+from .safety import _WINDOWS_RESERVED_NAMES
 
 NORMAL_Y_CONVENTIONS: Tuple[str, ...] = ("opengl", "directx")
 FLAT_NORMAL_RGBA: Tuple[int, int, int, int] = (128, 128, 255, 255)
@@ -202,8 +211,9 @@ def _synthesize_region_normals(
     return nx.astype(np.float32), ny.astype(np.float32), nz
 
 
-def synthesize_normal_map_2d(
-    grid: Grid,
+def _synthesize_normals_from_op_lum(
+    op: np.ndarray,
+    lum: np.ndarray,
     *,
     part_grid: Optional[np.ndarray] = None,
     vfx_mask: Optional[np.ndarray] = None,
@@ -211,10 +221,9 @@ def synthesize_normal_map_2d(
     quantize_steps: int = 0,
     y_convention: str = "opengl",
 ) -> np.ndarray:
-    """Synthesize a pixel-snapped tangent-space normal map from a 2D indexed `Grid`."""
+    """Core tangent-space normal synthesis from opaque mask `op` and luminance `lum`."""
     conv = normalize_y_convention(y_convention)
-    h, w = grid.height, grid.width
-    op = grid.data >= 0
+    h, w = op.shape
 
     if vfx_mask is not None:
         vm = np.asarray(vfx_mask, dtype=bool)
@@ -229,7 +238,6 @@ def synthesize_normal_map_2d(
 
     non_vfx = op & (~vm)
     if non_vfx.any():
-        lum = _grid_luminance(grid)
         if part_grid is not None:
             pg = np.asarray(part_grid)
             if pg.shape != (h, w):
@@ -273,6 +281,42 @@ def synthesize_normal_map_2d(
         normals[vm, 2] = 1.0
 
     return encode_normal_rgba(normals, op, y_convention=conv)
+
+
+def synthesize_normal_map_2d(
+    grid: Grid,
+    *,
+    part_grid: Optional[np.ndarray] = None,
+    vfx_mask: Optional[np.ndarray] = None,
+    micro_strength: float = 0.35,
+    quantize_steps: int = 0,
+    y_convention: str = "opengl",
+) -> np.ndarray:
+    """Synthesize a pixel-snapped tangent-space normal map from a 2D indexed `Grid`."""
+    op = grid.data >= 0
+    lum = _grid_luminance(grid)
+    return _synthesize_normals_from_op_lum(
+        op,
+        lum,
+        part_grid=part_grid,
+        vfx_mask=vfx_mask,
+        micro_strength=micro_strength,
+        quantize_steps=quantize_steps,
+        y_convention=y_convention,
+    )
+
+
+def resolve_frame_normal_masks(spec: Any, rf: Any) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Return `(part_grid, vfx_mask)` for a `ResolvedFrame` covering part/segment `ephemeral_vfx` and `LINEAGE_VFX_SMEAR`."""
+    from .vfx_ops import ephemeral_vfx_mask
+
+    part_g: Optional[np.ndarray] = None
+    if getattr(rf, "m2_state", None) is not None:
+        part_g = rf.m2_state.stack.comp_part
+    elif getattr(rf, "m1_state", None) is not None:
+        part_g = rf.m1_state.part_grid
+    vfx_m = ephemeral_vfx_mask(rf, spec)
+    return part_g, (vfx_m if vfx_m.any() else None)
 
 
 def pack_normal_sheet(
@@ -393,6 +437,83 @@ def verify_normal_map_parity(
     return findings
 
 
+def _validate_writable_out_path(outp: Path, w_root: Optional[Path]) -> Path:
+    raw = str(outp)
+    if not raw or "\x00" in raw:
+        raise SpecError(f"invalid-relative-path: invalid output path {outp!r}", code="invalid-relative-path")
+    stem_base = outp.name.split(".")[0].upper()
+    if stem_base in _WINDOWS_RESERVED_NAMES:
+        raise SpecError(f"invalid-relative-path: reserved output filename {outp.name!r}", code="invalid-relative-path")
+    out_abs = Path(os.path.abspath(outp))
+    if is_symlink_or_junction(out_abs):
+        raise SpecError(f"path-escapes-trusted-root: symlink/junction {outp}", code="path-escapes-trusted-root")
+    if out_abs.exists() and out_abs.is_dir():
+        raise SpecError(f"invalid-relative-path: output path is a directory: {outp}", code="invalid-relative-path")
+    if w_root is not None:
+        p0 = _longest_workspace_prefix(out_abs.parent, w_root, SpecError)
+        walk = p0
+        for seg in out_abs.parent.relative_to(p0).parts:
+            walk = walk / seg
+            if is_symlink_or_junction(walk):
+                raise SpecError(f"path-escapes-trusted-root: symlink/junction {walk}", code="path-escapes-trusted-root")
+            if walk.exists():
+                if not walk.is_dir():
+                    raise SpecError(f"invalid-relative-path: non-directory parent {walk}", code="invalid-relative-path")
+                if not walk.resolve(strict=True).is_relative_to(w_root):
+                    raise SpecError(
+                        f"path-escapes-trusted-root: {walk} escapes workspace {w_root}",
+                        code="path-escapes-trusted-root",
+                    )
+        res_out = out_abs.resolve(strict=False)
+        if not res_out.is_relative_to(w_root):
+            raise SpecError(
+                f"path-escapes-trusted-root: output {outp} escapes trusted root {w_root}",
+                code="path-escapes-trusted-root",
+            )
+    else:
+        if is_symlink_or_junction(out_abs.parent):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction parent {out_abs.parent}",
+                code="path-escapes-trusted-root",
+            )
+    return out_abs
+
+
+def _write_atomic_png(out_abs: Path, rgba: np.ndarray, w_root: Optional[Path]) -> None:
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+    res_parent = out_abs.parent.resolve(strict=True)
+    if is_symlink_or_junction(out_abs.parent) or (w_root is not None and not res_parent.is_relative_to(w_root)):
+        raise SpecError(
+            f"path-escapes-trusted-root: output parent {out_abs.parent} escapes trusted root",
+            code="path-escapes-trusted-root",
+        )
+    dst = res_parent / out_abs.name
+    if is_symlink_or_junction(dst):
+        raise SpecError(f"path-escapes-trusted-root: symlink/junction target {dst}", code="path-escapes-trusted-root")
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    raw_bytes = buf.getvalue()
+    fd, tmp_name = tempfile.mkstemp(dir=str(res_parent), prefix=f".{out_abs.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if is_symlink_or_junction(dst):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction target {dst}",
+                code="path-escapes-trusted-root",
+            )
+        os.replace(tmp_path, dst)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def generate_normal_map_file(
     input_path: str | Path,
     out_path: str | Path,
@@ -412,46 +533,18 @@ def generate_normal_map_file(
         raise SpecError(f"path-escapes-trusted-root: symlink/junction {inp}", code="path-escapes-trusted-root")
     if not inp.exists() or not inp.is_file():
         raise FileNotFoundError(f"input sprite not found: {inp}")
-    if is_symlink_or_junction(outp):
-        raise SpecError(f"path-escapes-trusted-root: symlink/junction {outp}", code="path-escapes-trusted-root")
 
+    w_root: Optional[Path] = None
     if workspace_root is not None:
         w_root = establish_trusted_workspace_root(inp, workspace_root=workspace_root, err_cls=SpecError)
         verify_entry_contained(inp, w_root, err_cls=SpecError)
-
-    part_grid: Optional[np.ndarray] = None
-    vfx_mask: Optional[np.ndarray] = None
+    out_abs = _validate_writable_out_path(outp, w_root)
 
     if inp.suffix.lower() == ".pgrid":
         grid = load_grid(str(inp))
-        if anatomy_path is not None:
-            from .anatomy import load_anatomy
-
-            anat = load_anatomy(str(anatomy_path), workspace_root=workspace_root)
-            part_grid = anat.parts_grid
-            vfx_mask = np.zeros((grid.height, grid.width), dtype=bool)
-            for pname, pdef in anat.parts.items():
-                if pdef.ephemeral_vfx:
-                    vfx_mask |= part_grid == anat.part_to_idx[pname]
-        if layers_path is not None:
-            from .layers import load_layers
-
-            lspec = load_layers(str(layers_path), workspace_root=workspace_root)
-            if vfx_mask is None:
-                vfx_mask = np.zeros((grid.height, grid.width), dtype=bool)
-            for ldef in lspec.layers:
-                if ldef.ephemeral_vfx:
-                    for sname, sdef in lspec.segments.items():
-                        if sdef.layer == ldef.id:
-                            vfx_mask |= lspec.segments_grid == lspec.segment_to_idx[sname]
-        normal_rgba = synthesize_normal_map_2d(
-            grid,
-            part_grid=part_grid,
-            vfx_mask=vfx_mask,
-            micro_strength=micro_strength,
-            quantize_steps=quantize_steps,
-            y_convention=conv,
-        )
+        h, w = grid.height, grid.width
+        op = grid.data >= 0
+        lum = _grid_luminance(grid)
         diffuse_rgba = np.asarray(grid.to_image(1), dtype=np.uint8)
     else:
         with Image.open(inp) as im:
@@ -463,24 +556,69 @@ def generate_normal_map_file(
             + 0.7152 * diffuse_rgba[..., 1].astype(np.float32)
             + 0.0722 * diffuse_rgba[..., 2].astype(np.float32)
         ) / 255.0
-        normals = np.zeros((h, w, 3), dtype=np.float32)
-        normals[..., 2] = 1.0
-        if op.any():
-            ys, xs = np.nonzero(op)
-            y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
-            sub_op = op[y0 : y1 + 1, x0 : x1 + 1]
-            rx, ry, rz = _synthesize_region_normals(op, lum, micro_strength=micro_strength)
-            normals[y0 : y1 + 1, x0 : x1 + 1, 0][sub_op] = rx[sub_op]
-            normals[y0 : y1 + 1, x0 : x1 + 1, 1][sub_op] = ry[sub_op]
-            normals[y0 : y1 + 1, x0 : x1 + 1, 2][sub_op] = rz[sub_op]
-        normal_rgba = encode_normal_rgba(normals, op, y_convention=conv)
+
+    part_grid: Optional[np.ndarray] = None
+    vfx_mask: Optional[np.ndarray] = None
+
+    if anatomy_path is not None:
+        from .anatomy import load_anatomy
+
+        anat = load_anatomy(str(anatomy_path), workspace_root=w_root)
+        if (anat.height, anat.width) != (h, w):
+            raise SpecError(
+                f"canvas-mismatch: anatomy {(anat.width, anat.height)} != input {(w, h)}",
+                code="canvas-mismatch",
+            )
+        part_grid = anat.parts_grid
+        vfx_mask = np.zeros((h, w), dtype=bool)
+        for pname, pdef in anat.parts.items():
+            if pdef.ephemeral_vfx:
+                vfx_mask |= part_grid == anat.part_to_idx[pname]
+
+    if layers_path is not None:
+        from .layers import init_m2_frame0, load_layers
+
+        lspec = load_layers(str(layers_path), workspace_root=w_root)
+        if (lspec.height, lspec.width) != (h, w):
+            raise SpecError(
+                f"canvas-mismatch: layers {(lspec.width, lspec.height)} != input {(w, h)}",
+                code="canvas-mismatch",
+            )
+        m2_0 = init_m2_frame0(lspec)
+        part_grid = m2_0.stack.comp_part
+        if vfx_mask is None:
+            vfx_mask = np.zeros((h, w), dtype=bool)
+        l_anat = lspec.anatomy_spec
+        eph_seg_idxs = [
+            s.index
+            for s in lspec.segments.values()
+            if s.ephemeral_vfx or l_anat.parts[s.part].ephemeral_vfx
+        ]
+        eph_part_idxs = [pd.index for pd in l_anat.parts.values() if pd.ephemeral_vfx]
+        for l_idx, ldef in enumerate(lspec.layers):
+            top = m2_0.stack.top_layer_idx == l_idx
+            if not top.any():
+                continue
+            if eph_seg_idxs:
+                vfx_mask |= top & np.isin(m2_0.layer_segments[ldef.id], eph_seg_idxs)
+            if eph_part_idxs:
+                vfx_mask |= top & np.isin(m2_0.layer_parts[ldef.id], eph_part_idxs)
+
+    normal_rgba = _synthesize_normals_from_op_lum(
+        op,
+        lum,
+        part_grid=part_grid,
+        vfx_mask=vfx_mask,
+        micro_strength=micro_strength,
+        quantize_steps=quantize_steps,
+        y_convention=conv,
+    )
 
     parity = verify_normal_map_parity(diffuse_rgba, normal_rgba, label=outp.name)
     if parity:
         raise SpecError(parity[0]["message"], code="normal-map-parity-mismatch")
 
-    outp.parent.mkdir(parents=True, exist_ok=True)
-    Image.fromarray(normal_rgba, mode="RGBA").save(outp, format="PNG")
+    _write_atomic_png(out_abs, normal_rgba, w_root)
     return {
         "input": str(inp),
         "output": str(outp),

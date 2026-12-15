@@ -909,7 +909,10 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                 params["spread"] = sp_v
                 idx += 2
             elif t == "seed":
-                params["seed"] = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
                 idx += 2
             else:
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
@@ -936,7 +939,10 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                 params["angle_deg"] = _parse_float(_need_arg("angle", idx), lineno, "angle")
                 idx += 2
             elif t == "seed":
-                params["seed"] = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
                 idx += 2
             else:
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
@@ -954,7 +960,10 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                 params["direction"] = dv
                 idx += 2
             elif t == "seed":
-                params["seed"] = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
                 idx += 2
             elif t == "style":
                 sv = _need_arg("style", idx)

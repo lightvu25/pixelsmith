@@ -193,3 +193,45 @@ def test_showcase_preserves_existing_sibling_files_in_shared_out_dir(tmp_path: P
     assert (exp / "hero_showcase_contact.png").is_file()
     assert (exp / "hero_normal_showcase.gif").is_file()
     assert (exp / "hero_normal_showcase_contact.png").is_file()
+
+
+def test_verify_showcase_gif_handles_corrupt_gif_cleanly(tmp_path: Path):
+    corrupt = tmp_path / "corrupt_showcase.gif"
+    corrupt.write_bytes(b"NOT_A_VALID_GIF_HEADER_TRUNCATED")
+    res = verify_showcase_gif(corrupt)
+    assert res["passed"] is False
+    assert res["code"] == "corrupt-showcase-gif"
+
+
+def test_showcase_rejects_windows_reserved_name_and_small_16px_hud_stays_clear(tmp_path: Path):
+    ws = tmp_path / "ws_small_res"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    c = np.full((16, 16), -1, dtype=np.int16)
+    c[2:14, 3:13] = 4
+    c[4:12, 5:11] = 12
+    cdir = ws / "anims" / "idle"
+    cdir.mkdir(parents=True)
+    Grid(c, pal).save(str(cdir / "master.pgrid"))
+    (cdir / "f1.patch").write_text("shift 1,0\n", encoding="utf-8")
+    sp = cdir / "spec.json"
+    sp.write_text(json.dumps({
+        "name": "tiny_idle",
+        "master": "master.pgrid",
+        "loop": True,
+        "style": "limited",
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "events": []},
+            {"id": "f1", "base": "f0", "patch": "f1.patch", "duration_ms": 100, "kind": "key", "events": []},
+        ],
+    }), encoding="utf-8")
+
+    with pytest.raises(SpecError) as ei:
+        build_showcase([sp], ws / "exports", name="CON", workspace_root=ws)
+    assert ei.value.code == "invalid-relative-path"
+
+    rep = build_showcase([cdir], ws / "exports", name="tiny_showcase", scale=3, workspace_root=ws)
+    assert rep["size"][1] >= 120, "16x16 @ 3x showcase canvas must keep 18%..82% band strictly HUD-free"
+    vrep = verify_showcase_gif(ws / "exports" / "tiny_showcase.gif")
+    assert vrep["passed"] is True, f"small 16x16 showcase failed verify: {vrep}"

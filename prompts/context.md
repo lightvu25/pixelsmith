@@ -37,7 +37,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `masks.py` | `pixelsmith-mask` helpers and morphological masks |
 | `motion_ops.py` | Motion Operator System: springs, shear, squash/stretch, ripple, micro-motion & one-way patch bake |
 | `motion_plan.py` | `pixelsmith-motion-plan/1` schema loading & validation |
-| `normal_map.py` | pure-Python tangent-space normal map synthesis (`O(H*W)` FH EDT, OpenGL/DirectX, `pixelsmith normal-map`), packing & 0px alpha parity check |
+| `normal_map.py` | pure-Python tangent-space normal map synthesis (bounded exact EDT `O(H*W)`, OpenGL/DirectX, `pixelsmith normal-map`), packing & 0px alpha parity check |
 | `output_package.py` | OD-F 3-form output package builder & 9-check `pixelsmith package verify` |
 | `palette.py` | presets (`sweetie16`, `pico8`, `gameboy`, `1bit`), Lab nearest-color, palette extraction (heuristic) |
 | `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `rotate_part`, `vfx_*`, `deform_clear`, `layer`, `move_segment` |

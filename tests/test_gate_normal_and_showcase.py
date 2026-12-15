@@ -131,3 +131,57 @@ def test_gate_work_order_normal_maps_flag_enforces_normals_even_if_spec_false(tm
 
     rep_ok = run_gate(wo, workspace_root=ws, profile="deliver", build_missing=True)
     assert rep_ok["overall_passed"] is True, f"work_order --build should satisfy normal_maps: {rep_ok}"
+
+
+def test_gate_handles_corrupt_showcase_gif_and_missing_scaled_normals(tmp_path: Path):
+    ws = tmp_path / "ws_corrupt_and_scale"
+    sp = _make_deliver_rig_ws(ws, normal_maps=True)
+    anim_build(str(sp), workspace_root=str(ws), normal_maps=True, export_scale=2)
+    (ws / "visual_plan.json").write_text(
+        (sp.parent / "visual_plan.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    # 1. Corrupt exports/bad_showcase.gif MUST return structured FAIL (never crash run_gate!)
+    exp_dir = ws / "exports"
+    exp_dir.mkdir(exist_ok=True)
+    bad_gif = exp_dir / "bad_showcase.gif"
+    bad_gif.write_bytes(b"GIF89a_CORRUPT_GARBAGE")
+    rep_cor = run_gate(sp, workspace_root=ws, profile="deliver", build_missing=False)
+    assert rep_cor["overall_passed"] is False
+    all_codes = [c for d in rep_cor["deliverables"] for c in d["codes"]]
+    assert "corrupt-showcase-gif" in all_codes
+    bad_gif.unlink()
+
+    # 2. Delete export_2x/*_normal.png while work_order requires export_scale=2 + normal_maps=True -> T1 missing-normal-maps!
+    wo = ws / "work_order.json"
+    wo_obj = compile_prompt_to_work_order(
+        "64x64 knight with idle animation and normal maps for Unity URP",
+        out_path=wo,
+        non_interactive=True,
+    )
+    d_name = wo_obj["deliverables"][0]["dir_name"]
+    wo_obj["deliverables"][0]["animations"] = ["idle"]
+    wo_obj["deliverables"][0]["min_frames"] = 12
+    wo_obj["deliverables"][0]["export_scale"] = 2
+    wo_obj["deliverables"][0]["normal_maps"] = True
+    wo.write_text(json.dumps(wo_obj, indent=2), encoding="utf-8")
+
+    ws2 = tmp_path / "ws_scale_wo"
+    ws2.mkdir()
+    (ws2 / ".git").mkdir()
+    char_dir = ws2 / d_name
+    sp2 = _make_deliver_rig_ws(char_dir, normal_maps=True)
+    (char_dir / "visual_plan.json").write_text(
+        (sp2.parent / "visual_plan.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    wo2 = ws2 / "work_order.json"
+    wo2.write_text(json.dumps(wo_obj, indent=2), encoding="utf-8")
+    anim_build(str(sp2), workspace_root=str(ws2), normal_maps=True, export_scale=2)
+    # Remove scaled normal sheet
+    for nf in (sp2.parent / "out" / "export_2x").glob("*_normal.png"):
+        nf.unlink()
+    rep_s = run_gate(wo2, workspace_root=ws2, profile="deliver", build_missing=False)
+    assert rep_s["overall_passed"] is False
+    assert "missing-normal-maps" in rep_s["deliverables"][0]["codes"]

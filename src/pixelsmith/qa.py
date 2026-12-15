@@ -2489,7 +2489,7 @@ def _evaluate_v151_craft_anim_qa(
             comb_m = nv_masks[idx_f] | vfx_masks[idx_f]
             bb_k = _mask_bbox_xyxy(comb_m)
             if bb_k is not None:
-                ext_k = max(0, f0_x0 - bb_k[0], bb_k[2] - f0_x1, f0_y0 - bb_k[1])
+                ext_k = max(0, f0_x0 - bb_k[0], bb_k[2] - f0_x1, f0_y0 - bb_k[1], bb_k[3] - f0_y1)
                 if ext_k > max_outward_ext:
                     max_outward_ext = ext_k
 
@@ -2499,7 +2499,14 @@ def _evaluate_v151_craft_anim_qa(
             in_box = int(pv_m[f0_y0 : f0_y1 + 1, f0_x0 : f0_x1 + 1].sum())
             trapped_ratio = in_box / float(peak_vfx_px)
 
-        if max_outward_ext < req_ext or (peak_vfx_px >= 12 and trapped_ratio > 0.75):
+        ext_failed = max_outward_ext < req_ext
+        trap_failed = peak_vfx_px >= 12 and trapped_ratio > 0.75
+        if ext_failed or trap_failed:
+            reasons: List[str] = []
+            if ext_failed:
+                reasons.append(f"outward_ext={max_outward_ext}px < {req_ext}px")
+            if trap_failed:
+                reasons.append(f"{trapped_ratio:.0%} of peak smear trapped inside f0 bbox")
             out.append({
                 "level": "fail",
                 "tier": "tier2_contracts",
@@ -2507,10 +2514,7 @@ def _evaluate_v151_craft_anim_qa(
                 "max_outward_ext_px": max_outward_ext,
                 "required_ext_px": req_ext,
                 "trapped_vfx_ratio": round(trapped_ratio, 3),
-                "message": (
-                    f"{spec.name!r}: melee attack reach is cramped "
-                    f"(outward_ext={max_outward_ext}px < {req_ext}px or {trapped_ratio:.0%} of peak smear trapped inside f0 bbox)."
-                ),
+                "message": f"{spec.name!r}: melee attack reach is cramped ({'; '.join(reasons)}).",
             })
 
         # 4. High-to-low elevation contrast (T3, rigged melee attacks)
@@ -2656,32 +2660,44 @@ def _evaluate_v151_craft_anim_qa(
         rd_cnt = sum(1 for f in existing_findings if f.get("code") == "redraw-suspected")
         shimmer_rate = (fl_cnt + po_cnt) / float(n)
 
-        deform_op_ids: set[int] = set()
+        deform_op_ids_by_frame: Dict[str, set[int]] = {}
         if op_table is not None:
             for rec in op_table.ops:
                 ok = str(rec.op_kind or "")
                 if ok in ("deform_clear", "direct_grid") or ":deform" in ok or ok.startswith("deform"):
-                    deform_op_ids.add(int(rec.op_id))
+                    deform_op_ids_by_frame.setdefault(str(rec.frame_id), set()).add(int(rec.op_id))
 
         deform_redraw_frames = 0
         deform_heavy_frames = 0
         if f0_nv_area > 0:
-            deform_ids_arr = np.array(sorted(deform_op_ids), dtype=np.int32) if deform_op_ids else None
             for idx_f in range(1, n):
                 rf = frames[idx_f]
                 lin_r = _frame_composite_lineage(rf)
                 frame_has_deform_op = rf.spec.grid is not None
-                def_px = 0
-                if lin_r is not None and deform_ids_arr is not None:
-                    def_mask = nv_masks[idx_f] & np.isin(lin_r.op_id_grid, deform_ids_arr)
-                    def_px = int(def_mask.sum())
-                    if def_px > 0:
+                def_px = int(nv_masks[idx_f].sum()) if rf.spec.grid is not None else 0
+                f_def_ids = deform_op_ids_by_frame.get(rf.spec.id)
+                if lin_r is not None and f_def_ids:
+                    def_ids_arr = np.array(sorted(f_def_ids), dtype=np.int32)
+                    def_mask = nv_masks[idx_f] & np.isin(lin_r.op_id_grid, def_ids_arr)
+                    traced_px = int(def_mask.sum())
+                    if traced_px > 0:
                         frame_has_deform_op = True
-                elif op_table is None and rf.spec.patch:
+                        def_px = max(def_px, traced_px)
+                elif op_table is None and not frame_has_deform_op and rf.spec.patch:
                     pp = spec.dir / rf.spec.patch
                     if pp.is_file():
                         ptxt = pp.read_text(encoding="utf-8", errors="ignore")
-                        if "deform_clear" in ptxt or "--deform" in ptxt:
+                        has_deform_cmd = any(
+                            (
+                                code_ln == "deform_clear"
+                                or code_ln.startswith("deform_clear ")
+                                or "--deform" in code_ln.split()
+                            )
+                            for raw_ln in ptxt.splitlines()
+                            for code_ln in (raw_ln.split("#", 1)[0].strip(),)
+                            if code_ln
+                        )
+                        if has_deform_cmd:
                             frame_has_deform_op = True
                             if lin_r is not None:
                                 def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())

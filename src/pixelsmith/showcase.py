@@ -13,15 +13,17 @@ from PIL import Image, ImageSequence
 
 from .anatomy import (
     SpecError,
+    _longest_workspace_prefix,
     establish_trusted_workspace_root,
     is_int_strict,
     is_symlink_or_junction,
     verify_entry_contained,
 )
-from .anim import load_spec, resolve_frames
+from .anim import load_spec, resolve_frames, resolve_frames_with_trace
 from .export_layers import png_bytes
-from .normal_map import synthesize_normal_map_2d, verify_normal_map_parity
+from .normal_map import resolve_frame_normal_masks, synthesize_normal_map_2d, verify_normal_map_parity
 from .palette import parse_hex
+from .safety import _WINDOWS_RESERVED_NAMES
 
 _CLIP_PRIORITY = {
     "idle": 0,
@@ -106,14 +108,23 @@ def _draw_text(arr: np.ndarray, x: int, y: int, text: str, rgb: Tuple[int, int, 
         cx += 4 * s
 
 
-def _assert_no_symlink_chain(p: Path) -> None:
-    cur = Path(os.path.abspath(p))
-    while True:
-        if is_symlink_or_junction(cur):
-            raise SpecError(f"path-escapes-trusted-root: symlink/junction {cur}", code="path-escapes-trusted-root")
-        if cur == cur.parent:
-            break
-        cur = cur.parent
+def _assert_no_symlink_below_root(p: Path, w_root: Path) -> None:
+    """Verify `p` lies inside `w_root` with zero symlinks/junctions at or below `w_root` (safe on macOS `/var -> /private/var`)."""
+    p_abs = Path(os.path.abspath(p))
+    if is_symlink_or_junction(p_abs):
+        raise SpecError(f"path-escapes-trusted-root: symlink/junction {p}", code="path-escapes-trusted-root")
+    anchor = p_abs if p_abs.is_dir() else p_abs.parent
+    p0 = _longest_workspace_prefix(anchor, w_root, SpecError)
+    walk = p0
+    for seg in p_abs.relative_to(p0).parts:
+        walk = walk / seg
+        if is_symlink_or_junction(walk):
+            raise SpecError(f"path-escapes-trusted-root: symlink/junction {walk}", code="path-escapes-trusted-root")
+        if walk.exists() and not walk.resolve(strict=True).is_relative_to(w_root):
+            raise SpecError(
+                f"path-escapes-trusted-root: {walk} escapes trusted root {w_root}",
+                code="path-escapes-trusted-root",
+            )
 
 
 def _clip_sort_key(spec_path: Path) -> Tuple[int, str]:
@@ -129,9 +140,11 @@ def _discover_spec_paths(targets: Sequence[str | Path], w_root: Path) -> List[Pa
     seen: set[Path] = set()
     for raw in targets:
         tp = Path(raw)
-        _assert_no_symlink_chain(tp)
+        if is_symlink_or_junction(tp):
+            raise SpecError(f"path-escapes-trusted-root: symlink/junction {tp}", code="path-escapes-trusted-root")
         if not tp.exists():
             raise SpecError(f"missing-referenced-file: showcase target not found: {tp}", code="missing-referenced-file")
+        _assert_no_symlink_below_root(tp, w_root)
         if tp.is_file():
             res_f, _ = verify_entry_contained(tp, w_root, err_cls=SpecError)
             if res_f not in seen:
@@ -143,7 +156,7 @@ def _discover_spec_paths(targets: Sequence[str | Path], w_root: Path) -> List[Pa
                 raise SpecError(f"path-escapes-trusted-root: {tp} escapes {w_root}", code="path-escapes-trusted-root")
             direct = res_d / "spec.json"
             if direct.is_file():
-                _assert_no_symlink_chain(direct)
+                _assert_no_symlink_below_root(direct, w_root)
                 res_f, _ = verify_entry_contained(direct, w_root, err_cls=SpecError)
                 if res_f not in seen:
                     seen.add(res_f)
@@ -176,9 +189,16 @@ def _discover_spec_paths(targets: Sequence[str | Path], w_root: Path) -> List[Pa
 
 def _frame_normal_rgba(spec: Any, rf: Any, idx: int) -> np.ndarray:
     """Load built frame normal PNG if valid & matching, else synthesize part-isolated 2D normal map."""
-    cand = spec.dir / "out" / "frames" / f"{spec.name}_{idx:02d}_normal.png"
+    out_d = spec.dir / "out"
+    frames_d = out_d / "frames"
+    cand = frames_d / f"{spec.name}_{idx:02d}_normal.png"
     d_rgba = np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
-    if cand.is_file() and not is_symlink_or_junction(cand):
+    if (
+        not is_symlink_or_junction(out_d)
+        and not is_symlink_or_junction(frames_d)
+        and cand.is_file()
+        and not is_symlink_or_junction(cand)
+    ):
         try:
             with Image.open(cand) as nim:
                 n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
@@ -186,22 +206,7 @@ def _frame_normal_rgba(spec: Any, rf: Any, idx: int) -> np.ndarray:
                 return n_rgba
         except Exception:
             pass
-    anat = spec.anatomy_spec
-    ephem_pidxs = (
-        {anat.part_to_idx[pid] for pid, pd in anat.parts.items() if pd.ephemeral_vfx}
-        if anat is not None
-        else set()
-    )
-    part_g = None
-    vfx_m = None
-    if rf.m2_state is not None:
-        part_g = rf.m2_state.stack.comp_part
-        if ephem_pidxs:
-            vfx_m = np.isin(part_g, list(ephem_pidxs))
-    elif rf.m1_state is not None:
-        part_g = rf.m1_state.part_grid
-        if ephem_pidxs:
-            vfx_m = np.isin(part_g, list(ephem_pidxs))
+    part_g, vfx_m = resolve_frame_normal_masks(spec, rf)
     return synthesize_normal_map_2d(
         rf.grid,
         part_grid=part_g,
@@ -265,7 +270,14 @@ def build_showcase(
     if not targets:
         raise SpecError("invalid-spec-field: showcase requires at least one target", code="invalid-spec-field")
     stem = str(name).strip()
-    if not stem or not _STEM_RE.match(stem) or "/" in stem or "\\" in stem or ".." in stem:
+    if (
+        not stem
+        or not _STEM_RE.match(stem)
+        or "/" in stem
+        or "\\" in stem
+        or ".." in stem
+        or stem.split(".")[0].upper() in _WINDOWS_RESERVED_NAMES
+    ):
         raise SpecError(f"invalid-relative-path: invalid showcase --name {name!r}", code="invalid-relative-path")
     if not is_int_strict(scale) or int(scale) < 1 or int(scale) > 16:
         raise SpecError(f"invalid-spec-field: scale must be integer in [1, 16], got {scale!r}", code="invalid-spec-field")
@@ -276,7 +288,8 @@ def build_showcase(
         raise SpecError(f"invalid-spec-field: invalid --bg color {bg_hex!r}: {exc}", code="invalid-spec-field") from exc
 
     first_t = Path(targets[0])
-    _assert_no_symlink_chain(first_t)
+    if is_symlink_or_junction(first_t):
+        raise SpecError(f"path-escapes-trusted-root: symlink/junction {first_t}", code="path-escapes-trusted-root")
     w_root = establish_trusted_workspace_root(
         first_t,
         workspace_root=workspace_root,
@@ -284,7 +297,7 @@ def build_showcase(
     )
 
     out_p = Path(out_dir)
-    _assert_no_symlink_chain(out_p)
+    _assert_no_symlink_below_root(out_p, w_root)
     out_abs = Path(os.path.abspath(out_p))
     if not out_abs.resolve(strict=False).is_relative_to(w_root):
         raise SpecError(
@@ -298,7 +311,7 @@ def build_showcase(
     max_w, max_h = 0, 0
     for sp in spec_paths:
         spec = load_spec(str(sp), workspace_root=str(w_root))
-        rfs = resolve_frames(spec)
+        rfs = resolve_frames_with_trace(spec)[0] if normal_side_by_side else resolve_frames(spec)
         diff_list = [np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8) for rf in rfs]
         norm_list = (
             [_frame_normal_rgba(spec, rf, i) for i, rf in enumerate(rfs)]
@@ -309,13 +322,13 @@ def build_showcase(
         max_h = max(max_h, rfs[0].grid.height)
         loaded_clips.append((spec, rfs, diff_list, norm_list))
 
-    # Compact HUD layout so sprite occupies central HUD-free band (y=18%..82%) on Frame 0!
+    # Compact HUD layout so sprite occupies central HUD-free band (y=18%..82%) on Frame 0 even for 16x16 sprites!
     pad_x = 12
     pad_y = 8
     header_h = 20
     footer_h = 14
     panel_w = max_w * sc
-    panel_h = max_h * sc
+    panel_h = max(max_h * sc, 72)
     divider_w = 6 if normal_side_by_side else 0
     vp_w = (panel_w * 2 + divider_w) if normal_side_by_side else panel_w
     canvas_w = vp_w + 2 * pad_x
@@ -415,7 +428,7 @@ def build_showcase(
 
 def _write_atomic_contained(out_dir: Path, filename: str, data: bytes, w_root: Path) -> Path:
     """Atomically write a single file inside `out_dir` without disturbing sibling files, rejecting symlinks."""
-    _assert_no_symlink_chain(out_dir)
+    _assert_no_symlink_below_root(out_dir, w_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     res_dir = out_dir.resolve(strict=True)
     if is_symlink_or_junction(out_dir) or not res_dir.is_relative_to(w_root):
@@ -500,6 +513,13 @@ def verify_showcase_gif(
 ) -> Dict[str, Any]:
     """Verify Frame 0 of a showcase GIF renders a real hero sprite in the HUD-free band (not a blank/title card)."""
     p = Path(gif_path)
+    if is_symlink_or_junction(p):
+        return {
+            "passed": False,
+            "code": "path-escapes-trusted-root",
+            "metrics": {},
+            "message": f"showcase GIF is a symlink/junction: {p}",
+        }
     if not p.is_file():
         return {
             "passed": False,
@@ -509,9 +529,17 @@ def verify_showcase_gif(
         }
 
     frames_rgb: List[np.ndarray] = []
-    with Image.open(p) as im:
-        for fr in ImageSequence.Iterator(im):
-            frames_rgb.append(np.array(fr.convert("RGB"), dtype=np.uint8))
+    try:
+        with Image.open(p) as im:
+            for fr in ImageSequence.Iterator(im):
+                frames_rgb.append(np.array(fr.convert("RGB"), dtype=np.uint8))
+    except (OSError, ValueError, SyntaxError, EOFError) as exc:
+        return {
+            "passed": False,
+            "code": "corrupt-showcase-gif",
+            "metrics": {},
+            "message": f"{p.name}: unreadable or corrupt GIF ({exc}).",
+        }
 
     if not frames_rgb:
         return {

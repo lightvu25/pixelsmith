@@ -161,3 +161,92 @@ def test_cli_normal_map_roundtrip_and_invalid_convention(tmp_path: Path, capsys)
     # Invalid y-convention fails cleanly
     with pytest.raises(SystemExit):
         main(["normal-map", str(pgrid_p), "-o", str(tmp_path / "bad.png"), "--y-convention", "bad_conv"])
+
+
+def test_generate_normal_map_file_with_layers_and_png_quantize_and_containment(tmp_path: Path):
+    import json
+    from pixelsmith.anatomy import SpecError, save_parts_grid
+    from pixelsmith.layers import save_segments_grid
+    from pixelsmith.normal_map import generate_normal_map_file
+
+    ws = tmp_path / "ws_nm_layers"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+
+    # 24x24 M2 sprite with a body part (non-ephemeral) + an ephemeral_vfx segment on a separate layer
+    c = np.full((24, 24), -1, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    c[4:20, 4:14] = 3
+    c[6:18, 6:12] = 5
+    p[4:20, 4:14] = 0
+    s[4:20, 4:14] = 0
+    # Segment seg_smear shares part "body" OR is marked ephemeral_vfx: true on segment!
+    c[6:18, 15:21] = 12
+    p[6:18, 15:21] = 0
+    s[6:18, 15:21] = 1
+
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["body"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_body", "seg_smear"])
+    (ws / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {"body": {"parent": None, "topology": {"mode": "multi", "max_components": 2}, "connectivity": 8}},
+        "joints": {},
+    }), encoding="utf-8")
+    (ws / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body_l", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "vfx_l", "name": "VFX", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_body": {"part": "body", "layer": "body_l", "mirror_segment": None},
+            "seg_smear": {"part": "body", "layer": "vfx_l", "mirror_segment": None, "ephemeral_vfx": True},
+        },
+    }), encoding="utf-8")
+
+    # 1. Critical #1: --layers MUST NOT crash with AttributeError, and seg_smear pixels MUST encode flat (128,128,255,255)!
+    out_l = ws / "master_normal.png"
+    res = generate_normal_map_file(
+        ws / "master.pgrid",
+        out_l,
+        layers_path=ws / "layers.json",
+        workspace_root=ws,
+    )
+    assert out_l.is_file() and res["convention"] == "opengl_yup"
+    n_arr = np.asarray(Image.open(out_l).convert("RGBA"), dtype=np.uint8)
+    smear_px = n_arr[6:18, 15:21]
+    assert np.all(smear_px == np.array([128, 128, 255, 255], dtype=np.uint8)), "segment-level ephemeral_vfx must encode flat (128,128,255,255)"
+
+    # 2. Important #6a: .png input honors quantize_steps (and layers/anatomy if matching size)
+    png_in = ws / "sprite.png"
+    Grid(c, pal).to_image(1).save(png_in, format="PNG")
+    out_q0 = ws / "png_q0.png"
+    out_q3 = ws / "png_q3.png"
+    generate_normal_map_file(png_in, out_q0, layers_path=ws / "layers.json", quantize_steps=0, workspace_root=ws)
+    generate_normal_map_file(png_in, out_q3, layers_path=ws / "layers.json", quantize_steps=3, workspace_root=ws)
+    nq0 = np.asarray(Image.open(out_q0).convert("RGBA"), dtype=np.uint8)
+    nq3 = np.asarray(Image.open(out_q3).convert("RGBA"), dtype=np.uint8)
+    assert np.all(nq0[6:18, 15:21] == np.array([128, 128, 255, 255], dtype=np.uint8))
+    assert len(np.unique(nq3[4:20, 4:14, 0])) <= len(np.unique(nq0[4:20, 4:14, 0]))
+    assert not np.array_equal(nq0[4:20, 4:14], nq3[4:20, 4:14]), "PNG input must honor --quantize"
+
+    # 3. Critical #2: output escaping workspace_root MUST raise path-escapes-trusted-root!
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    with pytest.raises(SpecError) as ei:
+        generate_normal_map_file(
+            ws / "master.pgrid",
+            outside / "evil_normal.png",
+            workspace_root=ws,
+        )
+    assert ei.value.code == "path-escapes-trusted-root"
+    assert not (outside / "evil_normal.png").exists()
