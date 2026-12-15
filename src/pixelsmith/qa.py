@@ -2648,30 +2648,54 @@ def _evaluate_v151_craft_anim_qa(
             })
 
     # 7. `deform-shimmer-budget` (T2 rigged/M2 >= 10f, style not in sketch/limited)
+    # Specifically targets full-body pixel-redraw deform churn (`deform_clear`, `at/set/fill --deform`, `direct_grid`),
+    # NEVER falsely flagging pure rigid `move_segment` / `rotate_segment method rotsprite` articulated rigs!
     if anat is not None and n >= 10 and spec.style not in ("sketch", "limited"):
         fl_cnt = sum(1 for f in existing_findings if f.get("code") == "flicker")
         po_cnt = sum(1 for f in existing_findings if f.get("code") == "part-local-orphan")
         rd_cnt = sum(1 for f in existing_findings if f.get("code") == "redraw-suspected")
         shimmer_rate = (fl_cnt + po_cnt) / float(n)
+
+        deform_op_ids: set[int] = set()
+        if op_table is not None:
+            for rec in op_table.ops:
+                ok = str(rec.op_kind or "")
+                if ok in ("deform_clear", "direct_grid") or ":deform" in ok or ok.startswith("deform"):
+                    deform_op_ids.add(int(rec.op_id))
+
+        deform_redraw_frames = 0
         deform_heavy_frames = 0
-        if is_idle and f0_nv_area > 0:
+        if f0_nv_area > 0:
+            deform_ids_arr = np.array(sorted(deform_op_ids), dtype=np.int32) if deform_op_ids else None
             for idx_f in range(1, n):
                 rf = frames[idx_f]
                 lin_r = _frame_composite_lineage(rf)
-                if lin_r is not None:
-                    def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())
-                    if def_px >= int(0.70 * f0_nv_area):
-                        deform_heavy_frames += 1
-                elif rf.spec.patch:
+                frame_has_deform_op = rf.spec.grid is not None
+                def_px = 0
+                if lin_r is not None and deform_ids_arr is not None:
+                    def_mask = nv_masks[idx_f] & np.isin(lin_r.op_id_grid, deform_ids_arr)
+                    def_px = int(def_mask.sum())
+                    if def_px > 0:
+                        frame_has_deform_op = True
+                elif op_table is None and rf.spec.patch:
                     pp = spec.dir / rf.spec.patch
                     if pp.is_file():
                         ptxt = pp.read_text(encoding="utf-8", errors="ignore")
                         if "deform_clear" in ptxt or "--deform" in ptxt:
-                            chg = int((nv_grids[idx_f] != nv_grids[idx_f - 1]).sum())
-                            if chg >= int(0.35 * f0_nv_area):
-                                deform_heavy_frames += 1
+                            frame_has_deform_op = True
+                            if lin_r is not None:
+                                def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())
+                            else:
+                                chg = int((nv_grids[idx_f] != nv_grids[idx_f - 1]).sum())
+                                if chg >= int(0.35 * f0_nv_area):
+                                    def_px = int(0.75 * f0_nv_area)
+                if frame_has_deform_op:
+                    deform_redraw_frames += 1
+                    if is_idle and def_px >= int(0.70 * f0_nv_area):
+                        deform_heavy_frames += 1
 
-        trip_general = shimmer_rate >= 1.35 and rd_cnt >= max(4, math.ceil(0.40 * n))
+        has_deform_churn = deform_redraw_frames >= max(4, math.ceil(0.40 * (n - 1)))
+        trip_general = has_deform_churn and shimmer_rate >= 1.35 and rd_cnt >= max(4, math.ceil(0.40 * n))
         trip_idle = is_idle and deform_heavy_frames >= math.ceil(0.50 * (n - 1)) and shimmer_rate >= 1.35
         if trip_general or trip_idle:
             out.append({
@@ -2681,12 +2705,13 @@ def _evaluate_v151_craft_anim_qa(
                 "flicker_frames": fl_cnt,
                 "part_local_orphan_frames": po_cnt,
                 "redraw_suspected_frames": rd_cnt,
+                "deform_redraw_frames": deform_redraw_frames,
                 "shimmer_per_frame": round(shimmer_rate, 3),
                 "deform_heavy_idle_frames": deform_heavy_frames,
                 "message": (
                     f"{spec.name!r}: excessive deform shimmer/redraw churn "
                     f"((flicker={fl_cnt}+part_orphan={po_cnt})/{n}={shimmer_rate:.2f} >= 1.35, "
-                    f"redraw_suspected={rd_cnt}, idle_deform_heavy={deform_heavy_frames})."
+                    f"redraw_suspected={rd_cnt}, deform_frames={deform_redraw_frames}, idle_deform_heavy={deform_heavy_frames})."
                 ),
             })
 

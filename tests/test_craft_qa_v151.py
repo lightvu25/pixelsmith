@@ -307,3 +307,100 @@ def test_unseen_synthetic_12f_64px_heldout_craft_pairs_and_all_rig25d_archetypes
             rep_ex = evaluate_anim_qa(sp_ex, resolve_frames(sp_ex))
             hit_ex = [f["code"] for f in rep_ex["findings"] if f["tier"] in ("tier1_invariants", "tier2_contracts") and f["code"] in new_t2_codes]
             assert not hit_ex, f"legacy example {rel_spec} tripped v1.5.1 T2 QA: {hit_ex}"
+
+
+def test_deform_shimmer_budget_distinguishes_deform_redraw_from_clean_rotsprite(tmp_path: Path):
+    """Pure base='f0' rotate_segment method rotsprite (zero deform_clear/--deform) must NOT trip deform-shimmer-budget."""
+    pal = load_palette("sweetie16")
+    ws = tmp_path / "ws_rot_vs_def"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    # Build a 2-layer multi-band detailed 64x64 M2 sprite (curved torso + overlapping arm)
+    yy, xx = np.mgrid[0:64, 0:64]
+    c_body = np.full((64, 64), -1, dtype=np.int16)
+    c_arm = np.full((64, 64), -1, dtype=np.int16)
+    mb = ((xx - 30) ** 2 + (yy - 32) ** 2) <= 15 ** 2
+    c_body[mb] = (2 + (((xx // 2) + (yy // 2)) % 4))[mb]
+    ma = ((xx - 34) ** 2 / 36.0 + (yy - 34) ** 2 / 144.0) <= 1.0
+    c_arm[ma] = (6 + (((xx // 2) * 3 + (yy // 2)) % 4))[ma]
+
+    comp = c_body.copy()
+    m_arm = c_arm >= 0
+    comp[m_arm] = c_arm[m_arm]
+    p_grid = np.where(comp >= 0, 0, -1).astype(np.int16)
+    p_grid[m_arm] = 1
+    s_grid = p_grid.copy()
+
+    Grid(comp, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p_grid, ["torso", "arm"])
+    save_segments_grid(str(ws / "master.segments"), s_grid, ["seg_torso", "seg_arm"])
+    (ws / "underpaint").mkdir()
+    occ = (c_body >= 0) & m_arm
+    up_c = np.where(occ, c_body, -1).astype(np.int16)
+    up_s = np.where(occ, 0, -1).astype(np.int16)
+    Grid(up_c, pal).save(str(ws / "underpaint" / "body.pgrid"))
+    save_segments_grid(str(ws / "underpaint" / "body.segments"), up_s, ["seg_torso", "seg_arm"])
+    from pixelsmith.layers import save_mask_grid
+    save_mask_grid(str(ws / "underpaint" / "seg_torso.mask"), occ)
+
+    (ws / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8},
+            "arm": {"parent": "torso", "topology": "single", "connectivity": 8},
+        },
+        "joints": {"j_arm": {"child": "arm", "connectivity": 8, "min_contact_edges": 2}},
+    }), encoding="utf-8")
+    (ws / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+            {"id": "arm_l", "name": "Arm", "z": 20, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_arm": {"part": "arm", "layer": "arm_l", "mirror_segment": None},
+        },
+        "underpaint_contracts": [{
+            "layer": "body",
+            "segment": "seg_torso",
+            "underpaint_grid": "underpaint/body.pgrid",
+            "underpaint_segments": "underpaint/body.segments",
+            "allowed_occluders": ["seg_arm"],
+            "expected_coverage_mask": "underpaint/seg_torso.mask",
+        }],
+    }), encoding="utf-8")
+
+    # 12-frame idle using ONLY rotate_segment method rotsprite + move_segment (ZERO deform_clear / --deform!)
+    fl = [{"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "events": []}]
+    angs = [0.0, 3.0, 7.0, 11.0, 7.0, 3.0, -3.0, -7.0, -11.0, -7.0, -3.0, 2.0]
+    for k in range(1, 12):
+        ang = angs[k]
+        dy = -1 if (k % 2 == 1) else 0
+        dx = 1 if (k % 3 == 1) else 0
+        (ws / f"f{k}.patch").write_text(
+            f"rotate_segment seg_torso by {ang:.1f} around 30,32 method rotsprite --over\n"
+            f"move_segment seg_torso by {dx},{dy} --over\n"
+            f"rotate_segment seg_arm by {-ang * 1.4:.1f} around 34,26 method rotsprite --over\n"
+            f"move_segment seg_arm by {dx},{dy} --over\n",
+            encoding="utf-8",
+        )
+        fl.append({"id": f"f{k}", "base": "f0", "patch": f"f{k}.patch", "duration_ms": 100, "kind": "inbetween", "events": []})
+    (ws / "spec.json").write_text(json.dumps({
+        "name": "hero_idle", "master": "master.pgrid", "anatomy": "anatomy.json",
+        "layers": "layers.json", "loop": True, "style": "smooth", "frames": fl
+    }), encoding="utf-8")
+
+    sp = load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    frames, op_t = resolve_frames_with_trace(sp)
+    rep = evaluate_anim_qa(sp, frames, op_table=op_t)
+    assert not any(f["code"] == "deform-shimmer-budget" for f in rep["findings"]), (
+        f"clean rotate_segment rotsprite idle falsely tripped deform-shimmer-budget: {[f for f in rep['findings'] if f['code'] == 'deform-shimmer-budget']}"
+    )
