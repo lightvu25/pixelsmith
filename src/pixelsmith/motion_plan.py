@@ -231,8 +231,12 @@ _VFX_FRAME_KEYS = {
     "colors",
     "center",
     "radius",
+    "r_in",
+    "r_out",
+    "inner_radius",
     "angle0_deg",
     "angle1_deg",
+    "angle_deg",
     "thickness",
     "p0",
     "p1",
@@ -241,6 +245,11 @@ _VFX_FRAME_KEYS = {
     "rays",
     "direction",
     "seed",
+    "style",
+    "serration",
+    "taper_power",
+    "count",
+    "spread",
     "over",
     "clear_before",
 }
@@ -515,10 +524,19 @@ def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any
 
 
 def _check_vfx_req_geom(cfg: Dict[str, Any], ctx_lbl: str) -> None:
+    from .vfx_ops import (
+        VFX_DUST_STYLES,
+        VFX_IMPACT_STYLES,
+        VFX_SMEAR_ARC_STYLES,
+        VFX_SMEAR_FAN_STYLES,
+    )
+
     prim = cfg.get("primitive")
     req_by_prim = {
         "smear_arc": ("center", "radius", "angle0_deg", "angle1_deg"),
+        "smear_fan": ("center", "r_in", "r_out", "angle0_deg", "angle1_deg"),
         "swoosh": ("p0", "p1"),
+        "speed_lines": ("p0", "p1"),
         "impact": ("center", "radius"),
         "dust": ("center", "radius"),
     }
@@ -526,6 +544,29 @@ def _check_vfx_req_geom(cfg: Dict[str, Any], ctx_lbl: str) -> None:
         if cfg.get(req_k) is None:
             raise MotionPlanError(
                 f"{ctx_lbl} (vfx_emit primitive={prim!r}) missing required {req_k!r}",
+                code="invalid-spec-field",
+            )
+    if prim == "smear_fan" and float(cfg["r_in"]) >= float(cfg["r_out"]):
+        raise MotionPlanError(
+            f"{ctx_lbl} (smear_fan) requires r_in < r_out",
+            code="invalid-spec-field",
+        )
+    if prim == "smear_arc" and cfg.get("inner_radius") is not None and float(cfg["inner_radius"]) >= float(cfg["radius"]):
+        raise MotionPlanError(
+            f"{ctx_lbl} (smear_arc) requires inner_radius < radius",
+            code="invalid-spec-field",
+        )
+    style_val = cfg.get("style")
+    if style_val is not None:
+        valid_styles = {
+            "smear_arc": VFX_SMEAR_ARC_STYLES,
+            "smear_fan": VFX_SMEAR_FAN_STYLES,
+            "impact": VFX_IMPACT_STYLES,
+            "dust": VFX_DUST_STYLES,
+        }.get(str(prim))
+        if valid_styles is None or style_val not in valid_styles:
+            raise MotionPlanError(
+                f"{ctx_lbl} (vfx_emit primitive={prim!r}) invalid style {style_val!r}",
                 code="invalid-spec-field",
             )
 
@@ -973,17 +1014,24 @@ def validate_motion_plan(
                         pt = cfg[pk]
                         if not isinstance(pt, (list, tuple)) or len(pt) != 2 or not all(is_num_strict(v) and math.isfinite(float(v)) for v in pt):
                             raise MotionPlanError(f"{ctx_lbl}.{pk} must be [x, y] finite numbers", code="invalid-field-type")
-                if "radius" in cfg and cfg["radius"] is not None:
-                    if not is_num_strict(cfg["radius"]) or float(cfg["radius"]) <= 0.0:
-                        raise MotionPlanError(f"{ctx_lbl}.radius must be > 0", code="invalid-spec-field")
-                for ak in ("angle0_deg", "angle1_deg"):
+                for pk in ("radius", "r_out", "taper_power"):
+                    if pk in cfg and cfg[pk] is not None:
+                        if not is_num_strict(cfg[pk]) or not math.isfinite(float(cfg[pk])) or float(cfg[pk]) <= 0.0:
+                            raise MotionPlanError(f"{ctx_lbl}.{pk} must be > 0", code="invalid-spec-field")
+                for nk in ("r_in", "inner_radius", "spread"):
+                    if nk in cfg and cfg[nk] is not None:
+                        if not is_num_strict(cfg[nk]) or not math.isfinite(float(cfg[nk])) or float(cfg[nk]) < 0.0:
+                            raise MotionPlanError(f"{ctx_lbl}.{nk} must be >= 0", code="invalid-spec-field")
+                for ak in ("angle0_deg", "angle1_deg", "angle_deg"):
                     if ak in cfg and cfg[ak] is not None:
                         if not is_num_strict(cfg[ak]) or not math.isfinite(float(cfg[ak])):
                             raise MotionPlanError(f"{ctx_lbl}.{ak} must be finite number", code="invalid-field-type")
-                for ik in ("thickness", "width_px", "rays"):
+                for ik in ("thickness", "width_px", "rays", "serration", "count"):
                     if ik in cfg and cfg[ik] is not None:
                         if not is_int_strict(cfg[ik]) or int(cfg[ik]) < 1:
                             raise MotionPlanError(f"{ctx_lbl}.{ik} must be int >= 1", code="invalid-spec-field")
+                if "style" in cfg and cfg["style"] is not None and not isinstance(cfg["style"], str):
+                    raise MotionPlanError(f"{ctx_lbl}.style must be string", code="invalid-field-type")
                 if "direction" in cfg and cfg["direction"] is not None:
                     if cfg["direction"] not in VFX_DUST_DIRECTIONS:
                         raise MotionPlanError(f"{ctx_lbl}.direction must be one of {VFX_DUST_DIRECTIONS}", code="invalid-spec-field")

@@ -3033,7 +3033,9 @@ def evaluate_motion_pipeline(
 
         _cmd_by_prim = {
             "smear_arc": "vfx_smear_arc",
+            "smear_fan": "vfx_smear_fan",
             "swoosh": "vfx_swoosh",
+            "speed_lines": "vfx_speed_lines",
             "impact": "vfx_impact",
             "dust": "vfx_dust",
         }
@@ -3076,8 +3078,10 @@ def evaluate_motion_pipeline(
                 geom_params = {
                     gk: cfg[gk]
                     for gk in (
-                        "center", "radius", "angle0_deg", "angle1_deg", "thickness",
-                        "p0", "p1", "ctrl", "width_px", "rays", "direction", "seed",
+                        "center", "radius", "r_in", "r_out", "inner_radius",
+                        "angle0_deg", "angle1_deg", "angle_deg", "thickness",
+                        "p0", "p1", "ctrl", "width_px", "rays", "direction",
+                        "seed", "style", "serration", "taper_power", "count", "spread",
                     )
                     if gk in cfg and cfg[gk] is not None
                 }
