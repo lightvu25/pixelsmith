@@ -47,7 +47,9 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.dither",
     "pixelsmith.export_layers",
     "pixelsmith.game_workflows",
+    "pixelsmith.gate",
     "pixelsmith.grid",
+    "pixelsmith.inbetween",
     "pixelsmith.kinematics",
     "pixelsmith.layers",
     "pixelsmith.lint",
@@ -65,9 +67,13 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.repair",
     "pixelsmith.retime",
     "pixelsmith.review_pack",
+    "pixelsmith.rig25d",
+    "pixelsmith.rotate",
     "pixelsmith.safety",
     "pixelsmith.scene",
+    "pixelsmith.spec_compiler",
     "pixelsmith.templates",
+    "pixelsmith.vfx_ops",
     "pixelsmith.visual_plan",
 )
 
@@ -175,7 +181,7 @@ def build_wheel(
         stale.unlink()
 
     build_probe = subprocess.run(
-        [sys.executable, "-c", "import build"],
+        [sys.executable, "-c", "import build.__main__"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

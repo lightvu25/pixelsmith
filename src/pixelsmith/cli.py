@@ -47,7 +47,9 @@ from .choreo import (
     write_silhouette_strip,
 )
 from .export_layers import verify_standalone_manifest
+from .gate import format_gate_report, run_gate
 from .grid import Grid, GridError, load_grid
+from .inbetween import draft_inbetweens
 from .layers import (
     LayerError,
     check_layers_f0,
@@ -98,7 +100,28 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
-from .templates import MOTION_LAYER_PROFILES, STYLE_HELP, TEMPLATES, init_motion_plan_for_spec, list_templates, scaffold
+from .rig25d import (
+    ARCHETYPES,
+    Rig25DError,
+    _assert_safe_path_components,
+    draft_rig25d_animation,
+    init_rig25d,
+    validate_rig25d,
+)
+from .spec_compiler import (
+    compile_prompt_to_work_order,
+    format_work_order_summary,
+    resolve_work_order,
+)
+from .templates import (
+    MOTION_LAYER_PROFILES,
+    PRODUCTION_MIN_FRAMES,
+    STYLE_HELP,
+    TEMPLATES,
+    init_motion_plan_for_spec,
+    list_templates,
+    scaffold,
+)
 from .visual_plan import (
     VisualPlanError,
     format_visual_plan,
@@ -469,18 +492,20 @@ def cmd_patch(a: argparse.Namespace) -> int:
 
 def cmd_anim_new(a: argparse.Namespace) -> int:
     st = _load_style(a.style_file) if a.style_file else None
-    b = briefmod.effective(briefmod.apply_style(briefmod.load_brief(a.brief), st)) if a.brief else None
+    raw_b = briefmod.load_brief(a.brief) if a.brief else None
+    b = briefmod.effective(briefmod.apply_style(raw_b, st)) if raw_b is not None else None
     anim = b["animation"] if b else {}
     template = a.template or anim.get("type") or "idle"
     style = a.style or anim.get("style") or "smooth"
     playback = a.playback or (anim.get("playback") if b else None)
     frames = a.frames if a.frames is not None else anim.get("frames")
-    inbetweens = a.inbetweens if a.inbetweens is not None else (anim.get("inbetweens") if style == "smooth" else None)
+    brief_inb = raw_b["animation"].get("inbetweens") if raw_b else None
+    inbetweens = a.inbetweens if a.inbetweens is not None else (brief_inb if style in ("smooth", "snappy") else None)
     ppu = a.ppu or (b["general"].get("ppu") if b else None) or (int(st["ppu"]) if st and st.get("ppu") else None) or 16
     fps = anim.get("fps") if b else None
     anchor = "none" if (b and b["guidance"].get("camera_view") == "top-down") else None
-    if template != "custom":
-        frames = None  # fixed by the template
+    role = b.get("asset_role") if b else None
+    with_contracts = bool(getattr(a, "with_contracts", False))
     spec = scaffold(
         a.name,
         template,
@@ -493,14 +518,17 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         playback=playback,
         fps=fps,
         anchor=anchor,
+        role=role,
+        with_contracts=with_contracts,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
     fps_note = f" (constant {fps} fps: disabled uniform-timing and no-ease checks)" if fps else ""
+    contracts_note = " + choreography/motion_plan" if with_contracts else ""
     _print(
         f"wrote {Path(a.out) / 'spec.json'}: {template}, {style} style, {keys} key frames"
         + (f" + {between} in-betweens" if between else "")
-        + f"{fps_note}. Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
+        + f"{contracts_note}{fps_note}. Fill the {len(spec['frames']) - 1} patch stubs (keys first, then in-betweens)."
     )
     return 0
 
@@ -508,7 +536,8 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
 def cmd_anim_templates(a: argparse.Namespace) -> int:
     for name in sorted(TEMPLATES):
         t = TEMPLATES[name]
-        _print(f"{name} ({len(t['frames'])} frames): {t['description']}")
+        prod_min = PRODUCTION_MIN_FRAMES.get(name, 12)
+        _print(f"{name} ({len(t['frames'])} keys, {prod_min}+ prod): {t['description']}")
     _print("custom (N frames): blank template; pass --frames N")
     _print("")
     _print("styles (--style):")
@@ -523,6 +552,26 @@ def cmd_anim_retime(a: argparse.Namespace) -> int:
     _print("before: " + " ".join(str(v) for v in res["before"]) + f"  (total {sum(res['before'])}ms)")
     _print("after:  " + " ".join(str(v) for v in res["after"]) + f"  (total {sum(res['after'])}ms)")
     _print("(dry run, nothing written)" if a.dry_run else f"updated {a.spec}")
+    return 0
+
+
+def cmd_anim_draft(a: argparse.Namespace) -> int:
+    rep = draft_inbetweens(
+        a.spec,
+        curve=a.curve,
+        arc_lift_px=a.arc_lift,
+        overwrite=bool(a.overwrite),
+        workspace_root=getattr(a, "workspace_root", None),
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"drafted {rep['drafted_count']} in-between(s) "
+            f"(skipped_nonempty={rep['skipped_nonempty']}, curve={rep['curve']}, arc_lift_px={rep['arc_lift_px']})"
+        )
+        for d in rep["diagnostics"]:
+            _print(f"{d['level'].upper()} [{d['code']}] {d['message']}")
     return 0
 
 
@@ -549,6 +598,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         hide_layers=hide_layers,
         trace_enabled=eff_trace,
         aseprite=bool(getattr(a, "aseprite", False)),
+        export_scale=int(getattr(a, "export_scale", 1)),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -571,6 +621,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
             _print(f"  {k}: {summary['files'][k]}{extra}")
     if summary.get("hidden_out_dir"):
         _print(f"  hidden: {summary['hidden_out_dir']}")
+    if summary.get("files", {}).get("export_scale_dir"):
+        _print(f"  export_{summary['export_scale']}x: {summary['files']['export_scale_dir']}")
     if decision is not None and decision.config.verify_deterministic_digest:
         digest = compute_export_bundle_digest(summary["out_dir"], summary["files"])
         summary["export_digest"] = digest
@@ -842,7 +894,13 @@ def cmd_brief_show(a: argparse.Namespace) -> int:
 
 def cmd_brief_ask(a: argparse.Namespace) -> int:
     brief = briefmod.apply_style(briefmod.load_brief(_brief_path(a)), _load_style(a.style) if a.style else None)
-    _print(briefmod.render_ask(brief, required_only=a.required_only))
+    _print(
+        briefmod.render_ask(
+            brief,
+            required_only=a.required_only,
+            include_defaults=bool(getattr(a, "include_defaults", False)),
+        )
+    )
     return 0
 
 
@@ -1274,14 +1332,23 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
     qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
     if choreo is not None:
-        ch_rep = evaluate_choreo_qa(choreo, spec, all_frames)
-        qa_rep["findings"].extend(ch_rep["findings"])
-        if ch_rep["tier2_state"] == "FAIL":
+        ch_rep = evaluate_choreo_qa(choreo, spec, all_frames, op_table=op_table)
+        seen_ch = {
+            (str(f.get("tier") or ""), str(f.get("code") or ""), f.get("frame"), str(f.get("message") or ""))
+            for f in qa_rep["findings"]
+        }
+        new_ch_findings = [
+            f
+            for f in ch_rep["findings"]
+            if (str(f.get("tier") or ""), str(f.get("code") or ""), f.get("frame"), str(f.get("message") or "")) not in seen_ch
+        ]
+        qa_rep["findings"].extend(new_ch_findings)
+        if any(f.get("tier") == "tier2_contracts" for f in new_ch_findings):
             qa_rep["tier2_contracts"]["state"] = "FAIL"
-            qa_rep["tier2_contracts"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier2_contracts")
-        if ch_rep["tier3_state"] == "WARNING" and qa_rep["tier3_heuristics"]["state"] != "FAIL":
+            qa_rep["tier2_contracts"]["count"] += sum(1 for f in new_ch_findings if f["tier"] == "tier2_contracts")
+        if any(f.get("tier") == "tier3_heuristics" for f in new_ch_findings) and qa_rep["tier3_heuristics"]["state"] != "FAIL":
             qa_rep["tier3_heuristics"]["state"] = "WARNING"
-            qa_rep["tier3_heuristics"]["count"] += sum(1 for f in ch_rep["findings"] if f["tier"] == "tier3_heuristics")
+            qa_rep["tier3_heuristics"]["count"] += sum(1 for f in new_ch_findings if f["tier"] == "tier3_heuristics")
     default_out = (spec.dir / "out" / "review_pack_keys") if only_keys else (spec.dir / "out" / "review_pack")
     out_dir = Path(a.out) if a.out else default_out
     eval_scope = KEYS_ONLY_EVALUATION_SCOPE if only_keys else "exploratory_gate_q_not_formal_c2"
@@ -1359,8 +1426,12 @@ def cmd_ref_convert(a: argparse.Namespace) -> int:
 
 
 def cmd_ref_pick(a: argparse.Namespace) -> int:
-    idx_p = a.index or str(Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md")
-    res = pick_visual_references(a.task, index_path=idx_p, max_results=a.max)
+    from .ref_intel import _default_visual_index_path
+
+    idx_p = a.index or _default_visual_index_path()
+    if idx_p is None:
+        idx_p = Path(__file__).resolve().parents[2] / "skills" / "pixelsmith" / "references" / "visual-index.md"
+    res = pick_visual_references(a.task, index_path=str(idx_p), max_results=a.max)
     if a.json:
         _print(json.dumps(res, indent=2))
     else:
@@ -1534,6 +1605,7 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
         preview_scale=int(a.preview_scale),
         verify=bool(a.verify),
         aseprite_cli=a.aseprite_cli,
+        export_scale=int(getattr(a, "export_scale", 1)),
     )
     qa_rep = None
     ev_index = None
@@ -1581,6 +1653,9 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
     if ev_index is not None:
         payload["evidence_dir"] = ev_index["out_dir"]
         payload["evidence_index"] = ev_index
+    if res.get("export_scale_dir"):
+        payload["export_scale"] = res["export_scale"]
+        payload["export_scale_dir"] = res["export_scale_dir"]
     if a.json:
         _print(json.dumps(payload, indent=2))
     else:
@@ -1591,6 +1666,8 @@ def cmd_scene_build(a: argparse.Namespace) -> int:
             f"{m['canvas_size'][0]}x{m['canvas_size'][1]}, {len(m['layers'])}L/{len(m['frames'])}F) "
             f"-> {a.out} [{status}]"
         )
+        if res.get("export_scale_dir"):
+            _print(f"  export_{res['export_scale']}x: {res['export_scale_dir']}")
         for wmsg in m["warnings"]:
             _print(f"WARN: {wmsg}")
         if ver and not ver["passed"]:
@@ -1736,6 +1813,116 @@ def cmd_package_verify(a: argparse.Namespace) -> int:
     return 0 if res["passed"] else 1
 
 
+def cmd_spec_compile(a: argparse.Namespace) -> int:
+    prompt = a.prompt if a.prompt is not None else a.prompt_opt
+    if prompt is None:
+        raise SpecError("invalid-prompt: prompt is required", code="invalid-spec-field")
+    existing = briefmod.load_brief(a.brief) if getattr(a, "brief", None) else None
+    wo = compile_prompt_to_work_order(
+        prompt,
+        out_path=a.out,
+        existing_brief=existing,
+        non_interactive=bool(getattr(a, "non_interactive", False)),
+    )
+    if a.json:
+        _print(json.dumps(wo, indent=2, ensure_ascii=False))
+    else:
+        _print(format_work_order_summary(wo, a.out))
+    return 0
+
+
+def cmd_spec_resolve(a: argparse.Namespace) -> int:
+    answers = {}
+    for pair in getattr(a, "answers", None) or []:
+        if "=" not in pair:
+            raise SpecError(f"expected KEY=VALUE for --answer, got {pair!r}", code="invalid-spec-field")
+        k, v = pair.split("=", 1)
+        answers[k] = v
+    wo = resolve_work_order(
+        a.work_order,
+        answers=answers or None,
+        accept_defaults=bool(getattr(a, "accept_defaults", False)),
+    )
+    if a.json:
+        _print(json.dumps(wo, indent=2, ensure_ascii=False))
+    else:
+        _print(format_work_order_summary(wo, a.work_order))
+    return 0
+
+
+def cmd_gate(a: argparse.Namespace) -> int:
+    rep = run_gate(
+        a.target,
+        profile=a.profile,
+        build_missing=bool(getattr(a, "build", False)),
+        require_human_acceptance=bool(getattr(a, "require_human_acceptance", False)),
+        report_out=getattr(a, "report", None),
+        workspace_root=getattr(a, "workspace_root", None),
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2, ensure_ascii=False))
+    else:
+        _print(format_gate_report(rep))
+    return int(rep["exit_code"])
+
+
+def cmd_rig_init(a: argparse.Namespace) -> int:
+    out_p = Path(a.out)
+    _assert_safe_path_components(out_p)
+    if out_p.is_dir():
+        raise Rig25DError(f"output path {out_p} is a directory", code="invalid-relative-path")
+    if out_p.exists() and not a.force:
+        raise Rig25DError(f"{out_p} already exists (use --force to overwrite)", code="existing-file")
+    pal = load_palette(a.palette) if a.palette else None
+    rig = init_rig25d(archetype=a.archetype, canvas_size=a.size, palette=pal)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+    w, h = rig["canvas_size"]
+    _print(
+        f"wrote {out_p} ({rig['schema']}, archetype={rig['archetype']}, "
+        f"{w}x{h}, {len(rig['actions'])} actions)"
+    )
+    return 0
+
+
+def cmd_rig_check(a: argparse.Namespace) -> int:
+    p = Path(a.rig)
+    _assert_safe_path_components(p)
+    if not p.exists():
+        raise FileNotFoundError(f"rig file not found: {p}")
+    if not p.is_file():
+        raise Rig25DError(f"rig path is not a file: {p}", code="invalid-relative-path")
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    rep = validate_rig25d(raw)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"rig25d ({rep['archetype']}): ok={rep['ik_ok']} "
+            f"ik_checks={len(rep['ik_diagnostics'])} unreachable={rep['unreachable_count']}"
+        )
+        for d in rep["ik_diagnostics"]:
+            if d["constraints_status"] != "SATISFIED":
+                res_s = f"{d['raw_residual_px']:.3f}px" if d["raw_residual_px"] is not None else "n/a"
+                _print(
+                    f"FAIL [ik-unreachable] {d['action']}[{d['frame_index']}].{d['chain']}: "
+                    f"{d['reachability_state']} residual={res_s}"
+                )
+    return 0 if rep["ik_ok"] else 1
+
+
+def cmd_rig_draft(a: argparse.Namespace) -> int:
+    rep = draft_rig25d_animation(a.rig, action=a.action, out_dir=a.out, frames=a.frames)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}, "
+            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+        )
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -1773,6 +1960,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.set_defaults(func=cmd_brief_show)
     x = _bf(bs.add_parser("ask", help="list unset fields as questions to put to the user"))
     x.add_argument("--required-only", action="store_true")
+    x.add_argument("--include-defaults", action="store_true", help="include recommended default values summary")
     x.add_argument("--style", help="style.json (or folder) to fill size/palette/ppu from")
     x.set_defaults(func=cmd_brief_ask)
     x = _bf(bs.add_parser("check", help="exit 1 if a required field is unset"))
@@ -1867,13 +2055,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--template", choices=list_templates(), help="animation type (default: from --brief, else idle)")
     x.add_argument("--style", choices=list(STYLE_HELP), help="sketch | limited | smooth | snappy (default: smooth)")
     x.add_argument("--playback", choices=["loop", "once", "pingpong"], help="default: the template's own")
-    x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth style only (default 1)")
+    x.add_argument("--inbetweens", type=int, help="in-betweens per gap, smooth/snappy styles (default: auto 12+ frames)")
     x.add_argument("--brief", help="brief.json to take type, style, playback, fps, camera and ppu from")
     x.add_argument("--style-file", help="style.json (or folder) supplying fallback ppu")
     x.add_argument("--master", required=True, help="the approved master sprite (.pgrid)")
     x.add_argument("--out", required=True, help="output folder for spec.json and patches")
-    x.add_argument("--frames", type=int, help="frame count (custom template only)")
+    x.add_argument("--frames", type=int, help="target total frame count (distributes in-betweens when >= key poses)")
     x.add_argument("--ppu", type=int, help="Unity pixels per unit (default: from --brief, else 16)")
+    x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")
@@ -1895,6 +2084,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
+    x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")
@@ -1907,6 +2097,14 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--total-ms", type=float, help="total time of the eased segment (default: keep it)")
     x.add_argument("--dry-run", action="store_true")
     x.set_defaults(func=cmd_anim_retime)
+    x = asub.add_parser("draft", help="populate unfilled in-between patches between key poses")
+    x.add_argument("spec")
+    x.add_argument("--curve", choices=list(CURVES), default="ease-in-out", help="easing curve across each gap")
+    x.add_argument("--arc-lift", type=int, default=0, metavar="PX", help="parabolic vertical arc lift in pixels at midpoint")
+    x.add_argument("--overwrite", action="store_true", help="overwrite non-empty in-between patches")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_draft)
     x = asub.add_parser("lint", help="consistency checks across frames")
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")
@@ -2233,6 +2431,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--evidence-scale", type=int, default=6, help="integer nearest-neighbor zoom scale for evidence crops (default 6)")
     x.add_argument("--evidence-max-clusters", type=int, default=0, help="max exported cluster crops per finding (0 = export all)")
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
+    x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_scene_build)
 
@@ -2271,6 +2470,57 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--aseprite-cli", help="optional path to aseprite executable for live round-trip verification")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_package_verify)
+
+    s = sub.add_parser("spec", help="compile natural-language prompts into pixelsmith-work-order/1 deliverables")
+    sps = s.add_subparsers(dest="spcmd", required=True)
+    x = sps.add_parser("compile", help="compile prompt to work_order.json with non-blocking questions or defaults")
+    x.add_argument("prompt", nargs="?", help="natural-language prompt (EN or VI)")
+    x.add_argument("--prompt", dest="prompt_opt", help="optional prompt flag alternative")
+    x.add_argument("-o", "--out", "--output", dest="out", default="work_order.json", help="output work_order.json path")
+    x.add_argument("--brief", help="optional existing brief.json")
+    x.add_argument("--non-interactive", action="store_true", help="apply recommended defaults and materialize subdirs immediately")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_spec_compile)
+
+    x = sps.add_parser("resolve", help="apply clarification answers/defaults and materialize deliverable subdirs")
+    x.add_argument("work_order", help="path to work_order.json")
+    x.add_argument("--answer", dest="answers", action="append", metavar="KEY=VALUE", help="answer a question (repeatable)")
+    x.add_argument("--accept-defaults", action="store_true", help="accept recommended defaults for remaining open questions")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_spec_resolve)
+
+    s = sub.add_parser("gate", help="unified read-only-by-default Definition-of-Done validation gate")
+    s.add_argument("target", help="work_order.json, spec.json, scene.json, visual_plan.json, or directory")
+    s.add_argument("--profile", choices=["deliver", "review"], default="deliver", help="validation profile (default: deliver)")
+    s.add_argument("--build", action="store_true", help="build missing out/ packages before validating")
+    s.add_argument("--require-human-acceptance", action="store_true", help="fail unless signed human acceptance passes")
+    s.add_argument("--report", metavar="PATH", help="write compact VALIDATION_REPORT.md inside workspace root")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_gate)
+
+    s = sub.add_parser("rig", help="2.5D rig presets (pixelsmith-rig25d/1) and non-clamping IK validation")
+    rgs = s.add_subparsers(dest="rigcmd", required=True)
+    x = rgs.add_parser("init", help="write a starter pixelsmith-rig25d/1 JSON preset")
+    x.add_argument("out", help="output rig JSON path")
+    x.add_argument("--archetype", choices=list(ARCHETYPES), default="humanoid")
+    x.add_argument("--size", type=_parse_size, default=(64, 64), help="canvas WxH (default 64x64)")
+    x.add_argument("--palette", help="palette preset, file, or comma-separated hex list (default sweetie16)")
+    x.add_argument("--force", action="store_true", help="overwrite existing output file")
+    x.set_defaults(func=cmd_rig_init)
+
+    x = rgs.add_parser("check", help="validate pixelsmith-rig25d/1 schema and non-clamping IK reachability")
+    x.add_argument("rig", help="path to rig25d JSON")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_rig_check)
+
+    x = rgs.add_parser("draft", help="rasterize a 2.5D rig action into an editable M2 project")
+    x.add_argument("rig", help="path to rig25d JSON")
+    x.add_argument("--action", required=True, help="action name in rig.actions")
+    x.add_argument("--out", required=True, help="output M2 animation directory")
+    x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_rig_draft)
     return p
 
 

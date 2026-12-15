@@ -112,9 +112,14 @@ def aggregate_9axis_scores(
         cid = clip["clip_id"]
         vq = _score_clip_vq(cid)
         entry_id = clip.get("entry_id", cid)
+        clip_kind = str(clip.get("kind") or "animation").strip().lower()
+        is_static_scene = (clip_kind == "scene") and bool(clip.get("is_static", True))
         auto = dict(auto_map.get(entry_id, {}))
         human_other = {}
         for ax in ("silhouette_recognizability", "anatomy_attachment", "pixel_cleanliness", "animation_readability"):
+            if ax == "animation_readability" and is_static_scene:
+                human_other[ax] = {"status": "NOT_APPLICABLE", "median": None}
+                continue
             vals = []
             for rp in valid_reviewers:
                 crow = (rp.get("ratings") or {}).get(cid)
@@ -132,6 +137,11 @@ def aggregate_9axis_scores(
         for ax in ALL_NINE_AXES:
             if ax == "visual_quality":
                 per_axis_independent[ax] = vq
+            elif ax == "animation_readability" and is_static_scene:
+                per_axis_independent[ax] = {
+                    "automated": auto.get(ax, "NOT_APPLICABLE"),
+                    "human_review": human_other.get(ax),
+                }
             else:
                 per_axis_independent[ax] = {
                     "automated": auto.get(ax, "UNAVAILABLE"),
@@ -141,6 +151,7 @@ def aggregate_9axis_scores(
         clip_rec = {
             "clip_id": cid,
             "entry_id": entry_id,
+            "kind": clip_kind,
             "run_id": clip.get("run_id"),
             "candidate": clip.get("candidate"),
             "role": clip.get("role", "candidate"),

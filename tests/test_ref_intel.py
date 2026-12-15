@@ -203,11 +203,30 @@ def test_ref_cli_analyze_convert_and_pick(tmp_path: Path, capsys):
     assert parsed["status"] == "OK"
     assert len(parsed["matches"]) <= 3
 
-    # Test honest INDEX_EMPTY on the real repo visual-index.md (owner licensing OD-05 pending)
-    real_idx = ROOT / "skills" / "pixelsmith" / "references" / "visual-index.md"
-    real_res = pick_visual_references("sword slash", index_path=real_idx)
-    assert real_res["status"] == "INDEX_EMPTY"
-    assert real_res["matches"] == []
+    # Test honest INDEX_EMPTY on a synthetic empty visual-index.md fixture
+    empty_idx = tmp_path / "empty-visual-index.md"
+    empty_idx.write_text(
+        "# Visual Reference Index\n\n## Catalog\n\n"
+        "| ID | Image | Category | Visual lessons | Applicable tasks | Cautions | Source / Creator | License | Redistribution | Permission Evidence |\n"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+        encoding="utf-8",
+    )
+    empty_res = pick_visual_references("sword slash", index_path=empty_idx)
+    assert empty_res["status"] == "INDEX_EMPTY"
+    assert empty_res["matches"] == []
+
+    # Test live repo visual-index.md with curated MIT owner-original references (VR-001..VR-005)
+    from test_prompts import validate_visual_reference_library
+
+    skill_dir = ROOT / "skills" / "pixelsmith"
+    assert validate_visual_reference_library(skill_dir) == []
+    real_idx = skill_dir / "references" / "visual-index.md"
+    real_res = pick_visual_references("attack run jump 3d depth", index_path=real_idx)
+    assert real_res["status"] == "OK"
+    assert 1 <= len(real_res["matches"]) <= 3
+    for match in real_res["matches"]:
+        assert match["redistribution"] == "Explicitly confirmed"
+        assert str(match["permission_evidence"]).startswith("owner-original:")
 
 
 def test_knowledge_to_capability_doc_check_linkage():
@@ -243,3 +262,17 @@ def test_knowledge_to_capability_doc_check_linkage():
     # Also verify SKILL.md stays <= 110 lines
     skill_lines = (ROOT / "skills" / "pixelsmith" / "SKILL.md").read_text(encoding="utf-8").splitlines()
     assert len(skill_lines) <= 110, f"SKILL.md exceeded 110-line cap ({len(skill_lines)} lines)"
+
+
+def test_default_visual_index_path_cwd_fallback_for_non_editable_installs(tmp_path: Path, monkeypatch):
+    """Non-editable wheel installs in site-packages resolve skills/pixelsmith/references/visual-index.md from cwd ancestors."""
+    import pixelsmith.ref_intel as ref_intel_mod
+
+    fake_pkg = tmp_path / "venv" / "Lib" / "site-packages" / "pixelsmith" / "ref_intel.py"
+    fake_pkg.parent.mkdir(parents=True, exist_ok=True)
+    fake_pkg.write_text("# stub\n", encoding="utf-8")
+
+    monkeypatch.setattr(ref_intel_mod, "__file__", str(fake_pkg))
+    monkeypatch.chdir(ROOT / "tests")
+    resolved = ref_intel_mod._default_visual_index_path()
+    assert resolved == (ROOT / "skills" / "pixelsmith" / "references" / "visual-index.md").resolve()

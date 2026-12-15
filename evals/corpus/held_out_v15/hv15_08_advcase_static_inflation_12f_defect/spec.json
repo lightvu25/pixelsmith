@@ -1,0 +1,91 @@
+{
+  "name": "golem_walk",
+  "master": "master.pgrid",
+  "loop": true,
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "patch": "f6.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "patch": "f7.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "patch": "f8.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "patch": "f9.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "patch": "f10.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "patch": "f11.patch",
+      "duration_ms": 100,
+      "kind": "key"
+    }
+  ]
+}

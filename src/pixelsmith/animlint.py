@@ -17,6 +17,7 @@ from .anatomy import lint_anatomy_frames
 from .anim import STYLES, AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
 from .lint import components, orphan_pixels
+from .vfx_ops import extract_non_vfx_grid
 
 
 def _opaque_area(g) -> int:
@@ -226,6 +227,7 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
     findings: List[Dict[str, object]] = []
     n = len(frames)
     grids = [f.grid for f in frames]
+    nv_grids = [extract_non_vfx_grid(f, spec) for f in frames]
 
     def add(level: str, code: str, message: str) -> None:
         findings.append({"level": level, "code": code, "message": message})
@@ -243,7 +245,8 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
     for i in range(1, n):
         r = _changed_ratio(grids[i - 1].data, grids[i].data)
         ratios.append(r)
-        redraw_r = _aligned_changed_ratio(grids[i - 1].data, grids[i].data) if allow_shift else r
+        nv_r = _changed_ratio(nv_grids[i - 1].data, nv_grids[i].data)
+        redraw_r = _aligned_changed_ratio(nv_grids[i - 1].data, nv_grids[i].data) if allow_shift else nv_r
         if r == 0.0:
             add(
                 "warn",
@@ -258,9 +261,9 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                 "Patch only what moves; avoid redrawing the character.",
             )
 
-    # Silhouette area drift vs frame 0.
-    area0 = max(_opaque_area(grids[0]), 1)
-    areas = [_opaque_area(g) for g in grids]
+    # Silhouette area drift vs frame 0 (excluding LINEAGE_VFX_SMEAR / ephemeral_vfx).
+    area0 = max(_opaque_area(nv_grids[0]), 1)
+    areas = [_opaque_area(g) for g in nv_grids]
     tol = spec.check("silhouette_tolerance")
     for i in range(1, n):
         drift = abs(areas[i] - area0) / area0
@@ -273,7 +276,7 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
             )
 
     # Ground contact: lowest opaque row should not move.
-    baselines = [_baseline(g) for g in grids]
+    baselines = [_baseline(g) for g in nv_grids]
     if spec.anchor == "bottom":
         base_tol = int(spec.check("baseline_tolerance"))
         for i in range(1, n):
@@ -285,8 +288,8 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                     "feet/base appear to float or sink. Set anchor to 'none' for jumps.",
                 )
 
-    # Sliding: horizontal centre of mass should stay put for in-place animations.
-    cx = [_centroid_x(g) for g in grids]
+    # Sliding: horizontal centre of mass should stay put for in-place animations (excluding VFX).
+    cx = [_centroid_x(g) for g in nv_grids]
     if not spec.root_motion:
         med = float(np.median(cx))
         ctol = spec.check("centroid_tolerance")
@@ -301,24 +304,24 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
 
     # Flicker: isolated pixels that toggle and revert.
     for i in range(1, n - 1):
-        fl = _flicker_pixels(grids[i - 1].data, grids[i].data, grids[i + 1].data)
+        fl = _flicker_pixels(nv_grids[i - 1].data, nv_grids[i].data, nv_grids[i + 1].data)
         if fl:
             listed = ", ".join(f"({x},{y})" for x, y in fl[:5])
             add("warn", "flicker", f"frame {i} ({frames[i].spec.id}): {len(fl)} isolated pixel(s) flip and revert: {listed}.")
 
     # Orphan pixels appearing in later frames.
-    base_orphans = len(orphan_pixels(grids[0].data))
+    base_orphans = len(orphan_pixels(nv_grids[0].data))
     for i in range(1, n):
-        o = len(orphan_pixels(grids[i].data))
+        o = len(orphan_pixels(nv_grids[i].data))
         if o > base_orphans + 2:
             add("warn", "new-orphans", f"frame {i} ({frames[i].spec.id}) has {o} isolated pixels (frame 0 has {base_orphans}).")
 
-    # Detached parts (opt-in via style or checks.detached_check): catches unfilled gaps after `move`.
+    # Detached parts (opt-in via style or checks.detached_check; excluding LINEAGE_VFX_SMEAR / ephemeral_vfx).
     if spec.check("detached_check"):
-        base_parts = len([c for c in components(grids[0].data) if len(c) >= 3])
+        base_parts = len([c for c in components(nv_grids[0].data) if len(c) >= 3])
         dtol = int(spec.check("detached_tolerance"))
         for i in range(1, n):
-            parts_i = [c for c in components(grids[i].data) if len(c) >= 3]
+            parts_i = [c for c in components(nv_grids[i].data) if len(c) >= 3]
             if len(parts_i) > max(base_parts, 1) + dtol:
                 px, py = min(parts_i, key=len)[0]
                 add(
@@ -333,13 +336,13 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
         step_budget = (
             float(spec.checks["max_step_px"])
             if "max_step_px" in spec.checks
-            else max(spec.check("max_step_px"), float(round(0.10 * max(grids[0].width, grids[0].height))))
+            else max(spec.check("max_step_px"), float(round(0.10 * max(nv_grids[0].width, nv_grids[0].height))))
         )
         for i in range(1, n):
             if frames[i].spec.events:
                 continue
-            prev_d = grids[i - 1].data
-            cur_d = grids[i].data
+            prev_d = nv_grids[i - 1].data
+            cur_d = nv_grids[i].data
             if allow_shift:
                 ya0, xa0 = np.nonzero(prev_d >= 0)
                 yb0, xb0 = np.nonzero(cur_d >= 0)
@@ -368,7 +371,7 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
     durs = [f.spec.duration_ms for f in frames]
     is_pp = spec.direction == "pingpong"
     revs_by_e, active_channels = _channel_reversals_detail(
-        grids,
+        nv_grids,
         spec.cyclic,
         spec.check("reversal_min_px"),
         pingpong=is_pp,

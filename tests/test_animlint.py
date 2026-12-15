@@ -439,8 +439,8 @@ def test_snappy_walk_and_run_scaffolds_pass_uniform_timing(tmp_path):
     for tpl in ("walk", "run"):
         out = tmp_path / tpl
         scaffold(tpl, tpl, str(master), str(out), style="snappy")
-        for k in range(1, 6):
-            (out / f"f{k}.patch").write_text(f"move 11,26,4,5 by {(-1)**k},0\n", encoding="utf-8")
+        for idx, pf in enumerate(sorted(out.glob("*.patch")), start=1):
+            pf.write_text(f"move 11,26,4,5 by {(-1)**idx},0\n", encoding="utf-8")
         assert "uniform-timing" not in codes(run(out / "spec.json"))
 
 

@@ -31,6 +31,7 @@ from .anatomy import (
     init_m1_frame0,
     is_int_strict,
     is_num_strict,
+    is_symlink_or_junction,
     load_anatomy,
     load_parts_grid,
     render_failure_crops,
@@ -50,6 +51,8 @@ from .layers import (
 from .export_layers import (
     open_isolated_export_session,
     png_bytes,
+    scale_png_bytes_nearest,
+    validate_export_scale,
     write_failure_crops_in_session,
     write_layered_bundle_in_session,
 )
@@ -152,6 +155,45 @@ class ResolvedFrame:
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
     lineage: Optional[object] = None
+
+
+def _resolve_flat_master(
+    res_dir_flat: Path,
+    master_rel: str,
+    w_root: Path,
+    standalone_flat: bool,
+) -> Path:
+    """Resolve `spec.master` for flat-mode specs, strictly bounded inside trusted workspaces."""
+    try:
+        return resolve_contained_file(
+            res_dir_flat, master_rel, w_root, w_root, max_leading_up=2, err_cls=SpecError
+        )
+    except SpecError as exc:
+        if not standalone_flat or exc.code not in ("path-escapes-trusted-root", "invalid-relative-path"):
+            raise
+        if "symlink/junction" in str(exc):
+            raise
+        if "\x00" in master_rel or "\\" in master_rel:
+            raise SpecError(f"invalid-relative-path: invalid syntax {master_rel!r}", code="invalid-relative-path") from exc
+        if os.path.isabs(master_rel):
+            cand = Path(master_rel)
+        else:
+            validate_rel_posix_syntax(master_rel, max_leading_up=32, err_cls=SpecError)
+            cand = res_dir_flat / master_rel
+        cand_abs = Path(os.path.abspath(cand))
+        cur = cand_abs
+        while True:
+            if is_symlink_or_junction(cur):
+                raise SpecError(
+                    f"path-escapes-trusted-root: symlink/junction {cur}",
+                    code="path-escapes-trusted-root",
+                )
+            if cur == cur.parent:
+                break
+            cur = cur.parent
+        if not cand_abs.exists() or not cand_abs.is_file():
+            raise SpecError(f"missing-referenced-file: {cand_abs}", code="missing-referenced-file")
+        return cand_abs.resolve(strict=True)
 
 
 def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy: bool = False) -> AnimSpec:
@@ -338,18 +380,33 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 layers_spec=spec.layers_spec,
                 strict_rigid_veto=True,
             )
-    elif spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
+    elif spec.choreography is not None or spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
         from .motion_plan import load_motion_plan
 
-        w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        standalone_flat = False
+        if workspace_root is not None:
+            w_root = establish_trusted_workspace_root(p, workspace_root=workspace_root, err_cls=SpecError)
+        else:
+            try:
+                w_root = establish_trusted_workspace_root(p, err_cls=SpecError)
+            except SpecError as exc:
+                if exc.code != "untrusted-workspace-root":
+                    raise
+                # Standalone flat spec outside a .git/pyproject.toml repo: contain contracts within spec.dir.
+                w_root = p.resolve(strict=True).parent
+                standalone_flat = True
         _res_sp, res_dir_flat = verify_entry_contained(p, w_root, err_cls=SpecError)
-        master_p_flat = resolve_contained_file(res_dir_flat, spec.master, w_root, w_root, max_leading_up=2, err_cls=SpecError)
+        master_p_flat = _resolve_flat_master(res_dir_flat, spec.master, w_root, standalone_flat)
         flat_root = master_p_flat.parent.resolve(strict=True)
+        bound_root = flat_root if (not standalone_flat and res_dir_flat.is_relative_to(flat_root)) else res_dir_flat
+        max_up = 0 if standalone_flat else 2
+        if spec.choreography is not None:
+            resolve_contained_file(res_dir_flat, spec.choreography, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
         for fs in frames:
             if fs.override_patch is not None:
-                resolve_contained_file(res_dir_flat, fs.override_patch, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
+                resolve_contained_file(res_dir_flat, fs.override_patch, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
         if spec.motion_plan is not None:
-            mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, flat_root, w_root, max_leading_up=2, err_cls=SpecError)
+            mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
             vp_obj = None
             vp_cand = flat_root / "visual_plan.json"
             if vp_cand.is_file():
@@ -791,6 +848,33 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
     }
 
 
+def _write_anim_export_scale_sidecars_in_session(
+    session: Any,
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    sheet_png_bytes: bytes,
+    export_scale: int,
+) -> None:
+    """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
+    sub = f"export_{export_scale}x" if export_scale > 1 else None
+    if hasattr(session, "prune_export_scale_dirs"):
+        session.prune_export_scale_dirs(keep_name=sub)
+    if export_scale <= 1 or sub is None:
+        return
+    for i, f in enumerate(frames):
+        session.write_atomic_bytes((sub, "frames"), f"{spec.name}_{i:02d}.png", png_bytes(f.grid.to_image(export_scale)))
+    if hasattr(session, "prune_stale_files"):
+        session.prune_stale_files(
+            (sub, "frames"),
+            {f"{spec.name}_{i:02d}.png" for i in range(len(frames))},
+            suffix=".png",
+        )
+    session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
+    k_gif_buf = io.BytesIO()
+    write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
+    session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
+
+
 def build_with_resolved(
     spec_path: str,
     out_dir: Optional[str] = None,
@@ -802,12 +886,14 @@ def build_with_resolved(
     hide_layers: Optional[Sequence[str]] = None,
     trace_enabled: bool = False,
     aseprite: bool = False,
+    export_scale: int = 1,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
     """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
 
     Note: when `only_keys=True`, all frames in `spec` are resolved before `keys_only(frames)`
     filters to key frames (post-resolution filter, not partial-DAG resolution).
     """
+    exp_scale = validate_export_scale(export_scale)
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
@@ -933,12 +1019,14 @@ def build_with_resolved(
                     write_mc_diff_sheet(frames, mc_buf, sc)
                     session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
 
+            _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
             session.verify_isolated_export()
 
         summary = {
             "name": spec.name,
             "frames": len(frames),
             "gif_frames": gif_frames,
+            "export_scale": exp_scale,
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
@@ -957,6 +1045,7 @@ def build_with_resolved(
                 "layers_dir": str(out / "layers"),
                 "aseprite": str(ase_path) if ase_path else None,
                 "anatomy_crops": [str(c) for c in crops],
+                "export_scale_dir": str(out / f"export_{exp_scale}x") if exp_scale > 1 else None,
             },
         }
         return summary, spec, frames, cached_lint_report
@@ -1015,10 +1104,12 @@ def build_with_resolved(
 
             cached_lint_report = lint_animation(spec, frames)
             crops = write_failure_crops_in_session(session, frames, list(cached_lint_report["findings"]), out)
+        _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
     summary = {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
+        "export_scale": exp_scale,
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
@@ -1037,6 +1128,7 @@ def build_with_resolved(
             "layers_dir": None,
             "aseprite": str(ase_flat_path) if ase_flat_path else None,
             "anatomy_crops": [str(c) for c in crops],
+            "export_scale_dir": str(out / f"export_{exp_scale}x") if exp_scale > 1 else None,
         },
     }
     return summary, spec, frames, cached_lint_report
@@ -1053,6 +1145,7 @@ def build(
     hide_layers: Optional[Sequence[str]] = None,
     trace_enabled: bool = False,
     aseprite: bool = False,
+    export_scale: int = 1,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -1069,5 +1162,6 @@ def build(
         hide_layers=hide_layers,
         trace_enabled=trace_enabled,
         aseprite=aseprite,
+        export_scale=export_scale,
     )
     return summary

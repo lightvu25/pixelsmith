@@ -16,7 +16,7 @@ from .anatomy import SpecError
 from .anim import load_spec, resolve_frames
 from .grid import Grid, load_grid
 from .palette import srgb_to_lab
-from .qa import QA_REPORT_SCHEMA, _orphan_mask_8conn
+from .qa import QA_REPORT_SCHEMA, _layer_luminance_contrast, _orphan_mask_8conn
 
 
 def _relative_luminance(rgb: Tuple[int, int, int]) -> float:
@@ -372,6 +372,7 @@ def check_background(
         mean_l = float(px_lab[:, 0].mean())
         std_l = float(px_lab[:, 0].std())
         mean_c = float(np.hypot(px_lab[:, 1], px_lab[:, 2]).mean())
+        _, edge_c, _ = _layer_luminance_contrast(np.asarray(g.to_image(1), dtype=np.uint8))
 
         seam_am, seam_de = (0.0, 0.0)
         if seamless_x:
@@ -394,6 +395,7 @@ def check_background(
             "size": [g.width, g.height],
             "mean_l": round(mean_l, 2),
             "contrast_std_l": round(std_l, 2),
+            "edge_contrast": round(edge_c, 2),
             "mean_chroma": round(mean_c, 2),
             "seam_delta_e": round(seam_de, 2),
         })
@@ -412,6 +414,22 @@ def check_background(
                     "message": f"weak depth separation ({sep:.1f}) between {a['layer']!r} and {b['layer']!r} (< 6.0 Lab distance)",
                 })
         min_plane_sep = round(min(seps), 2)
+        bg_p, fg_p = plane_stats[0], plane_stats[-1]
+        if (
+            bg_p["contrast_std_l"] > fg_p["contrast_std_l"] + 2.0
+            and bg_p["edge_contrast"] > fg_p["edge_contrast"] + 0.5
+        ):
+            t3.append({
+                "code": "bg-flat-depth-planes",
+                "bg_layer": bg_p["layer"],
+                "fg_layer": fg_p["layer"],
+                "message": (
+                    f"background plane {bg_p['layer']!r} contrast (std_L*={bg_p['contrast_std_l']:.1f}, "
+                    f"edge={bg_p['edge_contrast']:.1f}) exceeds foreground plane {fg_p['layer']!r} "
+                    f"(std_L*={fg_p['contrast_std_l']:.1f}, edge={fg_p['edge_contrast']:.1f}); "
+                    f"compress distant background contrast"
+                ),
+            })
     else:
         indet.append({"code": "bg-depth-separation-weak", "reason": "single layer provided; pass 2+ planes (BG MG FG) to check depth separation"})
 

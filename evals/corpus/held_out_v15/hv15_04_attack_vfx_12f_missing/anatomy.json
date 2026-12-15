@@ -1,0 +1,63 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "arm_r": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.35
+    },
+    "blade": {
+      "parent": "arm_r",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.5,
+      "is_attachment_unit": true
+    },
+    "vfx": {
+      "parent": null,
+      "topology": {
+        "mode": "multi",
+        "max_components": 16
+      },
+      "connectivity": 8,
+      "ephemeral_vfx": true
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_arm_r": {
+      "child": "arm_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_blade": {
+      "child": "blade",
+      "connectivity": 4,
+      "min_contact_edges": 1
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

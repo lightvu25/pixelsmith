@@ -196,13 +196,27 @@ def test_wave0_reference_brief_index_empty_and_populated(tmp_path: Path):
     vp = json.loads((pr / "visual_plan.json").read_text(encoding="utf-8"))
     anat = load_anatomy(str(pr / "anatomy.json"), workspace_root=str(ROOT))
 
-    # Real repo visual-index.md has 0 catalog rows -> must stay INDEX_EMPTY with 0 fabricated L2 entries
-    brief_empty = build_reference_brief("cloth scarf slash animation", visual_plan=vp, anatomy=anat)
+    # Synthetic empty visual-index.md with 0 catalog rows -> must stay INDEX_EMPTY with 0 fabricated L2 entries
+    empty_idx = tmp_path / "empty-visual-index.md"
+    empty_idx.write_text(
+        "# Visual Index\n\n## Catalog\n\n"
+        "| ID | Image | Category | Visual lessons | Applicable tasks | Cautions | Source / Creator | License | Redistribution | Permission Evidence |\n"
+        "|---|---|---|---|---|---|---|---|---|---|\n",
+        encoding="utf-8",
+    )
+    brief_empty = build_reference_brief("cloth scarf slash animation", index_path=empty_idx, visual_plan=vp, anatomy=anat)
     assert brief_empty["schema"] == "pixelsmith-reference-brief/1"
     assert brief_empty["index_status"] == "INDEX_EMPTY"
     assert brief_empty["L2_curated_observations"] == []
     assert len(brief_empty["L1_documented_rules"]) >= 2
     assert any(h["review_required"] is True for h in brief_empty["L3_motion_hypotheses"])
+
+    # Live repo visual-index.md returns curated owner-original entries (<=3) + L4 confirmed precedents
+    brief_live = build_reference_brief("attack run jump 3d depth", visual_plan=vp, anatomy=anat)
+    assert brief_live["index_status"] == "OK"
+    assert 1 <= len(brief_live["L2_curated_observations"]) <= 3
+    assert all(str(obs["id"]).startswith("VR-") for obs in brief_live["L2_curated_observations"])
+    assert len(brief_live["L4_approved_precedents"]) == len(brief_live["L2_curated_observations"])
 
     # Populated catalog returns <=3 curated entries + L4 confirmed precedents
     idx = tmp_path / "visual-index.md"

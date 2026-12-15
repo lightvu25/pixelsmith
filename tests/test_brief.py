@@ -134,7 +134,8 @@ def test_anim_new_takes_its_settings_from_the_brief(tmp_path, capsys):
     assert main(["anim", "new", "hit", "--brief", f, "--master", str(SLIME / "master.pgrid"), "--out", str(out)]) == 0
     spec = json.loads((out / "spec.json").read_text())
     assert spec["style"] == "snappy" and spec["loop"] is False
-    assert [x["id"] for x in spec["frames"]] == ["f0", "f1", "f2", "f3", "f4"]  # snappy adds no in-betweens
+    assert [x["id"] for x in spec["frames"] if x["kind"] == "key"] == ["f0", "f1", "f2", "f3", "f4"]
+    assert len(spec["frames"]) >= 12 and any(x["kind"] == "inbetween" for x in spec["frames"])
     # an explicit flag beats the brief
     out2 = tmp_path / "anim2"
     main(["anim", "new", "hit", "--brief", f, "--style", "smooth", "--master", str(SLIME / "master.pgrid"), "--out", str(out2)])
@@ -175,15 +176,12 @@ def test_brief_fps_sets_constant_timing_disables_ease_and_uniform_and_prints_not
     assert all(fr["duration_ms"] == 100 for fr in spec["frames"])
     assert spec["checks"].get("uniform_check") == 0 and spec["checks"].get("ease_check") == 0
 
-    # Fill a genuinely REVERSING 8-frame cycle (4 keys + 4 in-betweens) at constant 100ms -> must pass smooth --strict!
-    shifts = [0, -1, -2, -3, -2, -1, 0, 1]
+    # Fill a genuinely REVERSING 12-frame cycle (4 keys + 8 in-betweens) at constant 100ms -> must pass smooth --strict!
+    rel_shifts = [(0, -1), (0, -2), (0, -3), (0, -1), (0, -2), (1, -2), (0, 1), (0, 2), (0, 3), (0, 1), (0, 2)]
     spec["anchor"] = "none"
     (out / "spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
-    for fr, dy in zip(spec["frames"][1:], shifts[1:]):
-        (out / fr["patch"]).write_text(
-            f"shift 0,{dy}\n" if dy != 0 else "at 5,8\n44~~44\n40~~40\n\nat 5,10\n22~~22\n",
-            encoding="utf-8",
-        )
+    for fr, (dx, dy) in zip(spec["frames"][1:], rel_shifts):
+        (out / fr["patch"]).write_text(f"shift {dx},{dy}\n", encoding="utf-8")
     assert main(["anim", "lint", str(out / "spec.json"), "--strict"]) == 0
 
 

@@ -67,6 +67,17 @@ Pixel animation is mostly *small, deliberate* moves. At 16-64px, one pixel is a 
 - **Death:** hit → stagger → fall → land (`"events": ["land"]`) → settle → rest. Large silhouette change is expected; the template relaxes those checks.
 - **Custom prompts** (e.g. "slime that hops", "wizard casting"): break the motion into anticipation, action, follow-through, recovery; use `--template custom --frames N`; set `"anchor": "none"` for jumps.
 
+## Core motion mechanics & schematics (`VR-001`..`VR-003`)
+
+Inspect `references/visual-index.md` schematics (`VR-001`..`VR-003`) when blocking locomotion, jumps, or combat strikes:
+
+- **8/6/4 run drop-out formula (`VR-001`):** Build an **8-frame** smooth cycle around four half-cycle beats (`contact -> recoil -> passing -> high/flight` mirrored left/right). Trim to **6 frames** for punchier action by tightening recoil/flight overlap, or **4 frames** for snappy retro runs by dropping the `passing` frames so silhouettes alternate sharply between wide `contact/flight` strides and compressed `recoil` beats.
+- **Torso-bounce-first rule:** Drive vertical bounce from the torso/pelvis core first (`recoil` drops `-1` to `-2px`, `high/flight` lifts `+1` to `+2px`) and let head/hair/cloth react 1 frame later—never bounce only the legs under a frozen torso.
+- **3D (`X, Y, Z`) torso-yaw landmark shifting & limb depth:** Even in side/three-quarter views, shift torso landmarks (sternum, belt buckle, tunic seam) laterally across the torso cylinder as shoulders and hips counter-rotate, and darken receding far limbs ~25–35% in value relative to near limbs so crossing arms/legs never tangle.
+- **5-phase jump (`VR-002`):** Stage jumps through `takeoff` (anticipation crouch + launch dust), `rise` (upward directional stretch), `apex_invert` (compact hang where trailing cloth/limbs flip polarity), `fall` (downward directional stretch reaching for landing), and `contact_squash` (impact compression + `brake` settle + side dust).
+- **Directional squash, stretch, and brake:** Stretch along the active travel vector (`W * H ≈ const`) and compress perpendicular to impact, then add a 1–2 frame `brake` recovery back to neutral volume.
+- **Hero (`1f`) vs. enemy (`3–4f`) anticipation & smear/VFX staging (`VR-003`):** Keep player hero attacks at **1 frame** of tight anticipation for responsive input feel, paired with a wide crescent slash smear (bright leading edge, tapering trail). Give enemy attacks a **3–4 frame** coiled telegraph with radial VFX charge staging so players get a clear dodge/parry window.
+
 ## Reading lint warnings
 
 | Code | Usually means | Fix |

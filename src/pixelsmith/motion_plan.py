@@ -21,6 +21,8 @@ from .anatomy import (
     is_num_strict,
 )
 from .masks import validate_mask_spec_structure
+from .palette import CHARSET
+from .vfx_ops import VFX_DUST_DIRECTIONS, VFX_PRIMITIVES
 
 MOTION_PLAN_SCHEMA = "pixelsmith-motion-plan/1"
 
@@ -45,6 +47,8 @@ OPERATOR_KINDS = (
     "squash_stretch",
     "wave_ripple",
     "micro_motion",
+    "pivot_rotate",
+    "vfx_emit",
 )
 
 FIELD_KINDS = ("wind", "gravity", "impulse", "water_current")
@@ -197,6 +201,51 @@ _MICRO_OPT = {
     "region",
 }
 
+_PIVOT_ROTATE_REQ: Set[str] = set()
+_PIVOT_ROTATE_OPT = {
+    "joint_id",
+    "pivot",
+    "angle_deg",
+    "frame_angles",
+    "mode",
+    "curve",
+    "duty_cycle",
+    "cycles_per_loop",
+    "phase_rad",
+    "angle_step_deg",
+    "angle_hysteresis_deg",
+    "max_angle_deg",
+    "field_id",
+    "source_spring_id",
+    "field_gain",
+    "with_children",
+    "layer_collision",
+    "collision_policy",
+    "permitted_occluded_parts",
+    "bounds_policy",
+}
+
+_VFX_EMIT_REQ = {"primitive", "colors"}
+_VFX_FRAME_KEYS = {
+    "primitive",
+    "colors",
+    "center",
+    "radius",
+    "angle0_deg",
+    "angle1_deg",
+    "thickness",
+    "p0",
+    "p1",
+    "ctrl",
+    "width_px",
+    "rays",
+    "direction",
+    "seed",
+    "over",
+    "clear_before",
+}
+_VFX_EMIT_OPT = (_VFX_FRAME_KEYS - _VFX_EMIT_REQ) | {"frame_params"}
+
 _OP_SPECIFIC_REQ = {
     "cycle_driver": _CYCLE_REQ,
     "spring_follow": _SPRING_REQ,
@@ -204,6 +253,8 @@ _OP_SPECIFIC_REQ = {
     "squash_stretch": _SQUASH_REQ,
     "wave_ripple": _WAVE_REQ,
     "micro_motion": _MICRO_REQ,
+    "pivot_rotate": _PIVOT_ROTATE_REQ,
+    "vfx_emit": _VFX_EMIT_REQ,
 }
 _OP_SPECIFIC_OPT = {
     "cycle_driver": _CYCLE_OPT,
@@ -212,6 +263,8 @@ _OP_SPECIFIC_OPT = {
     "squash_stretch": _SQUASH_OPT,
     "wave_ripple": _WAVE_OPT,
     "micro_motion": _MICRO_OPT,
+    "pivot_rotate": _PIVOT_ROTATE_OPT,
+    "vfx_emit": _VFX_EMIT_OPT,
 }
 
 
@@ -459,6 +512,22 @@ def validate_fields_list(
 
 def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any]:
     return validate_field_definition(raw, idx, spec=spec, label_prefix="motion_plan.fields", err_cls=MotionPlanError)
+
+
+def _check_vfx_req_geom(cfg: Dict[str, Any], ctx_lbl: str) -> None:
+    prim = cfg.get("primitive")
+    req_by_prim = {
+        "smear_arc": ("center", "radius", "angle0_deg", "angle1_deg"),
+        "swoosh": ("p0", "p1"),
+        "impact": ("center", "radius"),
+        "dust": ("center", "radius"),
+    }
+    for req_k in req_by_prim.get(str(prim), ()):
+        if cfg.get(req_k) is None:
+            raise MotionPlanError(
+                f"{ctx_lbl} (vfx_emit primitive={prim!r}) missing required {req_k!r}",
+                code="invalid-spec-field",
+            )
 
 
 def validate_motion_plan(
@@ -748,6 +817,196 @@ def validate_motion_plan(
             op.setdefault("shift_px", 1)
             op.setdefault("period_frames", 2)
             op.setdefault("phase_offset", 0)
+
+        elif kind == "pivot_rotate":
+            if op.get("segment") is not None and layers_spec is not None and op["segment"] not in layers_spec.segments:
+                raise MotionPlanError(
+                    f"{label}.segment {op['segment']!r} not in layers.json",
+                    code="unknown-reference-id",
+                )
+            if op.get("joint_id") is not None:
+                if not isinstance(op["joint_id"], str) or not op["joint_id"].strip():
+                    raise MotionPlanError(f"{label}.joint_id must be a non-empty string", code="invalid-field-type")
+                if anatomy_spec is not None and op["joint_id"] not in anatomy_spec.joints:
+                    raise MotionPlanError(
+                        f"{label}.joint_id references unknown joint {op['joint_id']!r}",
+                        code="unknown-reference-id",
+                    )
+            if "pivot" in op and op["pivot"] is not None:
+                pv = op["pivot"]
+                if isinstance(pv, str):
+                    if pv != "center" and anatomy_spec is not None and pv not in anatomy_spec.joints:
+                        raise MotionPlanError(
+                            f"{label}.pivot {pv!r} must be 'center', [x, y], or a valid joint_id",
+                            code="unknown-reference-id",
+                        )
+                elif isinstance(pv, (list, tuple)):
+                    if len(pv) != 2 or not all(is_num_strict(v) and math.isfinite(float(v)) for v in pv):
+                        raise MotionPlanError(f"{label}.pivot coordinates must be [x, y] finite numbers", code="invalid-field-type")
+                    op["pivot"] = [float(pv[0]), float(pv[1])]
+                else:
+                    raise MotionPlanError(f"{label}.pivot must be [x, y], 'center', or joint_id", code="invalid-field-type")
+
+            has_driver = any(op.get(k) is not None for k in ("frame_angles", "angle_deg", "source_spring_id", "field_id"))
+            if not has_driver:
+                raise MotionPlanError(
+                    f"{label} (pivot_rotate) requires frame_angles, angle_deg, source_spring_id, or field_id",
+                    code="invalid-spec-field",
+                )
+            if op.get("frame_angles") is not None:
+                fa = op["frame_angles"]
+                if not isinstance(fa, dict) or not fa:
+                    raise MotionPlanError(f"{label}.frame_angles must be a non-empty frame->deg map", code="invalid-spec-field")
+                for fid, deg_v in fa.items():
+                    if known_fids is not None and fid not in known_fids:
+                        raise MotionPlanError(f"{label}.frame_angles unknown frame {fid!r}", code="unknown-reference-id")
+                    if not is_num_strict(deg_v) or not math.isfinite(float(deg_v)):
+                        raise MotionPlanError(f"{label}.frame_angles[{fid!r}] must be a finite number", code="invalid-field-type")
+            if op.get("angle_deg") is not None:
+                if not is_num_strict(op["angle_deg"]) or not math.isfinite(float(op["angle_deg"])):
+                    raise MotionPlanError(f"{label}.angle_deg must be a finite number", code="invalid-field-type")
+            if op.get("max_angle_deg") is not None:
+                if not is_num_strict(op["max_angle_deg"]) or float(op["max_angle_deg"]) <= 0.0:
+                    raise MotionPlanError(f"{label}.max_angle_deg must be > 0", code="invalid-spec-field")
+            if op.get("mode", "oscillate") not in ("oscillate", "spin", "explicit"):
+                raise MotionPlanError(f"{label}.mode must be 'oscillate', 'spin', or 'explicit'", code="invalid-spec-field")
+            if op.get("curve", "sine") not in ("sine", "triangle", "step", "ease_in_out"):
+                raise MotionPlanError(f"{label}.curve must be 'sine', 'triangle', 'step', or 'ease_in_out'", code="invalid-spec-field")
+            dc = op.get("duty_cycle", 0.5)
+            if not is_num_strict(dc) or not (0.0 < float(dc) < 1.0):
+                raise MotionPlanError(f"{label}.duty_cycle must be in (0.0, 1.0)", code="invalid-spec-field")
+            cyc = op.get("cycles_per_loop", 1)
+            if not is_int_strict(cyc) or int(cyc) < 1:
+                raise MotionPlanError(f"{label}.cycles_per_loop must be int >= 1", code="invalid-spec-field")
+            if op.get("phase_rad") is not None and (not is_num_strict(op["phase_rad"]) or not math.isfinite(float(op["phase_rad"]))):
+                raise MotionPlanError(f"{label}.phase_rad must be finite numeric", code="invalid-field-type")
+            if op.get("angle_step_deg") is not None:
+                sd = op["angle_step_deg"]
+                if not is_num_strict(sd) or float(sd) <= 0.0:
+                    raise MotionPlanError(f"{label}.angle_step_deg must be > 0", code="invalid-spec-field")
+                if op.get("angle_hysteresis_deg") is not None:
+                    hd = op["angle_hysteresis_deg"]
+                    if not is_num_strict(hd) or not (0.0 <= float(hd) < 0.5 * float(sd)):
+                        raise MotionPlanError(
+                            f"{label}.angle_hysteresis_deg must be in [0.0, 0.5 * angle_step_deg)",
+                            code="invalid-spec-field",
+                        )
+            elif op.get("angle_hysteresis_deg") is not None:
+                hd = op["angle_hysteresis_deg"]
+                if not is_num_strict(hd) or not (0.0 <= float(hd) < 0.5):
+                    raise MotionPlanError(
+                        f"{label}.angle_hysteresis_deg without angle_step_deg must be in [0.0, 0.5)",
+                        code="invalid-spec-field",
+                    )
+                op["angle_step_deg"] = 1.0
+            if op.get("source_spring_id") is not None and op["source_spring_id"] not in spring_ids:
+                raise MotionPlanError(
+                    f"{label}.source_spring_id {op['source_spring_id']!r} must reference an earlier spring_follow op",
+                    code="unknown-reference-id",
+                )
+            if op.get("field_id") is not None and op["field_id"] not in field_ids:
+                raise MotionPlanError(f"{label}.field_id references unknown field {op['field_id']!r}", code="unknown-reference-id")
+            col_pol = op.get("layer_collision") or op.get("collision_policy") or "forbid"
+            if col_pol not in ("forbid", "under", "over"):
+                raise MotionPlanError(f"{label}.layer_collision must be 'forbid', 'under', or 'over'", code="invalid-spec-field")
+            if op.get("bounds_policy", "error") not in ("error", "clip"):
+                raise MotionPlanError(f"{label}.bounds_policy must be 'error' or 'clip'", code="invalid-spec-field")
+            op.setdefault("with_children", False)
+            op["layer_collision"] = col_pol
+            op.setdefault("bounds_policy", "error")
+            op.setdefault("curve", "sine")
+
+        elif kind == "vfx_emit":
+            if op.get("segment") is not None and layers_spec is not None and op["segment"] not in layers_spec.segments:
+                raise MotionPlanError(
+                    f"{label}.segment {op['segment']!r} not in layers.json",
+                    code="unknown-reference-id",
+                )
+            if layers_spec is not None and anatomy_spec is not None:
+                cands = list(layers_spec.segments.values())
+                if op.get("target_layer") is not None:
+                    cands = [s for s in cands if s.layer == op["target_layer"]]
+                if op.get("part") is not None:
+                    cands = [s for s in cands if s.part == op["part"]]
+                if op.get("segment") is not None:
+                    cands = [s for s in cands if s.id == op["segment"]]
+                has_t = any(op.get(k) is not None for k in ("target_layer", "part", "segment"))
+                if has_t and not cands:
+                    raise MotionPlanError(f"{label}: no segment matches target layer/part/segment", code="invalid-spec-field")
+                eph_c = [s for s in cands if s.ephemeral_vfx or anatomy_spec.parts[s.part].ephemeral_vfx]
+                if not eph_c:
+                    raise MotionPlanError(
+                        f"{label} (vfx_emit): target must be a segment/part declared with ephemeral_vfx=true",
+                        code="non-ephemeral-vfx-target",
+                    )
+            elif anatomy_spec is not None:
+                if op.get("part") is not None:
+                    if not anatomy_spec.parts[op["part"]].ephemeral_vfx:
+                        raise MotionPlanError(
+                            f"{label} (vfx_emit): part {op['part']!r} is not declared with ephemeral_vfx=true",
+                            code="non-ephemeral-vfx-target",
+                        )
+                elif not any(p.ephemeral_vfx for p in anatomy_spec.parts.values()):
+                    raise MotionPlanError(
+                        f"{label} (vfx_emit): requires an anatomy part declared with ephemeral_vfx=true",
+                        code="missing-ephemeral-vfx-target",
+                    )
+
+            def _validate_vfx_fields(cfg: Dict[str, Any], ctx_lbl: str) -> None:
+                if "primitive" in cfg and cfg["primitive"] not in VFX_PRIMITIVES:
+                    raise MotionPlanError(f"{ctx_lbl}.primitive must be one of {VFX_PRIMITIVES}", code="invalid-spec-field")
+                if "colors" in cfg:
+                    cols = cfg["colors"]
+                    if not isinstance(cols, list) or not cols:
+                        raise MotionPlanError(f"{ctx_lbl}.colors must be a non-empty list", code="invalid-spec-field")
+                    for ci, cv in enumerate(cols):
+                        if isinstance(cv, str):
+                            if len(cv) != 1 or cv in (".", "~") or CHARSET.find(cv) < 0:
+                                raise MotionPlanError(f"{ctx_lbl}.colors[{ci}] invalid palette char {cv!r}", code="invalid-spec-field")
+                        elif is_int_strict(cv):
+                            if int(cv) < 0:
+                                raise MotionPlanError(f"{ctx_lbl}.colors[{ci}] must be >= 0", code="invalid-spec-field")
+                        else:
+                            raise MotionPlanError(f"{ctx_lbl}.colors[{ci}] must be palette char or int", code="invalid-field-type")
+                for pk in ("center", "p0", "p1", "ctrl"):
+                    if pk in cfg and cfg[pk] is not None:
+                        pt = cfg[pk]
+                        if not isinstance(pt, (list, tuple)) or len(pt) != 2 or not all(is_num_strict(v) and math.isfinite(float(v)) for v in pt):
+                            raise MotionPlanError(f"{ctx_lbl}.{pk} must be [x, y] finite numbers", code="invalid-field-type")
+                if "radius" in cfg and cfg["radius"] is not None:
+                    if not is_num_strict(cfg["radius"]) or float(cfg["radius"]) <= 0.0:
+                        raise MotionPlanError(f"{ctx_lbl}.radius must be > 0", code="invalid-spec-field")
+                for ak in ("angle0_deg", "angle1_deg"):
+                    if ak in cfg and cfg[ak] is not None:
+                        if not is_num_strict(cfg[ak]) or not math.isfinite(float(cfg[ak])):
+                            raise MotionPlanError(f"{ctx_lbl}.{ak} must be finite number", code="invalid-field-type")
+                for ik in ("thickness", "width_px", "rays"):
+                    if ik in cfg and cfg[ik] is not None:
+                        if not is_int_strict(cfg[ik]) or int(cfg[ik]) < 1:
+                            raise MotionPlanError(f"{ctx_lbl}.{ik} must be int >= 1", code="invalid-spec-field")
+                if "direction" in cfg and cfg["direction"] is not None:
+                    if cfg["direction"] not in VFX_DUST_DIRECTIONS:
+                        raise MotionPlanError(f"{ctx_lbl}.direction must be one of {VFX_DUST_DIRECTIONS}", code="invalid-spec-field")
+                if "seed" in cfg and cfg["seed"] is not None and not is_int_strict(cfg["seed"]):
+                    raise MotionPlanError(f"{ctx_lbl}.seed must be int", code="invalid-field-type")
+                for bk in ("over", "clear_before"):
+                    if bk in cfg and cfg[bk] is not None and not isinstance(cfg[bk], bool):
+                        raise MotionPlanError(f"{ctx_lbl}.{bk} must be bool", code="invalid-field-type")
+
+            _validate_vfx_fields(op, label)
+            fparams = op.get("frame_params")
+            if fparams is not None:
+                if not isinstance(fparams, dict) or not fparams:
+                    raise MotionPlanError(f"{label}.frame_params must be a non-empty object", code="invalid-spec-field")
+                for fid_fp, fp_obj in fparams.items():
+                    if known_fids is not None and fid_fp not in known_fids:
+                        raise MotionPlanError(f"{label}.frame_params unknown frame {fid_fp!r}", code="unknown-reference-id")
+                    fp_checked = check_closed_keys(fp_obj, set(), _VFX_FRAME_KEYS, f"{label}.frame_params[{fid_fp!r}]", err_cls=MotionPlanError)
+                    _validate_vfx_fields(fp_checked, f"{label}.frame_params[{fid_fp!r}]")
+                    merged = {**op, **fp_checked}
+                    _check_vfx_req_geom(merged, f"{label}.frame_params[{fid_fp!r}]")
+            else:
+                _check_vfx_req_geom(op, label)
 
         norm_ops.append(op)
 

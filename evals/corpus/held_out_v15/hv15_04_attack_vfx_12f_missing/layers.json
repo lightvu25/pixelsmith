@@ -1,0 +1,58 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "forbidden",
+  "segments_grid": "master.segments",
+  "layers": [
+    {
+      "id": "body",
+      "name": "Body",
+      "z": 10,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "fg_weapon",
+      "name": "Weapon",
+      "z": 20,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "vfx",
+      "name": "VFX",
+      "z": 30,
+      "visible": true,
+      "opacity": 255
+    }
+  ],
+  "segments": {
+    "seg_torso": {
+      "part": "torso",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_head": {
+      "part": "head",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_arm_r": {
+      "part": "arm_r",
+      "layer": "fg_weapon",
+      "mirror_segment": null
+    },
+    "seg_blade": {
+      "part": "blade",
+      "layer": "fg_weapon",
+      "mirror_segment": null
+    },
+    "seg_vfx": {
+      "part": "vfx",
+      "layer": "vfx",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    }
+  },
+  "underpaint_contracts": []
+}

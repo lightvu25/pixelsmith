@@ -284,6 +284,7 @@ class PixelLineageLayer:
         op_id: int,
         *,
         vfx_smear: bool = False,
+        local_deform: bool = False,
         layer_idx: int = -1,
     ) -> None:
         """Record per-cell paint/recolor/erase writes.
@@ -302,11 +303,19 @@ class PixelLineageLayer:
                 self.revealed_by_op_id[py, px] = 0
             elif same_part_op:
                 # In-place recolor preserves root_origin_xy / part / layer!
-                self.lineage_class[py, px] = LINEAGE_VFX_SMEAR if vfx_smear else LINEAGE_PATCH_RECOLOR
+                self.lineage_class[py, px] = (
+                    LINEAGE_VFX_SMEAR
+                    if vfx_smear
+                    else (LINEAGE_LOCAL_DEFORM if local_deform else LINEAGE_PATCH_RECOLOR)
+                )
                 self.op_id_grid[py, px] = oid
                 self.revealed_by_op_id[py, px] = 0
             else:
-                self.lineage_class[py, px] = LINEAGE_VFX_SMEAR if vfx_smear else LINEAGE_PATCH_PAINT
+                self.lineage_class[py, px] = (
+                    LINEAGE_VFX_SMEAR
+                    if vfx_smear
+                    else (LINEAGE_LOCAL_DEFORM if local_deform else LINEAGE_PATCH_PAINT)
+                )
                 self.op_id_grid[py, px] = oid
                 self.root_origin_xy[py, px] = (-1, -1)
                 self.root_origin_part[py, px] = np.int16(pidx)
@@ -543,12 +552,12 @@ def compute_m2_composite_lineage(
         comp.root_origin_layer[m] = llin.root_origin_layer[m]
         comp.hop_count[m] = llin.hop_count[m]
 
-    # Propagate clearing/erasing op_id onto transparent composite cells (descending z)
+    # Propagate most-recent clearing/erasing op_id onto transparent composite cells
     trans = top_idx < 0
     if trans.any():
         for ldef in lspec.layers_desc:
             llin = layer_lineage[ldef.id]
-            fill_e = trans & (comp.op_id_grid == 0) & (llin.op_id_grid > 0)
+            fill_e = trans & (llin.op_id_grid > comp.op_id_grid)
             if fill_e.any():
                 comp.op_id_grid[fill_e] = llin.op_id_grid[fill_e]
 

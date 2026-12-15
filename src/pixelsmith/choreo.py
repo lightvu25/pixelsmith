@@ -6,9 +6,10 @@ Enforces frozen V1 constraints:
     phase enum value or schema key (hit-stop stays in `spec.json` events + `duration_ms`).
   - Hybrid discrete pixel motion default (rigid integer translation + localized discrete
     pixel poses; zero automatic rotation, warping, or motion blur).
-  - Action-specific motion contracts (`slash`, `thrust`, `claw_swipe`, `idle`, `walk`,
-    `run`, `hurt`, `death`, `stoic_cast`, `custom`) so thrusts never require slash arcs
-    and stoic casts never require torso lean.
+  - Action-specific motion contracts (`slash`, `thrust`, `claw_swipe`, `attack_hero`,
+    `attack_enemy`, `idle`, `walk`, `run`, `jump`, `hurt`, `death`, `power_up`,
+    `stoic_cast`, `custom`) so thrusts never require slash arcs and stoic casts never
+    require torso lean.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from .anatomy import (
     load_anatomy,
 )
 from .anim import AnimSpec, ResolvedFrame
-from .qa import check_grip_contracts
+from .qa import check_grip_contracts, evaluate_whole_body_and_action_qa
 
 CHOREO_SCHEMA = "pixelsmith-choreography/1"
 
@@ -42,6 +43,11 @@ V1_PHASES = frozenset({
     "strike",
     "follow_through",
     "recovery",
+    # Jump / aerial phases (V1)
+    "takeoff",
+    "apex",
+    "fall",
+    "land",
     # Cyclic / locomotion / breathing phases (V1)
     "contact",
     "down",
@@ -57,11 +63,15 @@ ACTION_CLASSES = frozenset({
     "slash",
     "thrust",
     "claw_swipe",
+    "attack_hero",
+    "attack_enemy",
     "idle",
     "walk",
     "run",
+    "jump",
     "hurt",
     "death",
+    "power_up",
     "stoic_cast",
     "custom",
 })
@@ -134,6 +144,26 @@ _ACTION_DEFAULTS: Dict[str, Dict[str, Any]] = {
         "trajectory_kind": "arc",
         "expected_key_iou_max": 0.88,
         "body_participation_min": 0.60,
+    },
+    "attack_hero": {
+        "trajectory_kind": "arc",
+        "expected_key_iou_max": 0.90,
+        "body_participation_min": 0.50,
+    },
+    "attack_enemy": {
+        "trajectory_kind": "arc",
+        "expected_key_iou_max": 0.88,
+        "body_participation_min": 0.55,
+    },
+    "jump": {
+        "trajectory_kind": "arc",
+        "expected_key_iou_max": 0.90,
+        "body_participation_min": 0.50,
+    },
+    "power_up": {
+        "trajectory_kind": "oscillatory",
+        "expected_key_iou_max": 0.94,
+        "body_participation_min": 0.35,
     },
     "stoic_cast": {
         "trajectory_kind": "minimal",
@@ -331,8 +361,12 @@ def init_choreography(
     n = len(fids)
     if action_class in ("idle", "stoic_cast"):
         phase_cycle = ["neutral", "inhale", "peak", "exhale", "settle"]
+    elif action_class == "power_up":
+        phase_cycle = ["neutral", "anticipation", "inhale", "peak", "exhale", "settle"]
     elif action_class in ("walk", "run"):
         phase_cycle = ["contact", "down", "passing", "up"]
+    elif action_class == "jump":
+        phase_cycle = ["takeoff", "up", "apex", "fall", "land", "recovery"]
     else:
         phase_cycle = ["neutral", "anticipation", "strike", "follow_through", "recovery"]
 
@@ -398,6 +432,8 @@ def evaluate_choreo_qa(
     choreo: Dict[str, Any],
     spec: AnimSpec,
     frames: Sequence[ResolvedFrame],
+    *,
+    op_table: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Evaluate Choreography V1 motion contracts (Tier 2 + Tier 3) without hardcoding to any rig."""
     anat = spec.anatomy_spec
@@ -512,7 +548,7 @@ def evaluate_choreo_qa(
         beat_ious[fid] = round(_silhouette_iou(op0, rf.grid.data >= 0), 4)
     metrics["silhouette_iou_vs_f0"] = beat_ious
 
-    peak_beats = [b for b in choreo["beats"] if b["phase"] in ("strike", "peak", "anticipation", "follow_through")]
+    peak_beats = [b for b in choreo["beats"] if b["phase"] in ("strike", "peak", "anticipation", "follow_through", "apex")]
     min_peak_iou = min((beat_ious[b["frame_id"]] for b in peak_beats), default=1.0)
     metrics["min_active_iou_vs_f0"] = min_peak_iou
     iou_cap = mc.get("expected_key_iou_max")
@@ -601,6 +637,7 @@ def evaluate_choreo_qa(
                     ),
                 })
 
+    findings.extend(evaluate_whole_body_and_action_qa(spec, frames, choreo=choreo, op_table=op_table))
     t2_fails = [f for f in findings if f["tier"] == "tier2_contracts"]
     t3_warns = [f for f in findings if f["tier"] == "tier3_heuristics"]
     return {

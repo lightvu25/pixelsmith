@@ -207,3 +207,30 @@ def test_skill_zip_handles_crlf_checkout_cross_platform(tmp_path: Path):
     skill_md.write_bytes(skill_md.read_bytes() + b"\r\nextra tampered line\r\n")
     with pytest.raises(ValueError, match="content mismatch for pixelsmith/SKILL.md"):
         mod.verify_skill_zip(zip_lf, repo_crlf)
+
+
+def test_build_wheel_ignores_stray_local_build_directory(tmp_path: Path, monkeypatch):
+    """Namespace `build/` dir in cwd must not fool build_wheel into invoking `python -m build` when uninstalled."""
+    import subprocess
+    import sys
+
+    mod = _load_release_mod()
+    (tmp_path / "build").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    seen_probes: list[list[str]] = []
+    real_run = subprocess.run
+
+    def _spy_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and len(cmd) >= 3 and cmd[1] == "-c":
+            seen_probes.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    whl = mod.build_wheel(ROOT, tmp_path / "wheel_out", mod.read_project_version(ROOT), no_isolation=False)
+    assert whl.is_file()
+    assert seen_probes and seen_probes[0][-1] == "import build.__main__"
+    isolated_ns = subprocess.run([sys.executable, "-S", "-c", "import build"], cwd=tmp_path)
+    isolated_mod = subprocess.run([sys.executable, "-S", "-c", "import build.__main__"], cwd=tmp_path)
+    assert isolated_ns.returncode == 0
+    assert isolated_mod.returncode != 0

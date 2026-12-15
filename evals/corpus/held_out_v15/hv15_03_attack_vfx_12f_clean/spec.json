@@ -1,0 +1,99 @@
+{
+  "name": "hv15_03_attack_vfx_12f_clean",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "choreography": "choreography.json",
+  "loop": false,
+  "anchor": "none",
+  "root_motion": false,
+  "style": "snappy",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 120,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 80,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 60,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 180,
+      "kind": "key",
+      "events": [
+        "hit"
+      ]
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "patch": "f6.patch",
+      "duration_ms": 80,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "patch": "f7.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "patch": "f8.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "patch": "f9.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "patch": "f10.patch",
+      "duration_ms": 140,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "patch": "f11.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    }
+  ]
+}

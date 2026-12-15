@@ -31,18 +31,24 @@ from .anatomy import PatchError, SpecError  # noqa: F401
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
 from .provenance import BuildOpTable, PixelLineageLayer
+from .vfx_ops import apply_flat_vfx, is_vfx_command, parse_vfx_command
 
 _INT = r"(-?\d+)"
+_NUM = r"(-?\d+(?:\.\d+)?)"
 _SEP = r"\s*,\s*"
-_RE_AT = re.compile(rf"^at\s+{_INT}{_SEP}{_INT}$")
+_RE_AT = re.compile(rf"^at\s+{_INT}{_SEP}{_INT}(?:\s+(.*))?$")
 _RE_MOVE = re.compile(rf"^move\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+by\s+{_INT}{_SEP}{_INT}$")
 _RE_COPY = re.compile(rf"^copy\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+to\s+{_INT}{_SEP}{_INT}$")
 _RE_SHIFT = re.compile(rf"^shift\s+{_INT}{_SEP}{_INT}$")
 _RE_SET = re.compile(rf"^set\s+{_INT}{_SEP}{_INT}\s+(\S)$")
-_RE_FILL = re.compile(rf"^fill\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+(\S)$")
+_RE_FILL = re.compile(rf"^fill\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+(\S)(?:\s+(.*))?$")
+_RE_DEFORM_CLEAR = re.compile(rf"^deform_clear\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}(?:\s+(.*))?$")
 _RE_REPLACE = re.compile(r"^replace\s+(\S)\s+(\S)$")
 _RE_FLIP = re.compile(r"^flip\s+x$")
-_RE_ANAT_ONLY = re.compile(r"^(layer|own|move_part|move_segment|restore|expose)\b")
+_RE_ROTATE = re.compile(
+    rf"^rotate\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s+by\s+{_NUM}\s+around\s+{_NUM}{_SEP}{_NUM}$"
+)
+_RE_ANAT_ONLY = re.compile(r"^(layer|own|move_part|move_segment|rotate_part|rotate_segment|restore|expose)\b")
 _RE_ROW = re.compile(r"^[0-9a-zA-Z.~]+$")
 
 
@@ -98,6 +104,9 @@ def apply_patch(
     op_table: Optional[BuildOpTable] = None,
     frame_id: str = "f0",
     source_file: str = "patch",
+    rotate_collision_policy: str = "over",
+    rotate_bounds_policy: str = "clip",
+    rotate_stats_out: Optional[dict[str, int]] = None,
 ) -> PatchResult:
     g = base.copy()
     lin: Optional[PixelLineageLayer] = None
@@ -118,6 +127,11 @@ def apply_patch(
         m = _RE_AT.match(cmd)
         if m:
             x, y = int(m.group(1)), int(m.group(2))
+            rest = (m.group(3) or "").strip()
+            flags = rest.split() if rest else []
+            if any(f != "--deform" for f in flags):
+                raise PatchError(f"line {lineno}: invalid flags on 'at': {flags!r}", code="invalid-patch-syntax")
+            is_deform = "--deform" in flags
             rows: List[str] = []
             while i < len(lines):
                 row = lines[i].rstrip("\r").strip()
@@ -155,9 +169,9 @@ def apply_patch(
                             writes.append((x + dx_r, y + dy_r, bv, -1, was_op))
                 oid = op_table.record(
                     frame_id=frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="at", canonical_cmd=cmd, affected_px=len(writes),
+                    op_kind="at:deform" if is_deform else "at", canonical_cmd=cmd, affected_px=len(writes),
                 )
-                lin.apply_paint_cells(writes, oid)
+                lin.apply_paint_cells(writes, oid, local_deform=is_deform)
             commands += 1
             continue
 
@@ -241,6 +255,11 @@ def apply_patch(
         m = _RE_FILL.match(cmd)
         if m:
             x, y, w, h = (int(v) for v in m.groups()[:4])
+            rest = (m.group(6) or "").strip()
+            flags = rest.split() if rest else []
+            if any(f != "--deform" for f in flags):
+                raise PatchError(f"line {lineno}: invalid flags on 'fill': {flags!r}", code="invalid-patch-syntax")
+            is_deform = "--deform" in flags
             _check_rect(g, x, y, w, h, lineno, "fill")
             pre_sub = g.data[y : y + h, x : x + w].copy() >= 0 if lin is not None else None
             col = _color(m.group(5), n, lineno)
@@ -252,11 +271,39 @@ def apply_patch(
                 ]
                 oid = op_table.record(
                     frame_id=frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="fill", canonical_cmd=cmd, affected_px=len(writes),
+                    op_kind="fill:deform" if is_deform else "fill", canonical_cmd=cmd, affected_px=len(writes),
                 )
-                lin.apply_paint_cells(writes, oid)
+                lin.apply_paint_cells(writes, oid, local_deform=is_deform)
             commands += 1
             continue
+
+        m = _RE_DEFORM_CLEAR.match(cmd)
+        if m:
+            x, y, w, h = (int(v) for v in m.groups()[:4])
+            rest = (m.group(5) or "").strip()
+            if rest:
+                raise PatchError(
+                    f"line {lineno}: 'deform_clear' layer/segment targets require layers.json (got {rest!r})",
+                    code="invalid-patch-syntax",
+                )
+            _check_rect(g, x, y, w, h, lineno, "deform_clear")
+            pre_sub = g.data[y : y + h, x : x + w].copy() >= 0
+            g.data[y : y + h, x : x + w] = TRANSPARENT
+            if lin is not None and op_table is not None:
+                writes = [
+                    (x + dx_r, y + dy_r, TRANSPARENT, -1, False)
+                    for dy_r in range(h) for dx_r in range(w) if bool(pre_sub[dy_r, dx_r])
+                ]
+                oid = op_table.record(
+                    frame_id=frame_id, source_file=source_file, line_no=lineno,
+                    op_kind="deform_clear", canonical_cmd=cmd, affected_px=len(writes),
+                )
+                if writes:
+                    lin.apply_paint_cells(writes, oid)
+            commands += 1
+            continue
+        if cmd.startswith("deform_clear"):
+            raise PatchError(f"line {lineno}: invalid deform_clear syntax {cmd!r}", code="invalid-patch-syntax")
 
         m = _RE_REPLACE.match(cmd)
         if m:
@@ -286,6 +333,81 @@ def apply_patch(
             commands += 1
             continue
 
+        m = _RE_ROTATE.match(cmd)
+        if m:
+            x, y, w, h = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            deg, px, py = float(m.group(5)), float(m.group(6)), float(m.group(7))
+            _check_rect(g, x, y, w, h, lineno, "rotate region", code="rect-out-of-bounds")
+            src_mask = np.zeros(g.data.shape, dtype=bool)
+            src_mask[y : y + h, x : x + w] = g.data[y : y + h, x : x + w] >= 0
+            if src_mask.any():
+                from .rotate import count_rotated_clipped_pixels, rotate_indexed_mask_with_map
+
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(src_mask, deg, (px, py))
+                if rotate_bounds_policy == "error" and clipped_cnt > 0:
+                    from .motion_plan import MotionPlanError
+
+                    raise MotionPlanError(
+                        f"motion-out-of-bounds: rotate clipped {clipped_cnt}px at {first_oob} on frame {frame_id!r}",
+                        code="motion-out-of-bounds",
+                    )
+                out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
+                    g.data, src_mask, g.palette, deg, (px, py)
+                )
+                non_lifted_occ = (g.data >= 0) & (~src_mask)
+                g.data[y : y + h, x : x + w] = TRANSPARENT
+                occluded_cnt = 0
+                written_dst: dict[Tuple[int, int], Tuple[int, int]] = {}
+                rys, rxs = np.nonzero(out_m)
+                for ty, tx in zip(rys.tolist(), rxs.tolist()):
+                    if bool(non_lifted_occ[ty, tx]):
+                        if rotate_collision_policy == "forbid":
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate collides at ({tx},{ty}) on frame {frame_id!r}",
+                                code="motion-layer-collision",
+                            )
+                        if rotate_collision_policy == "under":
+                            occluded_cnt += 1
+                            continue
+                    g.data[ty, tx] = out_c[ty, tx]
+                    if (tx, ty) in dst_to_src:
+                        written_dst[(tx, ty)] = dst_to_src[(tx, ty)]
+                if rotate_stats_out is not None:
+                    rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_cnt
+                    rotate_stats_out["occluded_px"] = rotate_stats_out.get("occluded_px", 0) + occluded_cnt
+                if lin is not None and op_table is not None:
+                    ys, xs = np.nonzero(src_mask)
+                    lifted = [(int(sx), int(sy)) for sy, sx in zip(ys.tolist(), xs.tolist())]
+                    oid = op_table.record(
+                        frame_id=frame_id,
+                        source_file=source_file,
+                        line_no=lineno,
+                        op_kind="rotate",
+                        canonical_cmd=cmd,
+                        affected_px=len(written_dst),
+                        params={"angle_deg": deg, "pivot_xy": [px, py], "clipped_px": clipped_cnt, "occluded_px": occluded_cnt},
+                    )
+                    lin.apply_warp_cells(lifted, written_dst, oid)
+            commands += 1
+            continue
+
+        if is_vfx_command(cmd):
+            parsed = parse_vfx_command(cmd, n, lineno)
+            apply_flat_vfx(
+                g,
+                parsed,
+                lineno=lineno,
+                base_lineage=lin,
+                op_table=op_table,
+                frame_id=frame_id,
+                source_file=source_file,
+                canonical_cmd=cmd,
+            )
+            commands += 1
+            continue
+
         if _RE_ANAT_ONLY.match(cmd):
             op = cmd.split()[0]
             raise PatchError(
@@ -295,7 +417,7 @@ def apply_patch(
             )
 
         raise PatchError(
-            f"line {lineno}: unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x. "
+            f"line {lineno}: unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x, rotate. "
             "(If this was meant as pixel rows, put a blank line before the block ends and check characters.)"
         )
 

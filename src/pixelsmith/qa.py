@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import copy
 import json
+import math
+import re
 from hashlib import blake2b
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -46,6 +48,7 @@ from .provenance import (
     _frame_composite_lineage,
 )
 from .repair import verify_repair_scope
+from .vfx_ops import ephemeral_vfx_mask, extract_non_vfx_grid
 from .visual_plan import verify_master_acceptance
 
 QA_REPORT_SCHEMA = "pixelsmith-qa-report/1"
@@ -108,6 +111,8 @@ _TIER2_CODES = {
     "ownership-swap-anomaly",
     "dynamic-detail-unanimated",
     "static-detail-drift",
+    "frozen-torso-in-active-motion",
+    "single-limb-only-motion",
 }
 
 
@@ -379,8 +384,10 @@ def check_grip_contracts(
     frame_id: str = "master",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Tier-2: Validate weapon/prop grip contact beyond 1px corner touch."""
-    if not grip_contracts:
+    if grip_contracts is None:
         return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no grip_contracts declared"}]
+    if len(grip_contracts) == 0:
+        return [], []
     if part_grid is None or part_names is None:
         return [], [{"check": "grip-contact-insufficient", "tier": "tier2_contracts", "reason": "no anatomy parts grid"}]
 
@@ -603,10 +610,10 @@ def check_cluster_and_silhouette(
         visual_plan, grid_shape=grid.data.shape, part_grid=part_grid, part_names=part_names
     )
     orph = _orphan_mask_8conn(grid.data)
-    if exempt or (lin is not None and op_table is not None):
+    if exempt or (lin is not None):
         oys, oxs = np.nonzero(orph)
         for py, px in zip(oys.tolist(), oxs.tolist()):
-            if _is_exempt_micro_or_pulse_pixel(
+            if (lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR) or _is_exempt_micro_or_pulse_pixel(
                 px, py, w=grid.width, h=grid.height, exempt_1px=exempt, lin=lin, op_table=op_table
             ):
                 orph[py, px] = False
@@ -886,6 +893,14 @@ def evaluate_static_qa(
     sh_f, sh_ind = check_shading_and_pillow(grid, visual_plan, frame_id="master")
     findings.extend(sh_f)
     indeterminate.extend(sh_ind)
+    findings.extend(
+        check_receding_limb_contrast(
+            grid,
+            anatomy_spec=anatomy_spec,
+            layers_spec=layers_spec,
+            frame_id="master",
+        )
+    )
     cl_f, cl_metrics = check_cluster_and_silhouette(grid, visual_plan, frame_id="master")
     findings.extend(cl_f)
 
@@ -966,7 +981,7 @@ def evaluate_anim_qa(
             oys, oxs = np.nonzero(cur_o)
             unexempted_new = False
             for py, px in zip(oys.tolist(), oxs.tolist()):
-                if _is_exempt_micro_or_pulse_pixel(
+                if (lin_o is not None and int(lin_o.lineage_class[py, px]) == LINEAGE_VFX_SMEAR) or _is_exempt_micro_or_pulse_pixel(
                     px, py, w=w, h=h, exempt_1px=exempt_1px, lin=lin_o, op_table=op_table
                 ):
                     continue
@@ -995,7 +1010,8 @@ def evaluate_anim_qa(
         for c in range(len(g0.palette))
         if (g0.data == c).any()
     }
-    f0_comps = len(connected_components_mask(g0.data >= 0, 8))
+    f0_nv_op = extract_non_vfx_grid(f0, spec).data >= 0
+    f0_comps = len(connected_components_mask(f0_nv_op, 8))
 
     # 2. Per-frame Tier 1 / Tier 2 / Tier 3 checks
     for idx_f, rf in enumerate(frames):
@@ -1183,7 +1199,14 @@ def evaluate_anim_qa(
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
             # 1) Isolated PATCH_PAINT / PATCH_COPY painted via set/at onto a rigged or rigidly-displaced frame
             # Catches 1-4px stray clusters AND disconnected 5-24px stray blobs (no arbitrary <=6px total cap).
-            paint_mask = op & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
+            # Excludes ephemeral VFX and explicit `--deform` (`LINEAGE_LOCAL_DEFORM = 10`).
+            eph_mask_cur = ephemeral_vfx_mask(rf, spec)
+            paint_mask = (
+                op
+                & ((cls == LINEAGE_PATCH_PAINT) | (cls == LINEAGE_PATCH_COPY))
+                & (cls != LINEAGE_LOCAL_DEFORM)
+                & (~eph_mask_cur)
+            )
             if has_rig_or_disp and paint_mask.any():
                 p_comps = connected_components_mask(paint_mask, 8)
                 tiny_paints: List[Tuple[int, int]] = []
@@ -1209,12 +1232,17 @@ def evaluate_anim_qa(
                         "message": f"frame ({fid}): {len(tiny_paints)} isolated painted pixel(s) at {tiny_paints[:6]} via {op_ref}.",
                     })
 
-            # 2) Isolated stationary erase (erased by set/fill/replace, NOT by move/move_part/shift)
+            # 2) Isolated stationary erase (erased by standard set/fill/replace, NOT by move/move_part/shift,
+            # vfx_clear on VFX pixels, or explicit deform_clear / fill:deform segment swap clears)
             erased = (~op) & (base_rf.grid.data >= 0)
             if has_rig_or_disp and erased.any() and op_table is not None:
+                base_lin = _frame_composite_lineage(base_rf)
+                base_eph = ephemeral_vfx_mask(base_rf, spec)
                 eys, exs = np.nonzero(erased)
                 stat_erases: List[Tuple[int, int]] = []
                 for py, px in zip(eys.tolist(), exs.tolist()):
+                    if bool(base_eph[py, px]) or (base_lin is not None and int(base_lin.lineage_class[py, px]) == LINEAGE_VFX_SMEAR):
+                        continue
                     oid = int(lin.op_id_grid[py, px])
                     rec = op_table.get(oid)
                     if rec is not None and rec.op_kind in ("set", "fill", "replace"):
@@ -1287,11 +1315,11 @@ def evaluate_anim_qa(
                         ),
                     })
 
-        # D. VFX-aware detached-part / stray-fragments check
-        non_vfx_op = op if lin is None else (op & (lin.lineage_class != LINEAGE_VFX_SMEAR))
+        # D. VFX-aware detached-part / stray-fragments check (layer-aware recomposite for M2)
+        non_vfx_op = extract_non_vfx_grid(rf, spec).data >= 0
         cur_comps = connected_components_mask(non_vfx_op, 8)
         extra_big = [c for c in cur_comps if len(c) >= 3]
-        f0_big = [c for c in connected_components_mask(g0.data >= 0, 8) if len(c) >= 3]
+        f0_big = [c for c in connected_components_mask(f0_nv_op, 8) if len(c) >= 3]
         if len(extra_big) > len(f0_big):
             # Identify smallest extra component(s) as stray fragments
             by_sz = sorted(extra_big, key=len)
@@ -1328,6 +1356,7 @@ def evaluate_anim_qa(
 
     # 2b. Motion Operator System QA (only active when motion_plan or motion_ctx is supplied)
     eff_plan = motion_plan if motion_plan is not None else getattr(spec, "motion_plan_spec", None)
+    eff_choreo = _resolve_anim_choreo(spec, choreo, frames)
     if eff_plan is not None or motion_ctx is not None:
         m_f, m_ind = _evaluate_motion_qa(
             spec,
@@ -1335,12 +1364,40 @@ def evaluate_anim_qa(
             motion_plan=eff_plan,
             motion_ctx=motion_ctx,
             visual_plan=visual_plan,
-            choreo=choreo,
+            choreo=eff_choreo,
             exempt_1px=exempt_1px,
             op_table=op_table,
         )
         findings.extend(m_f)
         indeterminate.extend(m_ind)
+
+    # 2c. Whole-Body Anti-Stiffness, High-Frame Static Inflation, Attack VFX/Arc & Receding Limb Depth QA
+    findings.extend(
+        evaluate_whole_body_and_action_qa(
+            spec,
+            frames,
+            choreo=eff_choreo,
+            op_table=op_table,
+        )
+    )
+    findings.extend(
+        _evaluate_high_frame_static_inflation(
+            spec,
+            frames,
+            choreo=eff_choreo,
+        )
+    )
+    if frames:
+        findings.extend(
+            check_receding_limb_contrast(
+                frames[0].grid,
+                anatomy_spec=spec.anatomy_spec,
+                layers_spec=spec.layers_spec,
+                m1_state=frames[0].m1_state,
+                m2_state=frames[0].m2_state,
+                frame_id=frames[0].spec.id,
+            )
+        )
 
     # 3. Repair Scope Lock verification (Tier-2)
     repair_report = None
@@ -1727,6 +1784,596 @@ def _evaluate_motion_qa(
                 })
 
     return findings, indet
+
+
+# ---------------------------------------------------------------------------
+# Task 7: Whole-Body Anti-Stiffness, Static Inflation, Attack & Limb Depth QA
+# ---------------------------------------------------------------------------
+
+_TORSO_CORE_TOKENS = frozenset({"torso", "trunk", "core", "chest", "pelvis", "spine", "abdomen", "waist"})
+_IDLE_ACTION_TOKENS = frozenset({"idle", "breathe", "breath", "blink", "rest", "stand", "wait", "stoic"})
+_ACTIVE_ACTION_TOKENS = frozenset({
+    "walk", "run", "sprint", "trot", "jump", "leap", "hop", "attack", "slash", "strike", "swipe",
+    "claw", "thrust", "lunge", "punch", "kick", "hurt", "hit", "damage", "death", "die", "fall",
+    "power", "cast", "shoot", "fire", "swing", "dash", "dodge", "roll", "climb", "swim",
+})
+
+
+def _resolve_anim_choreo(
+    spec: AnimSpec,
+    choreo: Optional[Dict[str, Any]],
+    frames: Sequence[ResolvedFrame],
+) -> Optional[Dict[str, Any]]:
+    if choreo is not None:
+        return choreo
+    ch_rel = getattr(spec, "choreography", None)
+    if not ch_rel:
+        return None
+    ch_p = spec.dir / str(ch_rel)
+    if not ch_p.is_file():
+        return None
+    try:
+        from .choreo import load_choreography
+
+        return load_choreography(
+            str(ch_p),
+            anatomy_spec=spec.anatomy_spec,
+            valid_frame_ids={rf.spec.id for rf in frames},
+        )
+    except (OSError, SpecError):
+        return None
+
+
+def _part_mask_on_resolved_frame(rf: ResolvedFrame, part_idx: int, spec: AnimSpec) -> np.ndarray:
+    if rf.m2_state is not None and spec.layers_spec is not None:
+        m = np.zeros((rf.grid.height, rf.grid.width), dtype=bool)
+        for ld in spec.layers_spec.vis_layers_desc:
+            m |= (rf.m2_state.layer_parts[ld.id] == part_idx) & (rf.m2_state.layer_colors[ld.id] >= 0)
+        return m
+    if rf.m1_state is not None:
+        return (rf.m1_state.part_grid == part_idx) & (rf.grid.data >= 0)
+    return np.zeros((rf.grid.height, rf.grid.width), dtype=bool)
+
+
+def _is_torso_or_core_part(pname: str, anat: AnatomySpec) -> bool:
+    low = pname.lower()
+    toks = set(re.split(r"[_\-\s]+", low))
+    if toks & _TORSO_CORE_TOKENS:
+        return True
+    if low in ("body", "upper_body", "lower_body"):
+        return True
+    pdef = anat.parts.get(pname)
+    return bool(
+        pdef is not None
+        and pdef.parent is None
+        and not pdef.is_attachment_unit
+        and not pdef.ephemeral_vfx
+        and "vfx" not in toks
+    )
+
+
+def _is_leg_part(pname: str) -> bool:
+    toks = set(re.split(r"[_\-\s]+", pname.lower()))
+    return bool(toks & {"leg", "legs", "foot", "feet", "boot", "boots", "hoof", "hooves", "paw", "paws", "thigh", "shin"})
+
+
+def _part_chain_root(pname: str, anat: AnatomySpec) -> str:
+    if _is_torso_or_core_part(pname, anat):
+        return "__core__"
+    cur = pname
+    seen: Set[str] = {cur}
+    while cur in anat.parts:
+        parent = anat.parts[cur].parent
+        if parent is None or _is_torso_or_core_part(parent, anat) or parent in seen:
+            break
+        seen.add(parent)
+        cur = parent
+    return cur
+
+
+def _part_rotation_deg(rf: ResolvedFrame, pname: str, spec: AnimSpec) -> float:
+    st = rf.m2_state if rf.m2_state is not None else rf.m1_state
+    if st is None:
+        return 0.0
+    rots = getattr(st, "rotations", None) or {}
+    best = 0.0
+    if pname in rots:
+        best = max(best, abs(float(rots[pname].theta_deg)))
+    if rf.m2_state is not None and spec.layers_spec is not None:
+        for sdef in spec.layers_spec.segments.values():
+            if sdef.part == pname:
+                for key in (sdef.id, f"segment:{sdef.id}"):
+                    if key in rots:
+                        best = max(best, abs(float(rots[key].theta_deg)))
+    return best
+
+
+def _did_part_articulate(
+    pname: str,
+    f0: ResolvedFrame,
+    active_frames: Sequence[ResolvedFrame],
+    spec: AnimSpec,
+    anat: AnatomySpec,
+) -> Tuple[bool, float, float]:
+    """Return `(moved, max_disp_px, total_travel_px)` for a part across frames."""
+    pidx = anat.part_to_idx[pname]
+    m0 = _part_mask_on_resolved_frame(f0, pidx, spec)
+    area0 = int(m0.sum())
+    if area0 == 0:
+        return False, 0.0, 0.0
+    ys0, xs0 = np.nonzero(m0)
+    c0 = (float(xs0.mean()), float(ys0.mean()))
+    tr0 = (
+        f0.m2_state.transforms.get(pname)
+        if f0.m2_state is not None
+        else (f0.m1_state.transforms.get(pname) if f0.m1_state is not None else None)
+    )
+    rot0 = _part_rotation_deg(f0, pname, spec)
+
+    moved = False
+    max_disp = 0.0
+    pts: List[Tuple[float, float]] = [c0]
+    for rf in active_frames:
+        tr_k = (
+            rf.m2_state.transforms.get(pname)
+            if rf.m2_state is not None
+            else (rf.m1_state.transforms.get(pname) if rf.m1_state is not None else None)
+        )
+        if tr0 is not None and tr_k is not None and tr_k != tr0:
+            moved = True
+        if abs(_part_rotation_deg(rf, pname, spec) - rot0) >= 1.5:
+            moved = True
+        mk = _part_mask_on_resolved_frame(rf, pidx, spec)
+        if mk.any():
+            ysk, xsk = np.nonzero(mk)
+            ck = (float(xsk.mean()), float(ysk.mean()))
+            pts.append(ck)
+            disp = math.hypot(ck[0] - c0[0], ck[1] - c0[1])
+            max_disp = max(max_disp, disp)
+            if disp >= 0.4:
+                moved = True
+        if int((m0 ^ mk).sum()) >= max(4, int(area0 * 0.03)):
+            moved = True
+        if rf.m2_state is not None and f0.m2_state is not None and spec.layers_spec is not None:
+            internal_diff = 0
+            for ld in spec.layers_spec.vis_layers_desc:
+                inter_l = (
+                    (f0.m2_state.layer_parts[ld.id] == pidx)
+                    & (rf.m2_state.layer_parts[ld.id] == pidx)
+                    & (f0.m2_state.layer_colors[ld.id] >= 0)
+                    & (rf.m2_state.layer_colors[ld.id] >= 0)
+                )
+                if inter_l.any():
+                    internal_diff += int(
+                        (rf.m2_state.layer_colors[ld.id][inter_l] != f0.m2_state.layer_colors[ld.id][inter_l]).sum()
+                    )
+        else:
+            inter = m0 & mk
+            internal_diff = int((rf.grid.data[inter] != f0.grid.data[inter]).sum()) if inter.any() else 0
+        if internal_diff >= max(4, int(area0 * 0.04)):
+            moved = True
+
+    total_travel = sum(
+        math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+        for i in range(len(pts) - 1)
+    )
+    return moved, max_disp, total_travel
+
+
+def _expand_choreo_ref(ref: str, anat: AnatomySpec) -> List[str]:
+    if ref.startswith("group:"):
+        gname = ref[6:]
+        return list(anat.groups.get(gname, ()))
+    return [ref] if ref in anat.part_to_idx else []
+
+
+def _bbox_span_px(grids: Sequence[Grid]) -> int:
+    bbs = [g.bbox() for g in grids]
+    valid = [b for b in bbs if b is not None]
+    if len(valid) < 2:
+        return 0
+    return max(
+        max(b[0] for b in valid) - min(b[0] for b in valid),
+        max(b[1] for b in valid) - min(b[1] for b in valid),
+        max(b[2] for b in valid) - min(b[2] for b in valid),
+        max(b[3] for b in valid) - min(b[3] for b in valid),
+    )
+
+
+def evaluate_whole_body_and_action_qa(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    choreo: Optional[Dict[str, Any]] = None,
+    op_table: Optional[BuildOpTable] = None,
+) -> List[Dict[str, Any]]:
+    """Shared Task 7 whole-body participation (Tier-2) and attack VFX/arc (Tier-3) checks."""
+    if len(frames) < 2:
+        return []
+    findings: List[Dict[str, Any]] = []
+    f0 = frames[0]
+    anat = spec.anatomy_spec
+
+    # 1. Whole-body anti-stiffness checks (`frozen-torso-in-active-motion` & `single-limb-only-motion`)
+    if anat is not None:
+        if choreo is not None:
+            mc = choreo.get("motion_contract") or {}
+            action_class = str(choreo.get("action_class", "")).lower()
+            body_min = float(mc.get("body_participation_min", 0.0))
+            part_roles = choreo.get("part_roles") or {}
+            quiet_parts: Set[str] = set()
+            part_to_role_group: Dict[str, str] = {}
+            for pref, role in part_roles.items():
+                expanded = _expand_choreo_ref(str(pref), anat)
+                for pname in expanded:
+                    if role in ("quiet", "pinned_anchor"):
+                        quiet_parts.add(pname)
+                    elif str(pref).startswith("group:"):
+                        part_to_role_group[pname] = str(pref)
+            for qref in mc.get("off_action_quiet_parts") or []:
+                quiet_parts.update(_expand_choreo_ref(str(qref), anat))
+            rf_by_id = {rf.spec.id: rf for rf in frames}
+            active_frames = [
+                rf_by_id[b["frame_id"]]
+                for b in (choreo.get("beats") or [])
+                if b.get("phase") != "neutral" and b.get("frame_id") in rf_by_id
+            ] or list(frames[1:])
+        else:
+            name_toks = set(re.split(r"[_\-\s]+", spec.name.lower()))
+            is_idle_like = bool(name_toks & _IDLE_ACTION_TOKENS) and not bool(name_toks & _ACTIVE_ACTION_TOKENS)
+            if len(frames) < 8 or is_idle_like:
+                body_min = 0.0
+            else:
+                body_min = 0.4
+            action_class = spec.name
+            quiet_parts = set()
+            part_to_role_group = {}
+            active_frames = list(frames[1:])
+
+        non_vfx_parts = [
+            pname
+            for pname, pdef in anat.parts.items()
+            if not pdef.ephemeral_vfx and _part_mask_on_resolved_frame(f0, anat.part_to_idx[pname], spec).any()
+        ]
+        if body_min > 0.0 and non_vfx_parts:
+            part_motion: Dict[str, Tuple[bool, float, float]] = {
+                pname: _did_part_articulate(pname, f0, active_frames, spec, anat)
+                for pname in non_vfx_parts
+            }
+            moved_parts = {p for p, (mv, _, _) in part_motion.items() if mv}
+            torso_parts = [p for p in non_vfx_parts if _is_torso_or_core_part(p, anat)]
+            active_torso = [p for p in torso_parts if p not in quiet_parts]
+            if active_torso and not any(p in moved_parts for p in active_torso):
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "frozen-torso-in-active-motion",
+                    "parts": active_torso,
+                    "body_participation_min": body_min,
+                    "message": (
+                        f"active {action_class or 'rigged'} motion leaves torso/core part(s) {active_torso} frozen "
+                        f"(body_participation_min={body_min:.2f}; animate torso shift/bob/yaw or declare torso 'quiet' / body_participation_min=0.0)."
+                    ),
+                })
+
+            movable_non_quiet = [p for p in non_vfx_parts if p not in quiet_parts]
+
+            def _unit_key(p: str) -> str:
+                if _is_torso_or_core_part(p, anat):
+                    return "__core__"
+                if p in part_to_role_group:
+                    return part_to_role_group[p]
+                return f"chain:{_part_chain_root(p, anat)}"
+
+            all_units = {_unit_key(p) for p in movable_non_quiet}
+            moved_non_quiet = [p for p in movable_non_quiet if p in moved_parts]
+            moved_units = {_unit_key(p) for p in moved_non_quiet}
+            non_leg_movable = [p for p in movable_non_quiet if not _is_leg_part(p)]
+            all_leg_only = bool(moved_non_quiet) and all(_is_leg_part(p) for p in moved_non_quiet) and bool(non_leg_movable) and not any(
+                p in moved_parts for p in non_leg_movable
+            )
+            if len(all_units) >= 2 and ((0 < len(moved_units) <= 1) or all_leg_only):
+                findings.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "single-limb-only-motion",
+                    "moved_parts": sorted(moved_non_quiet),
+                    "moved_units": sorted(moved_units),
+                    "available_units": sorted(all_units),
+                    "message": (
+                        f"active {action_class or 'rigged'} motion animates only {sorted(moved_units)} "
+                        f"while torso and other limbs {sorted(all_units - moved_units)} remain frozen."
+                    ),
+                })
+
+    # 2. Attack missing VFX or arc (`attack-missing-vfx-or-arc`, Tier-3)
+    if choreo is not None:
+        ac = str(choreo.get("action_class", "")).lower()
+        is_attack_arc = ac.startswith("attack") or ac in ("slash", "claw_swipe")
+    else:
+        toks_a = set(re.split(r"[_\-\s]+", spec.name.lower()))
+        if not (toks_a & {"attack", "slash", "swipe", "claw", "strike", "thrust"}):
+            toks_a |= set(re.split(r"[_\-\s]+", spec.dir.name.lower()))
+        is_attack_arc = bool(toks_a & {"attack", "slash", "swipe", "claw", "strike"}) and ("thrust" not in toks_a)
+
+    if is_attack_arc:
+        vfx_layers = list(((choreo or {}).get("motion_contract") or {}).get("vfx_layers") or [])
+        has_vfx = False
+        if vfx_layers:
+            if spec.layers_spec is not None:
+                has_vfx = any(
+                    rf.m2_state is not None and lid in rf.m2_state.layer_colors and bool((rf.m2_state.layer_colors[lid] >= 0).any())
+                    for rf in frames
+                    for lid in vfx_layers
+                )
+            else:
+                has_vfx = True
+        if not has_vfx:
+            for rf in frames:
+                lin_r = _frame_composite_lineage(rf)
+                if lin_r is not None and bool((lin_r.lineage_class == LINEAGE_VFX_SMEAR).any()):
+                    has_vfx = True
+                    break
+                if bool(ephemeral_vfx_mask(rf, spec).any()):
+                    has_vfx = True
+                    break
+        if not has_vfx and op_table is not None:
+            has_vfx = any(rec.op_kind == "vfx_smear" for rec in op_table.ops)
+
+        has_arc = False
+        if anat is not None:
+            non_core_non_vfx = [
+                pname
+                for pname, pdef in anat.parts.items()
+                if not pdef.ephemeral_vfx and not _is_torso_or_core_part(pname, anat)
+            ]
+            for pname in non_core_non_vfx:
+                rot_vals = [_part_rotation_deg(rf, pname, spec) for rf in frames]
+                if rot_vals and (max(rot_vals) - min(rot_vals)) >= 12.0:
+                    has_arc = True
+                    break
+                _, disp, travel = _did_part_articulate(pname, f0, frames[1:], spec, anat)
+                if disp >= 5.0 and travel >= 6.0:
+                    has_arc = True
+                    break
+        else:
+            nv_grids = [extract_non_vfx_grid(rf, spec) for rf in frames]
+            op0 = max(1, int((nv_grids[0].data >= 0).sum()))
+            max_vs_f0 = max((int((g.data != nv_grids[0].data).sum()) for g in nv_grids[1:]), default=0)
+            if _bbox_span_px(nv_grids) >= 4 or max_vs_f0 >= max(16, int(0.10 * op0)):
+                has_arc = True
+
+        if not has_vfx and not has_arc:
+            findings.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "attack-missing-vfx-or-arc",
+                "message": (
+                    f"{spec.name!r}: attack animation lacks both declared VFX/smear pixels (`vfx_smear_arc`/`vfx_layers`) "
+                    "and significant weapon/limb arc rotation or swing."
+                ),
+            })
+
+    return findings
+
+
+def _evaluate_high_frame_static_inflation(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    choreo: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Detect high-frame active non-idle specs masquerading as animated via <=2px static flicker."""
+    if len(frames) < 8:
+        return []
+    if choreo is not None:
+        ac = str(choreo.get("action_class", "")).lower()
+        if ac in ("idle", "stoic_cast"):
+            return []
+    else:
+        name_toks = set(re.split(r"[_\-\s]+", spec.name.lower()))
+        dir_toks = set(re.split(r"[_\-\s]+", spec.dir.name.lower()))
+        if name_toks & (_IDLE_ACTION_TOKENS | _ACTIVE_ACTION_TOKENS):
+            if (name_toks & _IDLE_ACTION_TOKENS) and not (name_toks & _ACTIVE_ACTION_TOKENS):
+                return []
+        elif (dir_toks & _IDLE_ACTION_TOKENS) and not (dir_toks & _ACTIVE_ACTION_TOKENS):
+            return []
+
+    nv_grids = [extract_non_vfx_grid(rf, spec) for rf in frames]
+    op0 = int((nv_grids[0].data >= 0).sum())
+    if op0 == 0:
+        return []
+    bb0 = nv_grids[0].bbox()
+    bbox_changed = any(g.bbox() != bb0 for g in nv_grids[1:])
+    max_step_px = max((int((nv_grids[i].data != nv_grids[i - 1].data).sum()) for i in range(1, len(nv_grids))), default=0)
+    max_vs_f0_px = max((int((nv_grids[i].data != nv_grids[0].data).sum()) for i in range(1, len(nv_grids))), default=0)
+    px_floor = max(4, int(0.015 * op0))
+    if (not bbox_changed) and max_vs_f0_px < px_floor:
+        return [{
+            "level": "warn",
+            "tier": "tier3_heuristics",
+            "code": "high-frame-static-inflation",
+            "frames": len(frames),
+            "max_step_changed_px": max_step_px,
+            "max_vs_f0_changed_px": max_vs_f0_px,
+            "opaque_px": op0,
+            "threshold_px": px_floor,
+            "message": (
+                f"{spec.name!r}: {len(frames)}-frame non-idle animation has zero silhouette bbox change "
+                f"and trivial net pixel displacement (max_vs_f0={max_vs_f0_px}px < floor {px_floor}px over {op0}px sprite; max_step={max_step_px}px)."
+            ),
+        }]
+    return []
+
+
+def _paired_limb_base(name: str) -> Optional[Tuple[str, str]]:
+    """Return `(side, canonical_base)` for front/back/left/right limb naming conventions."""
+    low = name.lower()
+    patterns = (
+        (r"^front_(.+)$", "fg"), (r"^fg_(.+)$", "fg"), (r"^(.+)_front$", "fg"), (r"^(.+)_fg$", "fg"),
+        (r"^back_(.+)$", "bg"), (r"^bg_(.+)$", "bg"), (r"^(.+)_back$", "bg"), (r"^(.+)_bg$", "bg"),
+        (r"^left_(.+)$", "l"), (r"^(.+)_left$", "l"), (r"^(.+)_l$", "l"),
+        (r"^right_(.+)$", "r"), (r"^(.+)_right$", "r"), (r"^(.+)_r$", "r"),
+        (r"^(.+)_fl$", "fg"), (r"^(.+)_fr$", "fg"), (r"^(.+)_bl$", "bg"), (r"^(.+)_br$", "bg"),
+    )
+    for pat, side in patterns:
+        m = re.match(pat, low)
+        if m:
+            return side, m.group(1)
+    return None
+
+
+def _bboxes_overlap(a: Optional[List[int]], b: Optional[List[int]]) -> bool:
+    if a is None or b is None:
+        return False
+    return not (a[0] + a[2] <= b[0] or b[0] + b[2] <= a[0] or a[1] + a[3] <= b[1] or b[1] + b[3] <= a[1])
+
+
+def check_receding_limb_contrast(
+    grid: Grid,
+    *,
+    anatomy_spec: Optional[AnatomySpec],
+    layers_spec: Optional[LayersSpec] = None,
+    m1_state: Optional[Any] = None,
+    m2_state: Optional[Any] = None,
+    frame_id: str = "master",
+) -> List[Dict[str, Any]]:
+    """Tier-3: Flag overlapping/mirrored FG vs BG limbs with |ΔL*| < 3.0 flatness."""
+    if anatomy_spec is None or not grid.palette:
+        return []
+    pal_lab = srgb_to_lab(np.array(grid.palette, dtype=np.uint8))
+    pgrid = (
+        m2_state.stack.comp_part
+        if m2_state is not None
+        else (m1_state.part_grid if m1_state is not None else anatomy_spec.parts_grid)
+    )
+    if pgrid is None:
+        return []
+
+    findings: List[Dict[str, Any]] = []
+    seen_pairs: Set[Tuple[str, str]] = set()
+    non_vfx = [p for p, pd in anatomy_spec.parts.items() if not pd.ephemeral_vfx]
+
+    candidate_pairs: List[Tuple[str, str]] = []
+    for pname in non_vfx:
+        m_of = anatomy_spec.parts[pname].mirror_of
+        if m_of and m_of in anatomy_spec.part_to_idx and m_of != pname:
+            pair = (min(pname, m_of), max(pname, m_of))
+            if pair not in candidate_pairs:
+                candidate_pairs.append(pair)
+    by_base: Dict[str, List[Tuple[str, str]]] = {}
+    for pname in non_vfx:
+        parsed = _paired_limb_base(pname)
+        if parsed is not None:
+            by_base.setdefault(parsed[1], []).append((parsed[0], pname))
+    for grp in by_base.values():
+        if len(grp) == 2 and grp[0][0] != grp[1][0]:
+            pair = (min(grp[0][1], grp[1][1]), max(grp[0][1], grp[1][1]))
+            if pair not in candidate_pairs:
+                candidate_pairs.append(pair)
+
+    for pa, pb in candidate_pairs:
+        key = (min(pa, pb), max(pa, pb))
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        ia, ib = anatomy_spec.part_to_idx[pa], anatomy_spec.part_to_idx[pb]
+
+        vals_a: Optional[np.ndarray] = None
+        vals_b: Optional[np.ndarray] = None
+        related = False
+
+        if m2_state is not None and layers_spec is not None:
+            la_entries = []
+            lb_entries = []
+            for ld in layers_spec.vis_layers_desc:
+                lp = m2_state.layer_parts[ld.id]
+                lc = m2_state.layer_colors[ld.id]
+                ma_l = (lp == ia) & (lc >= 0)
+                mb_l = (lp == ib) & (lc >= 0)
+                if ma_l.any():
+                    la_entries.append((ld, ma_l, lc))
+                if mb_l.any():
+                    lb_entries.append((ld, mb_l, lc))
+            if la_entries and lb_entries:
+                # Pick highest-z occurrence of pa vs lowest-z occurrence of pb (or vice versa)
+                la_entries.sort(key=lambda t: t[0].z, reverse=True)
+                lb_entries.sort(key=lambda t: t[0].z)
+                ld_a, ma_l, lc_a = la_entries[0]
+                ld_b, mb_l, lc_b = lb_entries[0]
+                if ld_a.z != ld_b.z:
+                    if (_dilate_8(ma_l, 2) & mb_l).any() or _bboxes_overlap(_mask_bbox(ma_l), _mask_bbox(mb_l)):
+                        related = True
+                elif (_dilate_8(ma_l, 1) & mb_l).any() or _bboxes_overlap(_mask_bbox(ma_l), _mask_bbox(mb_l)):
+                    related = True
+                if related:
+                    vals_a = pal_lab[lc_a[ma_l], 0]
+                    vals_b = pal_lab[lc_b[mb_l], 0]
+        else:
+            ma = (pgrid == ia) & (grid.data >= 0)
+            mb = (pgrid == ib) & (grid.data >= 0)
+            if ma.any() and mb.any():
+                if (_dilate_8(ma, 1) & mb).any() or _bboxes_overlap(_mask_bbox(ma), _mask_bbox(mb)):
+                    related = True
+                    vals_a = pal_lab[grid.data[ma], 0]
+                    vals_b = pal_lab[grid.data[mb], 0]
+
+        if related and vals_a is not None and vals_b is not None and len(vals_a) and len(vals_b):
+            dl = abs(float(vals_a.mean()) - float(vals_b.mean()))
+            if dl < 3.0:
+                findings.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "receding-limb-contrast-flat",
+                    "frame": frame_id,
+                    "parts": [pa, pb],
+                    "delta_l_lab": round(dl, 2),
+                    "message": (
+                        f"{frame_id}: overlapping/mirrored limbs {pa!r} and {pb!r} have near-identical "
+                        f"lightness (|ΔL*|={dl:.2f} < 3.0); shift receding limb darker/cooler for 3D depth separation."
+                    ),
+                })
+
+    # Fallback: explicit M2 front/fg vs back/bg limb layers without mirror_of pairs
+    if not findings and m2_state is not None and layers_spec is not None:
+        fg_layers = [
+            ld for ld in layers_spec.vis_layers_desc
+            if any(k in ld.id.lower() for k in ("limbs_front", "front_limb", "front_arm", "front_leg", "fg_limb"))
+        ]
+        bg_layers = [
+            ld for ld in layers_spec.vis_layers_desc
+            if any(k in ld.id.lower() for k in ("limbs_back", "back_limb", "bg_limb"))
+        ]
+        for l_fg in fg_layers:
+            cfg = m2_state.layer_colors[l_fg.id]
+            mfg = cfg >= 0
+            if not mfg.any():
+                continue
+            for l_bg in bg_layers:
+                if l_bg.z >= l_fg.z:
+                    continue
+                cbg = m2_state.layer_colors[l_bg.id]
+                mbg = cbg >= 0
+                if not mbg.any():
+                    continue
+                if (_dilate_8(mfg, 2) & mbg).any() or _bboxes_overlap(_mask_bbox(mfg), _mask_bbox(mbg)):
+                    dl = abs(float(pal_lab[cfg[mfg], 0].mean()) - float(pal_lab[cbg[mbg], 0].mean()))
+                    if dl < 3.0:
+                        findings.append({
+                            "level": "warn",
+                            "tier": "tier3_heuristics",
+                            "code": "receding-limb-contrast-flat",
+                            "frame": frame_id,
+                            "layers": [l_fg.id, l_bg.id],
+                            "delta_l_lab": round(dl, 2),
+                            "message": (
+                                f"{frame_id}: overlapping limb layers {l_fg.id!r} and {l_bg.id!r} share near-identical "
+                                f"lightness (|ΔL*|={dl:.2f} < 3.0)."
+                            ),
+                        })
+                        break
+
+    return findings
 
 
 def _normalize_detail_op_signature(ops: Sequence[Dict[str, Any]]) -> str:
@@ -6391,6 +7038,340 @@ def evaluate_motion_hierarchy_diagnostics(
     return findings, indeterminate, summary
 
 
+def _layer_luminance_contrast(arr: np.ndarray) -> Tuple[float, float, int]:
+    """Return `(luma_std_100, edge_contrast_100, opaque_px)` for an RGBA layer array."""
+    a = np.asarray(arr, dtype=np.uint8)
+    op = a[..., 3] > 0
+    n_op = int(op.sum())
+    if n_op < 16:
+        return 0.0, 0.0, n_op
+    rgb = a[..., :3].astype(np.float64)
+    luma = (0.2126 * rgb[..., 0] + 0.7152 * rgb[..., 1] + 0.0722 * rgb[..., 2]) / 2.55
+    l_std = float(np.std(luma[op]))
+    eh = op[:, :-1] & op[:, 1:]
+    ev = op[:-1, :] & op[1:, :]
+    tot = int(eh.sum()) + int(ev.sum())
+    if tot <= 0:
+        return l_std, 0.0, n_op
+    dh = np.abs(luma[:, :-1] - luma[:, 1:])[eh]
+    dv = np.abs(luma[:-1, :] - luma[1:, :])[ev]
+    edge_c = float(dh.sum() + dv.sum()) / float(tot)
+    return l_std, edge_c, n_op
+
+
+def _evaluate_scene_depth_and_ground_qa(
+    spec: Dict[str, Any],
+    composite_frames: Sequence[np.ndarray],
+    *,
+    layer_frames: Optional[Dict[str, Sequence[np.ndarray]]] = None,
+    layer_meta: Optional[Sequence[Dict[str, Any]]] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    detail_telemetry: Optional[Dict[str, Any]] = None,
+    base_dir: Optional[Path] = None,
+    plan_dir: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Tier-3 scene/background 3D depth-plane compression & ground-contact shadow checks."""
+    from .masks import build_mask_from_spec
+    from .output_package import _expand_to_canvas_rgba
+
+    if not composite_frames:
+        return []
+    comp0 = np.asarray(composite_frames[0], dtype=np.uint8)
+    h, w = comp0.shape[:2]
+    mask_dir = plan_dir or base_dir
+    findings: List[Dict[str, Any]] = []
+
+    meta_list = list(layer_meta or [])
+    if not meta_list and layer_frames:
+        meta_list = [
+            {
+                "id": ld.get("id", lid),
+                "kind": ld.get("kind", "image"),
+                "z": int(ld.get("z", idx)),
+                "visible": bool(ld.get("visible", True)),
+                "blend_mode": str(ld.get("blend_mode", "normal")),
+                "semantic_role": ld.get("semantic_role"),
+                "source_layers": list(ld.get("source_layers") or []),
+            }
+            for idx, (lid, ld) in enumerate(
+                (str(l["id"]), l) for l in (spec.get("layers") or [])
+            )
+            if lid in layer_frames
+        ]
+    meta_by_id = {str(m["id"]): m for m in meta_list}
+    spec_layers_by_id = {str(ld["id"]): ld for ld in (spec.get("layers") or [])}
+
+    vp_planes = (visual_plan or {}).get("planes") or {}
+    vp_roles = {str(k): str(v).lower() for k, v in (vp_planes.get("layer_roles") or {}).items()}
+    comp_depth_by_layer: Dict[str, Set[str]] = {}
+    for sc in (visual_plan or {}).get("semantic_components") or []:
+        if sc.get("layer_id") and sc.get("depth_plane"):
+            comp_depth_by_layer.setdefault(str(sc["layer_id"]), set()).add(str(sc["depth_plane"]).lower())
+
+    # 1. `bg-flat-depth-planes`: BG plane luminance/edge contrast exceeding FG plane contrast
+    bg_stats: List[Tuple[str, int, float, float]] = []
+    fg_stats: List[Tuple[str, int, float, float]] = []
+    other_discrete: List[Tuple[str, int, float, float]] = []
+
+    for m in meta_list:
+        lid = str(m["id"])
+        sl = spec_layers_by_id.get(lid) or {}
+        kind = str(m.get("kind", sl.get("kind", "image")))
+        if kind not in _DISCRETE_SCENE_KINDS:
+            continue
+        if not bool(m.get("visible", sl.get("visible", True))):
+            continue
+        if str(m.get("blend_mode", sl.get("blend_mode", "normal"))) != "normal":
+            continue
+        if not layer_frames or lid not in layer_frames or not layer_frames[lid]:
+            continue
+        role_s = str(m.get("semantic_role") or sl.get("semantic_role") or vp_roles.get(lid, "")).lower()
+        if role_s in ("sky", "atmosphere", "vfx", "emissive", "lighting", "cloud", "water"):
+            continue
+
+        arr0 = np.asarray(layer_frames[lid][0], dtype=np.uint8)
+        l_std, edge_c, n_op = _layer_luminance_contrast(arr0)
+        if n_op < 16:
+            continue
+
+        z_val = int(m.get("z", sl.get("z", 0)))
+        toks = set(re.split(r"[_\-\s]+", lid.lower()))
+        dplanes = comp_depth_by_layer.get(lid, set())
+        is_bg = (
+            role_s in ("background", "bg", "far_bg", "distant_bg", "backdrop")
+            or "background" in dplanes
+            or (bool(toks & {"bg", "background", "far", "distant", "backdrop"}) and not (toks & {"sky", "cloud", "sun", "water", "fg", "foreground"}))
+        )
+        is_fg = (
+            role_s in ("foreground", "fg", "near_fg", "focal", "hero", "character")
+            or "foreground" in dplanes
+            or (bool(toks & {"fg", "foreground", "near", "hero", "character"}) and not (toks & {"bg", "background", "far", "distant"}))
+        )
+        if is_bg and not is_fg:
+            bg_stats.append((lid, z_val, l_std, edge_c))
+        elif is_fg and not is_bg:
+            fg_stats.append((lid, z_val, l_std, edge_c))
+        else:
+            other_discrete.append((lid, z_val, l_std, edge_c))
+
+    if (not bg_stats or not fg_stats) and vp_planes.get("mode") == "parallax" and vp_planes.get("depth_order"):
+        order_ids = [str(x) for x in vp_planes["depth_order"]]
+        stat_by_id = {lid: (lid, z_v, ls, ec) for lid, z_v, ls, ec in (bg_stats + fg_stats + other_discrete)}
+        ordered_disc = [stat_by_id[lid] for lid in order_ids if lid in stat_by_id]
+        if len(ordered_disc) >= 2:
+            if not bg_stats:
+                bg_stats = [ordered_disc[0]]
+            if not fg_stats:
+                fg_stats = [ordered_disc[-1]]
+
+    if bg_stats and fg_stats:
+        best_bg = max(bg_stats, key=lambda t: (t[2], t[3]))
+        nearer_fg = [t for t in fg_stats if t[1] > best_bg[1]] or fg_stats
+        fg_max_std = max(t[2] for t in nearer_fg)
+        fg_max_edge = max(t[3] for t in nearer_fg)
+        if best_bg[2] > fg_max_std + 2.0 and best_bg[3] > fg_max_edge + 0.5:
+            findings.append(_make_scene_diagnostic(
+                code="bg-flat-depth-planes",
+                tier="tier3_heuristics",
+                level="warn",
+                qa_stage="QA-4",
+                enforcement_class="detect",
+                disposition="suspected_defect",
+                severity="medium",
+                confidence="high",
+                category="spatial_coherence",
+                layer=best_bg[0],
+                detection_method="depth_plane_contrast_comparison",
+                evidence={
+                    "bg_layer": best_bg[0],
+                    "bg_luma_std": round(best_bg[2], 2),
+                    "bg_edge_contrast": round(best_bg[3], 2),
+                    "fg_max_luma_std": round(fg_max_std, 2),
+                    "fg_max_edge_contrast": round(fg_max_edge, 2),
+                },
+                message=(
+                    f"background plane {best_bg[0]!r} contrast (std={best_bg[2]:.1f}, edge={best_bg[3]:.1f}) "
+                    f"exceeds foreground contrast (std={fg_max_std:.1f}, edge={fg_max_edge:.1f}); "
+                    "compress BG value range with atmospheric perspective."
+                ),
+                recommended_action="Lower background luminance/edge contrast and shift far planes toward atmospheric mist/horizon tint.",
+            ))
+
+    # 2. `bg-missing-ground-contact`: declared grounded attachments/objects lacking contact or shadow/contact band
+    if visual_plan:
+        world_details_f0: Dict[str, np.ndarray] = {}
+        for did, flist in ((detail_telemetry or {}).get("world_detail_frames") or {}).items():
+            if flist:
+                # Find owner layer offset if available
+                off = (0, 0)
+                for ld in spec.get("layers") or []:
+                    for dd in ld.get("details") or []:
+                        if str(dd.get("id")) == str(did):
+                            raw_o = ld.get("offset") or [0, 0]
+                            off = (int(raw_o[0]), int(raw_o[1]))
+                world_details_f0[str(did)] = _expand_to_canvas_rgba(np.asarray(flist[0], dtype=np.uint8), w, h, off)
+
+        comp_masks_f0: Dict[str, np.ndarray] = {}
+        comp_layer_by_id: Dict[str, Optional[str]] = {}
+        for sc in visual_plan.get("semantic_components") or []:
+            cid = str(sc["id"])
+            lid_sc = sc.get("layer_id")
+            did_sc = sc.get("detail_id")
+            comp_layer_by_id[cid] = str(lid_sc) if lid_sc else None
+            base_op: Optional[np.ndarray] = None
+            if did_sc and str(did_sc) in world_details_f0:
+                base_op = world_details_f0[str(did_sc)][..., 3] > 0
+            elif lid_sc and layer_frames and str(lid_sc) in layer_frames and layer_frames[str(lid_sc)]:
+                base_op = np.asarray(layer_frames[str(lid_sc)][0], dtype=np.uint8)[..., 3] > 0
+            if sc.get("mask") is not None:
+                m_sc = build_mask_from_spec(sc["mask"], w, h, base_dir=mask_dir) > 0
+                comp_masks_f0[cid] = (m_sc & base_op) if base_op is not None else m_sc
+            elif base_op is not None:
+                comp_masks_f0[cid] = base_op
+
+        def _resolve_f0_mask(ent_id: str) -> Optional[np.ndarray]:
+            if ent_id in comp_masks_f0:
+                return comp_masks_f0[ent_id]
+            if ent_id in world_details_f0:
+                return world_details_f0[ent_id][..., 3] > 0
+            if layer_frames and ent_id in layer_frames and layer_frames[ent_id]:
+                return np.asarray(layer_frames[ent_id][0], dtype=np.uint8)[..., 3] > 0
+            return None
+
+        vp_pl = visual_plan.get("palette_light") or {}
+        l_cfg = vp_pl.get("lighting") if isinstance(vp_pl.get("lighting"), dict) else {}
+        ld_str = str(vp_pl.get("light_dir", "none"))
+        has_dir_light = ld_str in _LIGHT_DIR_VECTORS or any(
+            s.get("kind") == "directional" for s in (l_cfg.get("sources") or []) if isinstance(s, dict)
+        )
+        cast_sh_en = bool((l_cfg.get("cast_shadows") or {}).get("enabled", False))
+        cont_sh_cfg = l_cfg.get("contact_shadows") or {}
+        cont_sh_en = bool(cont_sh_cfg.get("enabled", False))
+        expected_on = {str(x) for x in (cont_sh_cfg.get("expected_on") or [])}
+
+        grounded_pairs: List[Tuple[str, str, str]] = []
+        seen_ground_keys: Set[Tuple[str, str]] = set()
+        for att in visual_plan.get("structural_attachments") or []:
+            if str(att.get("relation", "attached_to")) == "grounded_on":
+                ch_id, pa_id = str(att["child"]), str(att["parent"])
+                if (ch_id, pa_id) not in seen_ground_keys:
+                    seen_ground_keys.add((ch_id, pa_id))
+                    grounded_pairs.append((str(att["id"]), ch_id, pa_id))
+        for sc in visual_plan.get("semantic_components") or []:
+            if sc.get("grounded_on"):
+                ch_id, pa_id = str(sc["id"]), str(sc["grounded_on"])
+                if (ch_id, pa_id) not in seen_ground_keys:
+                    seen_ground_keys.add((ch_id, pa_id))
+                    grounded_pairs.append((ch_id, ch_id, pa_id))
+
+        # Collect active cast_shadow / shadow masks
+        shadow_masks: List[Tuple[Set[str], np.ndarray]] = []
+        if layer_frames:
+            for m in meta_list:
+                lid_s = str(m["id"])
+                sl_s = spec_layers_by_id.get(lid_s) or {}
+                k_s = str(m.get("kind", sl_s.get("kind", "")))
+                r_s = str(m.get("semantic_role") or sl_s.get("semantic_role") or "").lower()
+                if (k_s == "cast_shadow" or "shadow" in lid_s.lower() or "shadow" in r_s) and lid_s in layer_frames and layer_frames[lid_s]:
+                    sm = np.asarray(layer_frames[lid_s][0], dtype=np.uint8)[..., 3] > 0
+                    if sm.any():
+                        srcs = {str(x) for x in (m.get("source_layers") or sl_s.get("source_layers") or [])}
+                        shadow_masks.append((srcs, sm))
+
+        comp_rgb = comp0[..., :3].astype(np.float64)
+        comp_luma = (0.2126 * comp_rgb[..., 0] + 0.7152 * comp_rgb[..., 1] + 0.0722 * comp_rgb[..., 2]) / 2.55
+
+        for aid, ch_id, pa_id in grounded_pairs:
+            cm = _resolve_f0_mask(ch_id)
+            gm = _resolve_f0_mask(pa_id)
+            if cm is None or gm is None or not cm.any() or not gm.any():
+                findings.append(_make_scene_diagnostic(
+                    code="bg-missing-ground-contact",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-5",
+                    enforcement_class="detect",
+                    disposition="suspected_defect",
+                    severity="medium",
+                    confidence="high",
+                    category="lighting_integrity",
+                    component=aid,
+                    detection_method="ground_contact_and_shadow_check",
+                    evidence={"child": ch_id, "ground": pa_id, "reason": "missing_or_empty_mask"},
+                    message=f"grounded attachment {aid!r} ({ch_id} on {pa_id}) is missing visible contact geometry.",
+                    recommended_action="Ensure the grounded object and ground surface both exist and overlap/contact cleanly.",
+                ))
+                continue
+
+            if not (_dilate_8(cm, 1) & gm).any():
+                findings.append(_make_scene_diagnostic(
+                    code="bg-missing-ground-contact",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-5",
+                    enforcement_class="detect",
+                    disposition="suspected_defect",
+                    severity="medium",
+                    confidence="high",
+                    category="lighting_integrity",
+                    component=aid,
+                    bbox=_mask_bbox(cm),
+                    detection_method="ground_contact_and_shadow_check",
+                    evidence={"child": ch_id, "ground": pa_id, "contact_px": 0},
+                    message=f"grounded attachment {aid!r} ({ch_id} on {pa_id}) floats with 0 ground contact pixels.",
+                    recommended_action="Anchor the object directly onto its ground plane with a contact shadow band.",
+                ))
+                continue
+
+            shadow_expected = has_dir_light or cast_sh_en or cont_sh_en or (ch_id in expected_on) or (pa_id in expected_on)
+            if not shadow_expected:
+                continue
+
+            ch_layer = comp_layer_by_id.get(ch_id) or ch_id
+            near_ch = _dilate_8(cm, 3)
+            has_shadow_layer = any(
+                (not srcs or ch_id in srcs or ch_layer in srcs) and bool((sm & near_ch).any())
+                for srcs, sm in shadow_masks
+            )
+
+            ys_c, _ = np.nonzero(cm)
+            y_bot = int(ys_c.max())
+            base_cm = cm.copy()
+            base_cm[: max(0, y_bot - 1), :] = False
+            band = _dilate_8(base_cm, 2) & gm & (~cm)
+            rest_g = gm & (~cm) & (~band)
+            has_contact_band = False
+            if band.any() and rest_g.any():
+                band_vals = comp_luma[band]
+                rest_mean = float(comp_luma[rest_g].mean())
+                if float(band_vals.mean()) <= rest_mean - 3.0 or float(band_vals.min()) <= rest_mean - 6.0:
+                    has_contact_band = True
+
+            if not has_shadow_layer and not has_contact_band:
+                findings.append(_make_scene_diagnostic(
+                    code="bg-missing-ground-contact",
+                    tier="tier3_heuristics",
+                    level="warn",
+                    qa_stage="QA-5",
+                    enforcement_class="detect",
+                    disposition="suspected_defect",
+                    severity="medium",
+                    confidence="medium",
+                    category="lighting_integrity",
+                    component=aid,
+                    bbox=_mask_bbox(cm),
+                    detection_method="ground_contact_and_shadow_check",
+                    evidence={"child": ch_id, "ground": pa_id, "has_shadow_layer": False, "has_contact_band": False},
+                    message=(
+                        f"grounded object {ch_id!r} on {pa_id!r} lacks both a cast shadow and a dark ground contact band "
+                        "under directional/shadow lighting."
+                    ),
+                    recommended_action="Add a cast_shadow layer or darken a 1-2px contact occlusion band where the base meets the ground.",
+                ))
+
+    return findings
+
+
 def evaluate_scene_qa(
     spec: Dict[str, Any],
     composite_frames: Sequence[np.ndarray],
@@ -6813,6 +7794,20 @@ def evaluate_scene_qa(
     )
     findings.extend(mh_findings)
     indeterminate.extend(mh_ind)
+
+    # Task 7: Scene 3D Depth Planes & Ground-Contact Shadow/Attachment QA (Tier-3)
+    findings.extend(
+        _evaluate_scene_depth_and_ground_qa(
+            spec,
+            composite_frames,
+            layer_frames=layer_frames,
+            layer_meta=layer_meta,
+            visual_plan=visual_plan,
+            detail_telemetry=detail_telemetry,
+            base_dir=base_dir,
+            plan_dir=plan_dir,
+        )
+    )
 
     # Additive frame metadata on whole-loop QA-7 findings + paired evidence records
     all_scene_frames = list(range(n_frames))

@@ -1,0 +1,35 @@
+{
+  "schema": "pixelsmith-scene/1",
+  "name": "hv15_06_scene_depth_flat_defect",
+  "canvas": {
+    "width": 48,
+    "height": 32
+  },
+  "frames": 1,
+  "layers": [
+    {
+      "id": "bg_far",
+      "kind": "image",
+      "z": 0,
+      "source": "bg_far.png",
+      "semantic_role": "background",
+      "static": true
+    },
+    {
+      "id": "ground",
+      "kind": "image",
+      "z": 1,
+      "source": "ground.png",
+      "semantic_role": "midground",
+      "static": true
+    },
+    {
+      "id": "obelisk",
+      "kind": "image",
+      "z": 2,
+      "source": "obelisk.png",
+      "semantic_role": "foreground",
+      "static": true
+    }
+  ]
+}

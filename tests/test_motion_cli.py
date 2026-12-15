@@ -37,7 +37,19 @@ def test_all_7_presets_and_routing_metadata(tmp_path: Path):
 
     sp = load_spec(str(ss_spec), workspace_root=str(ws))
     vp = json.loads((ws / "player_rigged" / "visual_plan.json").read_text(encoding="utf-8"))
-    expected = ("idle", "walk", "run", "attack", "hurt", "death", "custom")
+    expected = (
+        "idle",
+        "walk",
+        "run",
+        "jump",
+        "attack",
+        "attack_hero",
+        "attack_enemy",
+        "hurt",
+        "death",
+        "power_up",
+        "custom",
+    )
     assert set(expected) == set(MOTION_LAYER_PROFILES.keys())
     for preset in expected:
         plan = init_motion_plan_for_spec(sp, preset=preset, visual_plan=vp)

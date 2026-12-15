@@ -740,7 +740,33 @@ def extract_driver_trajectory(
     for k, st in enumerate(states):
         fid = spec.frames[k].id
         is_rigid = bool(st.rigid.get(driver_part, False))
-        # Tier 1: Exact rigid transform relative to master rest pose
+        rot_rec = getattr(st, "rotations", {}).get(driver_part)
+        # Tier 1: Exact rigid transform (translation/flip or cumulative rotation) relative to master rest pose
+        if trajectory_source in ("auto", "rigid_transform") and rot_rec is not None:
+            from .rotate import rotate_point
+
+            m_base = getattr(rot_rec, "base_mask", None)
+            if m_base is not None and np.any(m_base):
+                bys, bxs = np.nonzero(m_base)
+                bx0, by0 = float(bxs.mean()), float(bys.mean())
+            else:
+                bx0, by0 = rot_rec.pivot_xy
+            rx, ry = rotate_point(
+                bx0,
+                by0,
+                rot_rec.theta_deg - getattr(rot_rec, "base_theta_deg", 0.0),
+                rot_rec.pivot_xy,
+            )
+            f0_m = anat.parts_grid == pidx
+            if f0_m.any():
+                fys, fxs = np.nonzero(f0_m)
+                cx0, cy0 = float(fxs.mean()), float(fys.mean())
+            else:
+                cx0, cy0 = bx0, by0
+            px_list.append(r_half_away(rx - cx0))
+            py_list.append(r_half_away(ry - cy0))
+            sources.append("tier1_rigid_transform")
+            continue
         if trajectory_source in ("auto", "rigid_transform") and is_rigid and driver_part in st.transforms:
             aff = st.transforms[driver_part]
             px_list.append(int(aff.tx))
@@ -1940,8 +1966,9 @@ def evaluate_motion_pipeline(
     skip_primary = plan.get("skip_primary_ops_on_frames") or {}
     cycle_ops = [o for o in ops if o["kind"] == "cycle_driver"]
     spring_ops = [o for o in ops if o["kind"] == "spring_follow"]
-    deform_ops = [o for o in ops if o["kind"] in ("anchored_shear", "squash_stretch", "wave_ripple")]
+    deform_ops = [o for o in ops if o["kind"] in ("anchored_shear", "squash_stretch", "wave_ripple", "pivot_rotate")]
     micro_ops = [o for o in ops if o["kind"] == "micro_motion"]
+    vfx_ops = [o for o in ops if o["kind"] == "vfx_emit"]
 
     # ---------------- PASS 1: Primary Procedural Ops (1a) + Discrete fs.patch (1b) ----------------
     states: List[Any] = []
@@ -2287,12 +2314,76 @@ def evaluate_motion_pipeline(
                 round(sample_continuous_field_accel([fld], tk, t_loop=t_loop), 6) for tk in t_starts
             ]
 
-    # ---------------- PASS 2b: Local Deformations (`anchored_shear`, `squash_stretch`, `wave_ripple`) ----------------
+    # ---------------- PASS 2b: Local Deformations & Rigid Pivot Rotation ----------------
+    def _eval_pivot_rotate_angles(dop_pr: Dict[str, Any]) -> List[float]:
+        from .scene import _eval_periodic_curve, _quantize_series_deterministic
+
+        n_fr = len(spec.frames)
+        if dop_pr.get("frame_angles") is not None:
+            fa = dop_pr["frame_angles"]
+            deg_raw = [float(fa.get(fs_i.id, 0.0)) for fs_i in spec.frames]
+        elif dop_pr.get("source_spring_id") and dop_pr["source_spring_id"] in ctx.spring_states:
+            q_vals = ctx.spring_states[dop_pr["source_spring_id"]]["rel"]
+            gain = float(dop_pr.get("angle_deg", 10.0))
+            deg_raw = [gain * float(v) for v in q_vals]
+        elif dop_pr.get("field_id") and dop_pr["field_id"] in ctx.field_samples:
+            f_vals = ctx.field_samples[dop_pr["field_id"]]
+            fgain = float(dop_pr.get("field_gain", 1.0))
+            ang_d = float(dop_pr.get("angle_deg", 15.0))
+            deg_raw = [ang_d * float(v) * fgain for v in f_vals]
+        else:
+            ang_d = float(dop_pr.get("angle_deg", 15.0))
+            pmode = str(dop_pr.get("mode", "oscillate"))
+            cyc = max(1, int(dop_pr.get("cycles_per_loop", 1)))
+            ph = float(dop_pr.get("phase_rad", 0.0))
+            curve = str(dop_pr.get("curve", "sine"))
+            duty = float(dop_pr.get("duty_cycle", 0.5))
+            deg_raw = []
+            for fi_r in range(n_fr):
+                if pmode == "spin":
+                    sign = -1.0 if ang_d < 0.0 else 1.0
+                    u = float(fi_r) / float(max(1, n_fr))
+                    deg_raw.append(math.degrees(sign * (2.0 * math.pi * cyc * u) + ph))
+                else:
+                    w_val = _eval_periodic_curve(
+                        fi_r, n_fr, cycles_per_loop=cyc, phase_rad=ph, curve=curve, duty_cycle=duty
+                    )
+                    deg_raw.append(ang_d * w_val)
+
+        if dop_pr.get("max_angle_deg") is not None:
+            ma = abs(float(dop_pr["max_angle_deg"]))
+            deg_raw = [max(-ma, min(ma, d)) for d in deg_raw]
+
+        step_d = dop_pr.get("angle_step_deg")
+        if step_d is not None:
+            st_d = float(step_d)
+            h_d = float(dop_pr.get("angle_hysteresis_deg", 0.25 * st_d))
+            return _quantize_series_deterministic(
+                deg_raw, step=st_d, hyst=h_d, is_loop=bool(getattr(spec, "loop", False))
+            )
+        return deg_raw
+
+    def _pivot_clause_for_mask(dop_pr: Dict[str, Any], mask: np.ndarray) -> str:
+        if dop_pr.get("joint_id"):
+            return f"pivot {dop_pr['joint_id']}"
+        pv = dop_pr.get("pivot")
+        if isinstance(pv, (list, tuple)) and len(pv) == 2:
+            return f"around {float(pv[0])},{float(pv[1])}"
+        if isinstance(pv, str):
+            if pv == "center":
+                if mask.any():
+                    ys_p, xs_p = np.nonzero(mask)
+                    return f"around {float(xs_p.mean())},{float(ys_p.mean())}"
+                return ""
+            return f"pivot {pv}"
+        return ""
+
     for dop in deform_ops:
         dkind = dop["kind"]
         dpart = dop.get("part")
         total_clipped = total_occluded = total_merged = total_dup = 0
         clamped_frames: List[str] = []
+        rot_angles = _eval_pivot_rotate_angles(dop) if dkind == "pivot_rotate" else None
 
         for k, fs in enumerate(spec.frames):
             if dop.get("frames") and fs.id not in dop["frames"]:
@@ -2302,8 +2393,14 @@ def evaluate_motion_pipeline(
                 lspec = spec.layers_spec
                 anat = lspec.anatomy_spec
                 st = states[k]
+                if dkind == "pivot_rotate" and dop.get("segment") and dop["segment"] in lspec.segments:
+                    sdef_pr = lspec.segments[dop["segment"]]
+                    tlayer = sdef_pr.layer
+                    if dpart is None:
+                        dpart = sdef_pr.part
+                else:
+                    tlayer = dop.get("target_layer")
                 pidx = anat.part_to_idx[dpart] if dpart and dpart in anat.part_to_idx else None
-                tlayer = dop.get("target_layer")
                 if tlayer is None and dpart is not None:
                     # Find unique or highest layer holding `dpart`
                     for ldef in lspec.layers:
@@ -2313,7 +2410,66 @@ def evaluate_motion_pipeline(
                 if tlayer is None or tlayer in hidden_set:
                     continue
 
-                if dkind == "anchored_shear":
+                if dkind == "pivot_rotate":
+                    ang = float(rot_angles[k]) if rot_angles is not None else 0.0
+                    if abs(ang) <= 1e-9:
+                        continue
+                    seg_id_pr = dop.get("segment")
+                    if seg_id_pr and seg_id_pr in lspec.segments:
+                        pre_mask = st.layer_segments[tlayer] == lspec.segments[seg_id_pr].index
+                    else:
+                        pre_mask = (st.layer_parts[tlayer] == pidx) if pidx is not None else (st.layer_colors[tlayer] >= 0)
+                    if not pre_mask.any():
+                        continue
+                    pre_colors = st.layer_colors[tlayer].copy()
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    perm_occ = dop.get("permitted_occluded_parts") or ()
+                    rot_stats: Dict[str, int] = {}
+                    col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
+                    if seg_id_pr:
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
+                        cmd = f"rotate_segment {seg_id_pr} by {ang} {piv_s} {col_flag}".strip()
+                    elif dpart is not None:
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
+                        wc_flag = "--with-children" if dop.get("with_children", False) else "--self-only"
+                        cmd = f"rotate_part {dpart} by {ang} {piv_s} {wc_flag} {col_flag}".strip()
+                    else:
+                        seg_idxs_on_layer = sorted({int(v) for v in np.unique(st.layer_segments[tlayer][pre_mask])})
+                        if len(seg_idxs_on_layer) != 1 or seg_idxs_on_layer[0] < 0:
+                            raise MotionPlanError(
+                                f"{dop['id']}: M2 pivot_rotate requires 'part' or 'segment' for target_layer {tlayer!r}",
+                                code="invalid-spec-field",
+                            )
+                        piv_s = _pivot_clause_for_mask(dop, pre_mask)
+                        cmd = f"rotate_segment {lspec.segment_names[seg_idxs_on_layer[0]]} by {ang} {piv_s} {col_flag}".strip()
+                    m2r = apply_m2_patch(
+                        st, cmd, lspec, fs.id,
+                        op_table=op_table, source_file="motion_plan.json", f0_state=states[0],
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_permitted_occluded=perm_occ,
+                        rotate_stats_out=rot_stats,
+                    )
+                    states[k] = m2r.state
+                    changed_counts[k] += m2r.changed_pixels
+                    frame_master_orig_m2[k] = {
+                        lid: _compose_origin(states[k].layer_origin[lid], frame_master_orig_m2[k][lid])
+                        for lid in frame_master_orig_m2[k]
+                    }
+                    if seg_id_pr and seg_id_pr in lspec.segments:
+                        post_mask = states[k].layer_segments[tlayer] == lspec.segments[seg_id_pr].index
+                    else:
+                        post_mask = (states[k].layer_parts[tlayer] == pidx) if pidx is not None else (states[k].layer_colors[tlayer] >= 0)
+                    wres = {
+                        "clipped_px": int(rot_stats.get("clipped_px", 0)),
+                        "occluded_px": int(rot_stats.get("occluded_px", 0)),
+                        "pre_mask": pre_mask,
+                        "post_mask": post_mask,
+                        "pre_colors": pre_colors,
+                        "post_colors": states[k].layer_colors[tlayer].copy(),
+                    }
+                elif dkind == "anchored_shear":
                     src_spr = dop.get("source_spring_id")
                     if src_spr and src_spr in ctx.spring_states:
                         qk = int(ctx.spring_states[src_spr]["q"][k])
@@ -2464,7 +2620,41 @@ def evaluate_motion_pipeline(
                 pidx = anat.part_to_idx[dpart] if dpart and dpart in anat.part_to_idx else None
                 pmask = (st.part_grid == pidx) if pidx is not None else (st.grid.data >= 0)
 
-                if dkind == "anchored_shear":
+                if dkind == "pivot_rotate":
+                    ang = float(rot_angles[k]) if rot_angles is not None else 0.0
+                    if abs(ang) <= 1e-9 or not pmask.any() or dpart is None:
+                        continue
+                    pre_colors = st.grid.data.copy()
+                    piv_s = _pivot_clause_for_mask(dop, pmask)
+                    wc_flag = "--with-children" if dop.get("with_children", False) else "--self-only"
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    perm_occ = dop.get("permitted_occluded_parts") or ()
+                    rot_stats: Dict[str, int] = {}
+                    col_flag = f"--{col_pol}" if col_pol in ("over", "under") else ""
+                    cmd = f"rotate_part {dpart} by {ang} {piv_s} {wc_flag} {col_flag}".strip()
+                    m1r = apply_m1_patch(
+                        st, cmd, anat, by_id_m1, fs.id,
+                        m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_permitted_occluded=perm_occ,
+                        rotate_stats_out=rot_stats,
+                    )
+                    states[k] = m1r.state
+                    by_id_m1[fs.id] = m1r.state
+                    changed_counts[k] += m1r.changed_pixels
+                    frame_master_orig_m1[k] = _compose_origin(states[k].origin_coord, frame_master_orig_m1[k])
+                    post_mask = (states[k].part_grid == pidx) if pidx is not None else (states[k].grid.data >= 0)
+                    wres = {
+                        "clipped_px": int(rot_stats.get("clipped_px", 0)),
+                        "occluded_px": int(rot_stats.get("occluded_px", 0)),
+                        "pre_mask": pmask,
+                        "post_mask": post_mask,
+                        "pre_colors": pre_colors,
+                        "post_colors": states[k].grid.data.copy(),
+                    }
+                elif dkind == "anchored_shear":
                     src_spr = dop.get("source_spring_id")
                     if src_spr and src_spr in ctx.spring_states:
                         qk = int(ctx.spring_states[src_spr]["q"][k])
@@ -2663,6 +2853,50 @@ def evaluate_motion_pipeline(
                             pre_colors=shres["pre_colors"], post_colors=shres["post_colors"],
                         )
                     )
+                elif dkind == "pivot_rotate":
+                    ang = float(rot_angles[k]) if rot_angles is not None else 0.0
+                    pre_m = g.data >= 0
+                    if abs(ang) <= 1e-9 or not pre_m.any():
+                        continue
+                    pre_c = g.data.copy()
+                    ys_f, xs_f = np.nonzero(pre_m)
+                    x0_f, y0_f = int(xs_f.min()), int(ys_f.min())
+                    bw_f, bh_f = int(xs_f.max()) - x0_f + 1, int(ys_f.max()) - y0_f + 1
+                    pv = dop.get("pivot")
+                    if isinstance(pv, (list, tuple)) and len(pv) == 2:
+                        px_f, py_f = float(pv[0]), float(pv[1])
+                    else:
+                        px_f, py_f = float(xs_f.mean()), float(ys_f.mean())
+                    col_pol = dop.get("layer_collision", "forbid")
+                    bounds_pol = dop.get("bounds_policy", "error")
+                    rot_stats: Dict[str, int] = {}
+                    res_r = apply_patch(
+                        g,
+                        f"rotate {x0_f},{y0_f},{bw_f},{bh_f} by {ang} around {px_f},{py_f}",
+                        base_lineage=lin,
+                        op_table=op_table,
+                        frame_id=fs.id,
+                        source_file="motion_plan.json",
+                        rotate_collision_policy=col_pol,
+                        rotate_bounds_policy=bounds_pol,
+                        rotate_stats_out=rot_stats,
+                    )
+                    states[k] = res_r.grid
+                    flat_lins[k] = res_r.lineage
+                    changed_counts[k] += res_r.changed_pixels
+                    total_clipped += int(rot_stats.get("clipped_px", 0))
+                    total_occluded += int(rot_stats.get("occluded_px", 0))
+                    ctx.post_validation_findings.extend(
+                        validate_post_transform_mask(
+                            frame_id=fs.id,
+                            op_id=dop["id"],
+                            part_name=None,
+                            pre_mask=pre_m,
+                            post_mask=(res_r.grid.data >= 0),
+                            pre_colors=pre_c,
+                            post_colors=res_r.grid.data.copy(),
+                        )
+                    )
                 elif dkind == "squash_stretch":
                     scv = dop["frame_scales"].get(fs.id, 1.0)
                     sx, sy = (float(scv[0]), float(scv[1])) if isinstance(scv, list) else ((1.0 / float(scv)) if dop.get("preserve_volume", True) else 1.0, float(scv))
@@ -2791,6 +3025,132 @@ def evaluate_motion_pipeline(
                         for y, x in zip(diff_ys.tolist(), diff_xs.tolist())
                     ]
                     lin.apply_paint_cells(writes, oid)
+
+    # ---------------- PASS 2d: Procedural Attack & Motion VFX (`vfx_emit`) ----------------
+    if vfx_ops:
+        from .palette import CHARSET
+        from .vfx_ops import ParsedVfxCommand, apply_flat_vfx, apply_m1_vfx, apply_m2_vfx
+
+        _cmd_by_prim = {
+            "smear_arc": "vfx_smear_arc",
+            "swoosh": "vfx_swoosh",
+            "impact": "vfx_impact",
+            "dust": "vfx_dust",
+        }
+        pal_len = (
+            len(spec.layers_spec.anatomy_spec.master_grid.palette)
+            if mode == "m2"
+            else (len(spec.anatomy_spec.master_grid.palette) if mode == "m1" else len(states[0].palette))
+        )
+
+        def _resolve_vfx_colors(raw_cols: Sequence[Any], op_id: str) -> Tuple[int, ...]:
+            out_c: List[int] = []
+            for cv in raw_cols:
+                if isinstance(cv, str):
+                    pos = CHARSET.find(cv)
+                else:
+                    pos = int(cv)
+                if pos < 0 or pos >= pal_len:
+                    raise MotionPlanError(
+                        f"{op_id}: color {cv!r} outside palette size {pal_len}",
+                        code="invalid-spec-field",
+                    )
+                out_c.append(pos)
+            return tuple(out_c)
+
+        for vop in vfx_ops:
+            fparams = vop.get("frame_params") or {}
+            frames_emitted = 0
+            total_px = 0
+            for k, fs in enumerate(spec.frames):
+                if vop.get("frames") is not None and fs.id not in vop["frames"]:
+                    continue
+                if fparams and fs.id not in fparams and vop.get("frames") is None:
+                    continue
+                cfg = dict(vop)
+                if fs.id in fparams:
+                    cfg.update(fparams[fs.id])
+                prim = str(cfg["primitive"])
+                cmd_kind = _cmd_by_prim[prim]
+                cols = _resolve_vfx_colors(cfg["colors"], vop["id"])
+                geom_params = {
+                    gk: cfg[gk]
+                    for gk in (
+                        "center", "radius", "angle0_deg", "angle1_deg", "thickness",
+                        "p0", "p1", "ctrl", "width_px", "rays", "direction", "seed",
+                    )
+                    if gk in cfg and cfg[gk] is not None
+                }
+                parsed_vfx = ParsedVfxCommand(
+                    kind=cmd_kind,
+                    params=geom_params,
+                    colors=cols,
+                    layer=vop.get("target_layer"),
+                    part=vop.get("part"),
+                    segment=vop.get("segment"),
+                    over=bool(cfg.get("over", False)),
+                )
+                clr_cmd = ParsedVfxCommand(
+                    kind="vfx_clear",
+                    params={},
+                    layer=vop.get("target_layer"),
+                    part=vop.get("part"),
+                    segment=vop.get("segment"),
+                )
+                can_cmd = f"motion:vfx_emit {vop['id']} {prim}"
+                try:
+                    if mode == "m2":
+                        tlayer = vop.get("target_layer")
+                        if tlayer is not None and tlayer in hidden_set:
+                            continue
+                        if cfg.get("clear_before"):
+                            apply_m2_vfx(
+                                states[k], spec.layers_spec, clr_cmd,
+                                op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                                motion_op_id=vop["id"], canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_m2_vfx(
+                            states[k], spec.layers_spec, parsed_vfx,
+                            op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                            motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                    elif mode == "m1":
+                        if cfg.get("clear_before"):
+                            apply_m1_vfx(
+                                states[k], spec.anatomy_spec, clr_cmd,
+                                op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                                motion_op_id=vop["id"], canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_m1_vfx(
+                            states[k], spec.anatomy_spec, parsed_vfx,
+                            op_table=op_table, cur_frame_id=fs.id, source_file="motion_plan.json",
+                            motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                    else:
+                        if cfg.get("clear_before"):
+                            apply_flat_vfx(
+                                states[k], clr_cmd,
+                                base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id,
+                                source_file="motion_plan.json", motion_op_id=vop["id"],
+                                canonical_cmd=f"motion:vfx_clear {vop['id']}",
+                            )
+                        n_px = apply_flat_vfx(
+                            states[k], parsed_vfx,
+                            base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id,
+                            source_file="motion_plan.json", motion_op_id=vop["id"], canonical_cmd=can_cmd,
+                        )
+                except Exception as exc:
+                    raise MotionPlanError(str(exc), code=getattr(exc, "code", "invalid-spec-field")) from exc
+                if n_px > 0:
+                    frames_emitted += 1
+                    total_px += n_px
+                    changed_counts[k] += n_px
+            ctx.deform_stats[vop["id"]] = {
+                "kind": "vfx_emit",
+                "primitive": str(vop["primitive"]),
+                "frames_emitted": frames_emitted,
+                "affected_px": total_px,
+            }
 
     # ---------------- Recompute M2 Composite + UNDERPAINT_REVEAL before Pass 3 ----------------
     if mode == "m2":

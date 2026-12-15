@@ -15,6 +15,19 @@ from typing import Dict, List, Optional
 # (note, duration_ms, events)
 Frame = tuple
 
+PRODUCTION_MIN_FRAMES: Dict[str, int] = {
+    "idle": 12,
+    "walk": 12,
+    "run": 12,
+    "jump": 12,
+    "attack": 12,
+    "attack_hero": 12,
+    "attack_enemy": 16,
+    "hurt": 12,
+    "death": 14,
+    "power_up": 12,
+}
+
 TEMPLATES: Dict[str, dict] = {
     "idle": {
         "description": "Breathing idle: subtle 1px motion, loops.",
@@ -59,6 +72,21 @@ TEMPLATES: Dict[str, dict] = {
             ("Flight B: mirror of Flight A. The cycle then returns to Contact A.", 90, []),
         ],
     },
+    "jump": {
+        "description": "6-pose jump arc: takeoff squash, rise, apex invert, fall, land squash, recover. Does not loop.",
+        "loop": False,
+        "anchor": "none",
+        "root_motion": True,
+        "checks": {"centroid_tolerance": 5.0, "max_changed_ratio": 0.7},
+        "frames": [
+            ("Takeoff: squash down on planted feet, knees bent, arms coiled back.", 100, []),
+            ("Rise: stretch upward off the ground, legs extending, arms driving up.", 70, []),
+            ("Apex: invert at peak height; hang slightly as vertical velocity reverses, secondary parts float high.", 130, []),
+            ("Fall: accelerate downward, limbs and secondary parts trail upward.", 70, []),
+            ("Land: contact squash on ground row absorbing impact, secondary parts overshoot down.", 100, ["land"]),
+            ("Recover: ease back upright to neutral stance.", 120, []),
+        ],
+    },
     "attack": {
         "description": "5-frame melee attack: anticipation, strike (hit frame), follow-through, recovery. Does not loop.",
         "loop": False,
@@ -71,6 +99,36 @@ TEMPLATES: Dict[str, dict] = {
             ("Strike: fastest frame, limb/weapon extended through the target, optional smear. HIT frame.", 60, ["hit"]),
             ("Follow-through: overshoot past the target, body leaning into the swing.", 80, []),
             ("Recovery: return toward the neutral stance.", 120, []),
+        ],
+    },
+    "attack_hero": {
+        "description": "Snappy player melee attack: 1f anticipation, explosive strike, follow-through, settle. Does not loop.",
+        "loop": False,
+        "anchor": "bottom",
+        "root_motion": True,
+        "checks": {"centroid_tolerance": 4.0, "max_changed_ratio": 0.65},
+        "frames": [
+            ("Neutral: alert ready stance before the snap.", 100, []),
+            ("Anticipation: crisp 1-pose coil back, weapon cocked ready to strike.", 70, []),
+            ("Strike: explosive extension through the target with optional smear. HIT frame.", 60, ["hit"]),
+            ("Follow-through: overshoot past the arc, trailing cloth/hair whips forward.", 80, []),
+            ("Settle: snap back cleanly into ready stance.", 110, []),
+        ],
+    },
+    "attack_enemy": {
+        "description": "Telegraphed enemy melee attack: 3f readable telegraph, heavy strike, overshoot, slow recover. Does not loop.",
+        "loop": False,
+        "anchor": "bottom",
+        "root_motion": True,
+        "checks": {"centroid_tolerance": 5.0, "max_changed_ratio": 0.75},
+        "frames": [
+            ("Guard: grounded stance before winding up.", 110, []),
+            ("Telegraph 1: pull weapon and shoulders back, clear silhouette shift.", 110, []),
+            ("Telegraph 2: coil deeper onto rear foot, weapon raised high.", 120, []),
+            ("Telegraph hold: peak windup held so the player can read and react.", 130, []),
+            ("Heavy strike: full extension through target with smear. HIT frame.", 90, ["hit"]),
+            ("Overshoot: heavy follow-through leaning forward past the target.", 100, []),
+            ("Slow recover: drag weapon back and ease toward guard.", 140, []),
         ],
     },
     "hurt": {
@@ -106,6 +164,20 @@ TEMPLATES: Dict[str, dict] = {
             ("Final: resting pose; hold it with a long duration instead of repeating frames.", 600, []),
         ],
     },
+    "power_up": {
+        "description": "Charge/power-up: coil, charge swell, peak release, settle. Does not loop.",
+        "loop": False,
+        "anchor": "bottom",
+        "root_motion": False,
+        "checks": {"silhouette_tolerance": 0.4, "centroid_tolerance": 3.0, "max_changed_ratio": 0.6},
+        "frames": [
+            ("Neutral: grounded stance before gathering energy.", 120, []),
+            ("Coil: crouch slightly and pull limbs inward as charge begins.", 90, []),
+            ("Charge swell: chest/aura expands outward and upward, silhouette swells.", 110, []),
+            ("Peak release: maximum lift and flare at energy burst.", 130, ["peak"]),
+            ("Settle: aura subsides, shoulders drop back into energized idle.", 120, []),
+        ],
+    },
 }
 
 
@@ -130,7 +202,7 @@ STYLE_HELP = {
     "sketch": "rough key poses only, slow timing, relaxed checks; approve the motion before polishing",
     "limited": "few frames and holds, retro feel; no in-betweens",
     "smooth": "key poses plus in-between frames, eased timing, overlapping action",
-    "snappy": "punchy game feel: fast frames, long hit-stop on impact, anticipation and smear",
+    "snappy": "punchy game feel: key poses plus snappy in-betweens, fast frames, hit-stop on events, anticipation and smear",
 }
 
 _COMMANDS = (
@@ -138,6 +210,32 @@ _COMMANDS = (
     "#   (see skills/pixelsmith/references/patch-format.md)\n"
     "# Inspect coordinates with: pixelsmith show <master.pgrid> --region X,Y,W,H\n"
 )
+
+
+def _distribute_inbetweens(
+    keys: List[tuple],
+    gap_indices: List[tuple[int, int]],
+    total_in: int,
+    style: str,
+) -> List[int]:
+    """Distribute `total_in` in-betweens across `gap_indices` proportionally, hitting exact count."""
+    g = len(gap_indices)
+    if total_in <= 0 or g == 0:
+        return [0] * g
+    weights: List[float] = []
+    for i, nxt in gap_indices:
+        w = float(min(keys[i][1], 180) + min(keys[nxt][1], 180))
+        if style == "snappy" and (keys[i][2] or keys[nxt][2]):
+            w *= 0.5
+        weights.append(w)
+    base = total_in // g
+    rem = total_in % g
+    counts = [base] * g
+    if rem > 0:
+        ranked = sorted(range(g), key=lambda idx: (-weights[idx], idx))
+        for idx in ranked[:rem]:
+            counts[idx] += 1
+    return counts
 
 
 def scaffold(
@@ -152,37 +250,54 @@ def scaffold(
     playback: Optional[str] = None,
     fps: Optional[int] = None,
     anchor: Optional[str] = None,
+    *,
+    role: Optional[str] = None,
+    with_contracts: bool = False,
 ) -> dict:
     """Write spec.json and patch stubs into out_dir. Returns the spec dict.
 
-    style: sketch | limited | smooth | snappy (see STYLE_HELP). Only `smooth` inserts in-between frames.
+    style: sketch | limited | smooth | snappy (see STYLE_HELP). `smooth` and `snappy` insert in-betweens.
     playback: loop | once | pingpong (default: the template's own).
     """
     if style not in STYLE_HELP:
         raise ValueError(f"unknown style {style!r}; choose from: {', '.join(STYLE_HELP)}")
     if playback not in (None, "loop", "once", "pingpong"):
         raise ValueError(f"playback must be loop, once or pingpong (got {playback!r})")
-    if inbetweens not in (None, 0) and style != "smooth":
-        raise ValueError("in-between frames are only scaffolded for the 'smooth' style")
-    n_between = (1 if inbetweens is None else inbetweens) if style == "smooth" else 0
-    if n_between < 0 or n_between > 3:
+    if inbetweens not in (None, 0) and style not in ("smooth", "snappy"):
+        raise ValueError("in-between frames are only scaffolded for 'smooth' or 'snappy' styles")
+    if inbetweens is not None and (inbetweens < 0 or inbetweens > 3):
         raise ValueError("inbetweens must be between 0 and 3")
+    if frames is not None and frames < 1:
+        raise ValueError("frames must be at least 1")
 
     if template == "custom":
-        n = frames or 4
+        if style in ("sketch", "limited") or inbetweens == 0:
+            n_keys = frames or 4
+        else:
+            n_keys = min(4, frames) if frames is not None else 4
+        raw_key_poses = [(f"Frame {i}: describe what changes here.", 100, []) for i in range(n_keys)]
         tpl = {
             "loop": True,
             "anchor": "bottom",
             "root_motion": False,
             "checks": {},
-            "frames": [(f"Frame {i}: describe what changes here.", 100, []) for i in range(n)],
+            "frames": raw_key_poses,
         }
     elif template in TEMPLATES:
         tpl = TEMPLATES[template]
-        if frames is not None and frames != len(tpl["frames"]):
-            raise ValueError(
-                f"template {template!r} has a fixed {len(tpl['frames'])} key frames; use --template custom for {frames}"
-            )
+        raw_key_poses = list(tpl["frames"])
+        n_keys = len(raw_key_poses)
+        if frames is not None:
+            if style in ("smooth", "snappy") and frames < n_keys:
+                raise ValueError(
+                    f"template {template!r} requires at least {n_keys} key poses for {style!r} style (got {frames})"
+                )
+            if style in ("sketch", "limited") and frames < n_keys:
+                if frames == 1:
+                    raw_key_poses = [raw_key_poses[0]]
+                else:
+                    picks = [round(idx * (n_keys - 1) / (frames - 1)) for idx in range(frames)]
+                    raw_key_poses = [raw_key_poses[idx] for idx in picks]
     else:
         raise ValueError(f"unknown template {template!r}; choose from: {', '.join(list_templates())}")
 
@@ -200,9 +315,34 @@ def scaffold(
             f"note: master and out are on different drives; wrote absolute master path {rel_master} in spec.json\n"
         )
 
-    keys = [(note, _style_duration(style, dur, bool(events)), events) for note, dur, events in tpl["frames"]]
+    keys = [(note, _style_duration(style, dur, bool(events)), events) for note, dur, events in raw_key_poses]
     if style == "snappy" and len(keys) >= 4 and len({d for _, d, _ in keys}) == 1:
         keys[0] = (keys[0][0], keys[0][1] + 20, keys[0][2])
+
+    gap_indices = [
+        (i, i + 1 if i + 1 < len(keys) else 0)
+        for i in range(len(keys))
+        if (i + 1 < len(keys)) or (cyclic and len(keys) > 1)
+    ]
+    if frames is not None:
+        if template == "custom" and (style in ("sketch", "limited") or inbetweens == 0):
+            gap_counts = [0] * len(gap_indices)
+        else:
+            gap_counts = _distribute_inbetweens(keys, gap_indices, max(0, frames - len(keys)), style)
+    elif style in ("smooth", "snappy"):
+        if inbetweens is not None:
+            gap_counts = [inbetweens] * len(gap_indices)
+        else:
+            role_norm = (role or "").strip().lower()
+            if template == "attack" and role_norm in ("enemy", "enemy_sprite", "boss"):
+                target_min = 16
+            else:
+                target_min = PRODUCTION_MIN_FRAMES.get(template, 12)
+            gap_counts = _distribute_inbetweens(keys, gap_indices, max(0, target_min - len(keys)), style)
+    else:
+        gap_counts = [0] * len(gap_indices)
+    gap_map = {i: (nxt, cnt) for (i, nxt), cnt in zip(gap_indices, gap_counts)}
+
     spec_frames: List[dict] = []
 
     def write_stub(patch_name: str, header: str, extra: str = "") -> None:
@@ -224,14 +364,16 @@ def scaffold(
             )
         spec_frames.append(entry)
 
-        nxt = i + 1 if i + 1 < len(keys) else (0 if cyclic else None)
-        if nxt is None or n_between == 0:
+        if i not in gap_map:
+            continue
+        nxt, n_gap = gap_map[i]
+        if n_gap <= 0:
             continue
         gap_ms = 0.55 * (dur + keys[nxt][1]) / 2.0
-        for j in range(1, n_between + 1):
+        for j in range(1, n_gap + 1):
             bid = f"{fid}_{j}"
             note_b = (
-                f"In-between of f{i} and f{nxt}: about {j}/{n_between + 1} of the way from f{i} toward f{nxt}."
+                f"In-between of f{i} and f{nxt}: about {j}/{n_gap + 1} of the way from f{i} toward f{nxt}."
             )
             spec_frames.append(
                 {
@@ -254,7 +396,9 @@ def scaffold(
             )
 
     checks = dict(tpl["checks"])
-    if style == "smooth" and not loop and len(spec_frames) < 6:
+    if style in ("smooth", "snappy") and ((frames is None and inbetweens is None) or len(spec_frames) >= 12):
+        checks["min_frames"] = max(12, len(spec_frames))
+    elif style == "smooth" and not loop and len(spec_frames) < 6:
         checks.setdefault("min_frames", len(spec_frames))
     if fps is not None:
         if fps <= 0:
@@ -278,7 +422,28 @@ def scaffold(
     }
     if pingpong:
         spec["direction"] = "pingpong"
-    (out / "spec.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+    spec_path = out / "spec.json"
+    spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+
+    if with_contracts:
+        from .anim import load_spec
+        from .choreo import ACTION_CLASSES, init_choreography
+
+        sp_obj = load_spec(str(spec_path))
+        action_cls = template if template in ACTION_CLASSES else ("slash" if template == "attack" else "custom")
+        choreo_plan = init_choreography(
+            spec=sp_obj,
+            anatomy_rel=sp_obj.anatomy or "body",
+            action_class=action_cls,
+        )
+        (out / "choreography.json").write_text(json.dumps(choreo_plan, indent=2) + "\n", encoding="utf-8")
+        mp_preset = template if template in MOTION_LAYER_PROFILES else None
+        motion_plan = init_motion_plan_for_spec(sp_obj, preset=mp_preset)
+        (out / "motion_plan.json").write_text(json.dumps(motion_plan, indent=2) + "\n", encoding="utf-8")
+        spec["choreography"] = "choreography.json"
+        spec["motion_plan"] = "motion_plan.json"
+        spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+
     return spec
 
 
@@ -304,12 +469,33 @@ MOTION_LAYER_PROFILES: dict[str, dict] = {
         "squash_peak": 1.08,
         "squash_dip": 0.92,
     },
+    "jump": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 14.0, "zeta_rel": 0.16, "zeta_drag": 0.16, "gain": 2.2, "max_disp_px": 2},
+        "squash_peak": 1.10,
+        "squash_dip": 0.90,
+    },
     "attack": {
         "execution_profile": "character_action",
         "motion_layers": ["primary", "secondary_follow_through"],
         "spring": {"omega0": 15.0, "zeta_rel": 0.14, "zeta_drag": 0.14, "gain": 2.2, "max_disp_px": 2},
         "squash_peak": 1.08,
         "squash_dip": 0.92,
+    },
+    "attack_hero": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 16.0, "zeta_rel": 0.13, "zeta_drag": 0.13, "gain": 2.4, "max_disp_px": 2},
+        "squash_peak": 1.08,
+        "squash_dip": 0.92,
+    },
+    "attack_enemy": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through"],
+        "spring": {"omega0": 12.0, "zeta_rel": 0.18, "zeta_drag": 0.18, "gain": 2.0, "max_disp_px": 2},
+        "squash_peak": 1.09,
+        "squash_dip": 0.91,
     },
     "hurt": {
         "execution_profile": "character_action",
@@ -323,6 +509,13 @@ MOTION_LAYER_PROFILES: dict[str, dict] = {
         "motion_layers": ["primary", "secondary_follow_through"],
         "spring": {"omega0": 9.0, "zeta_rel": 0.35, "zeta_drag": 0.30, "gain": 1.5, "max_disp_px": 2},
         "squash_peak": 1.0,
+        "squash_dip": 0.92,
+    },
+    "power_up": {
+        "execution_profile": "character_action",
+        "motion_layers": ["primary", "secondary_follow_through", "micro_detail"],
+        "spring": {"omega0": 15.0, "zeta_rel": 0.15, "zeta_drag": 0.15, "gain": 2.1, "max_disp_px": 2},
+        "squash_peak": 1.10,
         "squash_dip": 0.92,
     },
     "custom": {
@@ -351,8 +544,23 @@ def init_motion_plan_for_spec(
     p_key = preset if preset in MOTION_LAYER_PROFILES else None
     if p_key is None:
         nm_low = spec.name.lower()
-        for cand in ("idle", "walk", "run", "attack", "hurt", "death"):
-            if cand in nm_low or (cand == "attack" and ("slash" in nm_low or "strike" in nm_low)):
+        for cand in (
+            "attack_hero",
+            "attack_enemy",
+            "power_up",
+            "jump",
+            "idle",
+            "walk",
+            "run",
+            "attack",
+            "hurt",
+            "death",
+        ):
+            if (
+                cand in nm_low
+                or (cand == "attack" and ("slash" in nm_low or "strike" in nm_low))
+                or (cand == "power_up" and ("powerup" in nm_low or "power-up" in nm_low))
+            ):
                 p_key = cand
                 break
     p_key = p_key or "custom"
@@ -391,7 +599,7 @@ def init_motion_plan_for_spec(
 
         # Collect event triggers respecting cyclic vs one-shot contract
         spring_evs: list[dict] = []
-        if not spec.loop and p_key in ("attack", "hurt"):
+        if not spec.loop and p_key in ("attack", "attack_hero", "attack_enemy", "hurt", "jump", "power_up"):
             seen_ev: set[str] = set()
             for fs in spec.frames:
                 for ev in (fs.events or ()):

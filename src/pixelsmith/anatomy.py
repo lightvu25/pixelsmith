@@ -92,7 +92,7 @@ _ANAT_TOP_REQ = {"schema", "master", "parts_grid", "handedness", "parts", "joint
 _ANAT_TOP_OPT = {"groups", "overlaps", "separations", "occlusions", "cavities"}
 _ANAT_GROUP_KEYS = {"members"}
 _ANAT_PART_REQ = {"parent", "topology", "connectivity"}
-_ANAT_PART_OPT = {"mirror_of", "is_attachment_unit", "area_tolerance", "forbidden_contacts", "allowed_contacts"}
+_ANAT_PART_OPT = {"mirror_of", "is_attachment_unit", "area_tolerance", "forbidden_contacts", "allowed_contacts", "ephemeral_vfx"}
 _ANAT_JOINT_REQ = {"child", "connectivity", "min_contact_edges"}
 _ANAT_JOINT_OPT = {"anchor_box", "allowed_contact", "pin_policy"}
 _ANAT_PIN_REQ = {"mode"}
@@ -526,6 +526,7 @@ class PartDef:
     area_tolerance: Optional[float]
     forbidden_contacts: Tuple[str, ...]
     allowed_contacts: Tuple[str, ...]
+    ephemeral_vfx: bool = False
 
 
 @dataclass(frozen=True)
@@ -785,6 +786,15 @@ def load_anatomy(
         if not isinstance(is_att, bool):
             raise AnatomyError(f"invalid-field-type: parts.{pid}.is_attachment_unit", code="invalid-field-type")
 
+        eph_vfx = pobj.get("ephemeral_vfx", False)
+        if not isinstance(eph_vfx, bool):
+            raise AnatomyError(f"invalid-field-type: parts.{pid}.ephemeral_vfx", code="invalid-field-type")
+        if eph_vfx and parent is not None:
+            raise AnatomyError(
+                f"invalid-spec-field: parts.{pid}.ephemeral_vfx=true requires parent=null",
+                code="invalid-spec-field",
+            )
+
         conn = pobj["connectivity"]
         if not is_int_strict(conn) or conn not in (4, 8):
             raise AnatomyError(f"invalid-field-type: parts.{pid}.connectivity={conn!r}", code="invalid-field-type")
@@ -845,6 +855,7 @@ def load_anatomy(
             area_tolerance=area_tol,
             forbidden_contacts=tuple(forb_raw),
             allowed_contacts=tuple(allow_raw),
+            ephemeral_vfx=eph_vfx,
         )
 
     # Parent DAG acyclicity check
@@ -956,6 +967,7 @@ def load_anatomy(
         v_allow = set().union(*(_expand_local_ref(r, "allow") for r in vdef.allowed_contacts)) if vdef.allowed_contacts else set()
         if (
             udef.is_attachment_unit != vdef.is_attachment_unit
+            or udef.ephemeral_vfx != vdef.ephemeral_vfx
             or udef.connectivity != vdef.connectivity
             or udef.topology_mode != vdef.topology_mode
             or udef.max_components != vdef.max_components
@@ -1368,6 +1380,7 @@ class M1FrameState:
     is_direct_grid: bool = False
     patch_warnings: List[Dict[str, Any]] = field(default_factory=list)
     lineage: Optional[Any] = None
+    rotations: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def width(self) -> int:
@@ -1453,6 +1466,7 @@ def inherit_m1_state(base: M1FrameState, base_id: str) -> M1FrameState:
         base_id=base_id,
         is_direct_grid=False,
         lineage=base.lineage.inherit() if base.lineage is not None else None,
+        rotations={k: v.copy() for k, v in base.rotations.items()},
     )
 
 
@@ -1684,6 +1698,7 @@ def connected_components_mask(mask: np.ndarray, conn: int) -> List[List[Tuple[in
 # ---------------------------------------------------------------------------
 
 _INT = r"(-?\d+)"
+_NUM = r"(-?\d+(?:\.\d+)?)"
 _SEP = r"\s*,\s*"
 _ID = r"([A-Za-z0-9_.\-]+)"
 _RE_AT = re.compile(rf"^at\s+{_INT}{_SEP}{_INT}(.*)$")
@@ -1698,6 +1713,8 @@ _RE_OWN = re.compile(rf"^own\s+{_ID}(.*)$")
 _RE_LAYER = re.compile(r"^layer\s+(\S+)(.*)$")
 _RE_MOVE_PART = re.compile(rf"^move_part\s+{_ID}\s+by\s+{_INT}{_SEP}{_INT}(.*)$")
 _RE_MOVE_SEG = re.compile(rf"^move_segment\s+{_ID}\s+by\s+{_INT}{_SEP}{_INT}(.*)$")
+_RE_ROTATE_PART = re.compile(rf"^rotate_part\s+{_ID}\s+by\s+{_NUM}(.*)$")
+_RE_ROTATE_SEG = re.compile(rf"^rotate_segment\b(.*)$")
 _RE_RESTORE = re.compile(rf"^restore\s+{_ID}\s+from\s+{_ID}(.*)$")
 _RE_RESTORE_IN = re.compile(rf"^\s*in\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}\s*$")
 _RE_EXPOSE = re.compile(rf"^expose\s+{_INT}{_SEP}{_INT}{_SEP}{_INT}{_SEP}{_INT}(.*)$")
@@ -1748,6 +1765,10 @@ def apply_m1_patch(
     *,
     op_table: Optional[Any] = None,
     source_file: str = "patch",
+    rotate_collision_policy: Optional[str] = None,
+    rotate_bounds_policy: str = "clip",
+    rotate_permitted_occluded: Sequence[str] = (),
+    rotate_stats_out: Optional[Dict[str, int]] = None,
 ) -> M1PatchResult:
     st = inherit_m1_state(base_state, base_state.base_id or "master")
     lin = st.lineage if op_table is not None else None
@@ -1781,7 +1802,10 @@ def apply_m1_patch(
             st.prov[y, x] = PROV_EMPTY
             st.origin_coord[y, x] = (-1, -1)
             if p_old >= 0:
-                st.rigid[anat.part_names[p_old]] = False
+                old_name_clr = anat.part_names[p_old]
+                st.rigid[old_name_clr] = False
+                if old_name_clr in st.rotations:
+                    st.rotations[old_name_clr].canonical_base_dirty = True
             if c_old >= 0:
                 st.vacated_coords.add((x, y))
                 st.vacated_exposed.discard((x, y))
@@ -1801,6 +1825,8 @@ def apply_m1_patch(
                 st.prov[y, x] = PROV_NEWLY_PAINTED
                 st.origin_coord[y, x] = (-1, -1)
                 st.rigid[uname] = False
+                if uname in st.rotations:
+                    st.rotations[uname].canonical_base_dirty = True
                 if c_old == TRANSPARENT:
                     stack = st.history_under.get((x, y))
                     if stack and stack[-1] == st.sigma[uname]:
@@ -1822,6 +1848,8 @@ def apply_m1_patch(
         old_name = anat.part_names[p_old]
         if active_own is None or active_own == p_old:
             # In-place same-part recolor: preserves P, prov, origin_coord, history_under, T, rigid!
+            if old_name in st.rotations:
+                st.rotations[old_name].canonical_base_dirty = True
             if col != c_old and st.rigid[old_name]:
                 u0 = st.sigma[old_name]
                 q0x, q0y = st.transforms[old_name].inverse_point(x, y)
@@ -1843,6 +1871,10 @@ def apply_m1_patch(
             st.origin_coord[y, x] = (-1, -1)
             st.rigid[old_name] = False
             st.rigid[new_name] = False
+            if old_name in st.rotations:
+                st.rotations[old_name].canonical_base_dirty = True
+            if new_name in st.rotations:
+                st.rotations[new_name].canonical_base_dirty = True
             if trace_acc is not None:
                 trace_acc.append((x, y, col, active_own, False))
 
@@ -1858,12 +1890,50 @@ def apply_m1_patch(
                 }
             )
 
+    def _record_paint_trace(
+        op_kind: str,
+        cmd_str: str,
+        t_acc: Optional[List[Tuple[int, int, int, int, bool]]],
+        lineno: int,
+    ) -> None:
+        if lin is not None and op_table is not None and t_acc:
+            own_name = anat.part_names[active_own] if active_own is not None else None
+            is_vfx = bool(own_name is not None and anat.parts[own_name].ephemeral_vfx)
+            oid = op_table.record(
+                frame_id=cur_frame_id,
+                source_file=source_file,
+                line_no=lineno,
+                op_kind="vfx_smear" if is_vfx else op_kind,
+                canonical_cmd=cmd_str,
+                part=own_name,
+                affected_px=len(t_acc),
+            )
+            lin.apply_paint_cells(t_acc, oid, vfx_smear=is_vfx)
+
     while i < len(lines):
         lineno = i + 1
         raw = lines[i].rstrip("\r")
         cmd = raw.split("#", 1)[0].strip()
         i += 1
         if not cmd:
+            continue
+
+        from .vfx_ops import apply_m1_vfx, is_vfx_command, parse_vfx_command
+
+        if is_vfx_command(cmd):
+            parsed = parse_vfx_command(cmd, n_pal, lineno)
+            apply_m1_vfx(
+                st,
+                anat,
+                parsed,
+                lineno=lineno,
+                op_table=op_table,
+                cur_frame_id=cur_frame_id,
+                source_file=source_file,
+                active_own=active_own,
+                canonical_cmd=cmd,
+            )
+            commands += 1
             continue
 
         m = _RE_LAYER.match(cmd)
@@ -1873,6 +1943,10 @@ def apply_m1_patch(
         m = _RE_MOVE_SEG.match(cmd)
         if m:
             raise _perr(lineno, "move-segment-in-flat-mode", "'move_segment' is only valid when layers.json is configured")
+
+        m = _RE_ROTATE_SEG.match(cmd)
+        if m:
+            raise _perr(lineno, "rotate-segment-in-flat-mode", "'rotate_segment' is only valid when layers.json is configured")
 
         m = _RE_OWN.match(cmd)
         if m:
@@ -1908,14 +1982,7 @@ def apply_m1_patch(
             u_acc: List[Tuple[int, int]] = []
             t_acc: Optional[List[Tuple[int, int, int, int, bool]]] = [] if lin is not None else None
             _paint_cell(x, y, col, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="set", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("set", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1939,14 +2006,7 @@ def apply_m1_patch(
             for py in range(y, y + bh):
                 for px in range(x, x + bw):
                     _paint_cell(px, py, col, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="fill", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("fill", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -1995,14 +2055,7 @@ def apply_m1_patch(
                     bv = int(block[dy_r, dx_r])
                     if bv >= 0:  # '.' (-1) and '~' (-2) are strict no-ops on 'at'
                         _paint_cell(x + dx_r, y + dy_r, bv, u_acc, lineno, t_acc)
-            if lin is not None and op_table is not None and t_acc:
-                oid = op_table.record(
-                    frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
-                    op_kind="at", canonical_cmd=cmd,
-                    part=anat.part_names[active_own] if active_own is not None else None,
-                    affected_px=len(t_acc),
-                )
-                lin.apply_paint_cells(t_acc, oid)
+            _record_paint_trace("at", cmd, t_acc, lineno)
             _emit_unowned_warn(u_acc, lineno)
             commands += 1
             continue
@@ -2026,20 +2079,24 @@ def apply_m1_patch(
                     st.prov[py, px] = PROV_EMPTY
                     st.origin_coord[py, px] = (-1, -1)
                     if po >= 0:
-                        st.rigid[anat.part_names[po]] = False
+                        pname = anat.part_names[po]
+                        st.rigid[pname] = False
+                        if pname in st.rotations:
+                            st.rotations[pname].canonical_base_dirty = True
                     st.vacated_coords.add((px, py))
                     st.vacated_exposed.discard((px, py))
             else:
                 st.grid.data[mask] = cb
-                if cb != ca:
-                    for py, px in zip(ys.tolist(), xs.tolist()):
-                        po = int(st.part_grid[py, px])
-                        if po >= 0:
-                            pname = anat.part_names[po]
-                            if st.rigid[pname]:
-                                q0x, q0y = st.transforms[pname].inverse_point(px, py)
-                                if 0 <= q0x < w and 0 <= q0y < h:
-                                    st.color_rev[st.sigma[pname]][q0y, q0x] += 1
+                for py, px in zip(ys.tolist(), xs.tolist()):
+                    po = int(st.part_grid[py, px])
+                    if po >= 0:
+                        pname = anat.part_names[po]
+                        if pname in st.rotations:
+                            st.rotations[pname].canonical_base_dirty = True
+                        if cb != ca and st.rigid[pname]:
+                            q0x, q0y = st.transforms[pname].inverse_point(px, py)
+                            if 0 <= q0x < w and 0 <= q0y < h:
+                                st.color_rev[st.sigma[pname]][q0y, q0x] += 1
             if lin is not None and op_table is not None:
                 oid = op_table.record(
                     frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
@@ -2089,6 +2146,7 @@ def apply_m1_patch(
             st.vacated_coords = new_vac
             st.vacated_exposed = new_exp
             st.transforms = {k: tr.translate(dx, dy) for k, tr in st.transforms.items()}
+            st.rotations = {k: rec.translate(dx, dy) for k, rec in st.rotations.items()}
             if lin is not None and op_table is not None:
                 oid = op_table.record(
                     frame_id=cur_frame_id, source_file=source_file, line_no=lineno,
@@ -2117,11 +2175,14 @@ def apply_m1_patch(
             new_T: Dict[str, Affine2D] = {}
             new_sigma: Dict[str, str] = {}
             new_rigid: Dict[str, bool] = {}
+            new_rot: Dict[str, Any] = {}
             for pname in anat.part_names:
                 src_p = anat.mirror_name(pname)
                 new_T[pname] = st.transforms[src_p].flip_x(w)
                 new_sigma[pname] = st.sigma[src_p]
                 new_rigid[pname] = st.rigid[src_p]
+                if src_p in st.rotations:
+                    new_rot[pname] = st.rotations[src_p].flip_x(w)
             st.grid.data = new_c
             st.part_grid = new_p
             st.prov = new_prov
@@ -2132,6 +2193,7 @@ def apply_m1_patch(
             st.transforms = new_T
             st.sigma = new_sigma
             st.rigid = new_rigid
+            st.rotations = new_rot
             st.s_canvas = -st.s_canvas
             if lin is not None and op_table is not None:
                 oid = op_table.record(
@@ -2204,6 +2266,7 @@ def apply_m1_patch(
                 new_vac.add((sx, sy))
                 new_exp.discard((sx, sy))
 
+            displaced_parts_mv: Set[str] = set()
             for sx, sy, c, p_idx, ox, oy in lifted_coords:
                 tx, ty = sx + dx, sy + dy
                 c_dest_old = int(new_c[ty, tx])
@@ -2211,6 +2274,7 @@ def apply_m1_patch(
                 if c_dest_old >= 0 and p_dest_old >= 0 and p_dest_old != p_idx:
                     vname = anat.part_names[p_dest_old]
                     new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                    displaced_parts_mv.add(vname)
                 elif c_dest_old >= 0 and p_dest_old == p_idx and p_idx >= 0:
                     new_rigid[anat.part_names[p_idx]] = False
                 new_c[ty, tx] = c
@@ -2220,14 +2284,25 @@ def apply_m1_patch(
                 new_vac.discard((tx, ty))
                 new_exp.discard((tx, ty))
 
+            for vname in displaced_parts_mv:
+                if vname in st.rotations:
+                    st.rotations[vname].canonical_base_dirty = True
+
             for pidx in owners_moved:
                 pname = anat.part_names[pidx]
                 if whole_part[pidx]:
                     new_T[pname] = new_T[pname].translate(dx, dy)
                     if buried_pre[pidx]:
                         new_rigid[pname] = False
+                    if pname in st.rotations:
+                        if new_rigid[pname]:
+                            st.rotations[pname] = st.rotations[pname].translate(dx, dy)
+                        else:
+                            st.rotations[pname].canonical_base_dirty = True
                 else:
                     new_rigid[pname] = False
+                    if pname in st.rotations:
+                        st.rotations[pname].canonical_base_dirty = True
                     if anat.parts[pname].is_attachment_unit:
                         st.patch_warnings.append(
                             {
@@ -2335,6 +2410,8 @@ def apply_m1_patch(
                     if p_old >= 0 and p_old != target_idx:
                         vname = anat.part_names[p_old]
                         st.history_under.setdefault((dx_t, dy_t), []).append(st.sigma[vname])
+                        if vname in st.rotations:
+                            st.rotations[vname].canonical_base_dirty = True
                 else:
                     # MIN-04: vacated cell -> OCCUPIED, pop ONE matching top_0 iff top_0 == sigma[tname]
                     stack = st.history_under.get((dx_t, dy_t))
@@ -2349,6 +2426,8 @@ def apply_m1_patch(
                 st.vacated_coords.discard((dx_t, dy_t))
                 st.vacated_exposed.discard((dx_t, dy_t))
             st.rigid[tname] = False
+            if tname in st.rotations:
+                st.rotations[tname].canonical_base_dirty = True
             if lin is not None and op_table is not None:
                 pairs = [(x + rx_r, y + ry_r, x2 + rx_r, y2 + ry_r, target_idx) for rx_r, ry_r, _c, _pi in src_cells]
                 oid = op_table.record(
@@ -2475,6 +2554,7 @@ def apply_m1_patch(
             self_collision = {pid: False for pid in lifted_by_part}
 
             written_src_pts: List[Tuple[int, int]] = []
+            displaced_parts_mp: Set[str] = set()
             for pid, pts in lifted_by_part.items():
                 pidx = anat.part_to_idx[pid]
                 for px, py in pts:
@@ -2493,6 +2573,7 @@ def apply_m1_patch(
                             if p_dest_old != pidx:
                                 vname = anat.part_names[p_dest_old]
                                 new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                                displaced_parts_mp.add(vname)
                             else:
                                 self_collision[pid] = True
                     new_c[ty, tx] = c_val
@@ -2504,6 +2585,10 @@ def apply_m1_patch(
                     written_count[pid] += 1
                     written_src_pts.append((px, py))
 
+            for vname in displaced_parts_mp:
+                if vname in st.rotations:
+                    st.rotations[vname].canonical_base_dirty = True
+
             for pid, pts in lifted_by_part.items():
                 full_lift = len(pts) == total_px_pre[pid]
                 if full_lift:
@@ -2511,8 +2596,15 @@ def apply_m1_patch(
                         new_T[pid] = new_T[pid].translate(dx, dy)
                     if skipped_count[pid] > 0 or self_collision[pid] or buried_pre[pid]:
                         new_rigid[pid] = False
+                    if pid in st.rotations:
+                        if skipped_count[pid] == 0 and not self_collision[pid]:
+                            st.rotations[pid] = st.rotations[pid].translate(dx, dy)
+                        else:
+                            st.rotations[pid].canonical_base_dirty = True
                 else:
                     new_rigid[pid] = False
+                    if pid in st.rotations:
+                        st.rotations[pid].canonical_base_dirty = True
 
             st.grid.data = new_c
             st.part_grid = new_p
@@ -2530,6 +2622,316 @@ def apply_m1_patch(
                     affected_px=len(written_src_pts),
                 )
                 lin.apply_move_cells(list(all_lifted), dx, dy, oid, written_src=written_src_pts)
+            commands += 1
+            continue
+
+        m = _RE_ROTATE_PART.match(cmd)
+        if m:
+            from .provenance import (
+                LINEAGE_EMPTY,
+                LINEAGE_LOCAL_DEFORM,
+                LINEAGE_PATCH_PAINT,
+            )
+            from .rotate import (
+                RotationRecord,
+                count_rotated_clipped_pixels,
+                parse_rotate_cmd_suffix,
+                pick_seam_fill_color,
+                resolve_joint_pivot,
+                rotate_indexed_mask_with_map,
+                rotate_point,
+                weld_rotated_joint_seam,
+            )
+
+            root_part, deg = m.group(1), float(m.group(2))
+            if root_part not in anat.part_to_idx:
+                raise _perr(lineno, "unknown-part-in-patch", f"unknown part {root_part!r}")
+            around_xy, pivot_joint, wc_opt, over, under = parse_rotate_cmd_suffix(
+                m.group(3), lineno, allow_children_flags=True
+            )
+            if pivot_joint is not None and pivot_joint not in anat.joints:
+                raise _perr(lineno, "unknown-joint-in-patch", f"unknown joint {pivot_joint!r}")
+            if abs(deg) <= 1e-9:
+                commands += 1
+                continue
+            has_wc = bool(wc_opt)
+            eff_col = rotate_collision_policy if rotate_collision_policy is not None else ("over" if over else "under")
+            perm_set = set(rotate_permitted_occluded)
+
+            if around_xy is not None:
+                pivot_xy = around_xy
+            elif pivot_joint is not None:
+                pivot_xy = resolve_joint_pivot(anat, pivot_joint, state=st)
+            else:
+                j0 = anat.joint_by_child.get(st.sigma[root_part])
+                if j0 is not None:
+                    pivot_xy = resolve_joint_pivot(anat, j0.id, state=st)
+                else:
+                    rmask = st.part_grid == anat.part_to_idx[root_part]
+                    if rmask.any():
+                        rys, rxs = np.nonzero(rmask)
+                        pivot_xy = (float(rxs.mean()), float(rys.mean()))
+                    else:
+                        pivot_xy = (w / 2.0 - 0.5, h / 2.0 - 0.5)
+
+            lifted_parts: List[str] = []
+
+            def _gather_rot_parts(pid: str, direct_target: bool) -> None:
+                pidx_g = anat.part_to_idx[pid]
+                has_px = bool((st.part_grid == pidx_g).any()) or (pid in st.rotations)
+                if not direct_target:
+                    j_c = anat.joint_by_child.get(st.sigma[pid])
+                    if j_c is not None and j_c.pin_policy.mode == "whole_unit" and _match_frame(j_c.pin_policy.frames, cur_frame_id, False):
+                        return
+                if has_px:
+                    lifted_parts.append(pid)
+                if has_wc and (direct_target or has_px):
+                    for ch in anat.children_by_part.get(pid, ()):
+                        _gather_rot_parts(ch, direct_target=False)
+
+            _gather_rot_parts(root_part, direct_target=True)
+            if not lifted_parts:
+                commands += 1
+                continue
+
+            all_lifted_mask = np.zeros((h, w), dtype=bool)
+            for pid in lifted_parts:
+                all_lifted_mask |= st.part_grid == anat.part_to_idx[pid]
+            if not all_lifted_mask.any():
+                commands += 1
+                continue
+
+            non_lifted_occupied = (st.grid.data >= 0) & (~all_lifted_mask)
+            lin_cur = st.lineage
+
+            new_c = st.grid.data.copy()
+            new_p = st.part_grid.copy()
+            new_prov = st.prov.copy()
+            new_orig = st.origin_coord.copy()
+            new_hist = copy.deepcopy(st.history_under)
+            new_vac = set(st.vacated_coords)
+            new_exp = set(st.vacated_exposed)
+            new_rigid = dict(st.rigid)
+            new_rot = {k: v.copy() for k, v in st.rotations.items()}
+
+            ly_all, lx_all = np.nonzero(all_lifted_mask)
+            lifted_coords_all = [(int(px_i), int(py_i)) for py_i, px_i in zip(ly_all.tolist(), lx_all.tolist())]
+            for px_i, py_i in lifted_coords_all:
+                new_c[py_i, px_i] = TRANSPARENT
+                new_p[py_i, px_i] = PART_NONE
+                new_prov[py_i, px_i] = PROV_EMPTY
+                new_orig[py_i, px_i] = (-1, -1)
+                new_vac.add((px_i, py_i))
+                new_exp.discard((px_i, py_i))
+
+            rotated_masks: Dict[str, np.ndarray] = {}
+            all_written_dst_to_src: Dict[Tuple[int, int], Tuple[int, int, int, Optional[Tuple[int, int]], int]] = {}
+            lifted_set = set(lifted_parts)
+            displaced_parts_rot: Set[str] = set()
+            clipped_total = 0
+            occluded_total = 0
+
+            for pid in lifted_parts:
+                pidx = anat.part_to_idx[pid]
+                cur_mask = st.part_grid == pidx
+                if pid in new_rot:
+                    rec = new_rot[pid].copy()
+                    pivot_changed = (
+                        abs(pivot_xy[0] - rec.pivot_xy[0]) > 1e-4
+                        or abs(pivot_xy[1] - rec.pivot_xy[1]) > 1e-4
+                    )
+                    if rec.canonical_base_dirty or pivot_changed:
+                        rec.base_mask = cur_mask.copy()
+                        rec.base_colors = np.where(cur_mask, st.grid.data, TRANSPARENT).astype(np.int16)
+                        rec.base_root_origins = lin_cur.root_origin_xy.copy() if lin_cur is not None else None
+                        rec.base_theta_deg = rec.theta_deg
+                        rec.pivot_xy = (float(pivot_xy[0]), float(pivot_xy[1]))
+                        rec.canonical_base_dirty = False
+                    prev_theta = rec.theta_deg
+                    rec.theta_deg = rec.theta_deg + deg
+                else:
+                    if not cur_mask.any():
+                        continue
+                    base_roots = lin_cur.root_origin_xy.copy() if lin_cur is not None else None
+                    rec = RotationRecord(
+                        theta_deg=deg,
+                        pivot_xy=(float(pivot_xy[0]), float(pivot_xy[1])),
+                        base_colors=np.where(cur_mask, st.grid.data, TRANSPARENT).astype(np.int16),
+                        base_mask=cur_mask.copy(),
+                        canonical_base_dirty=False,
+                        base_theta_deg=0.0,
+                        base_root_origins=base_roots,
+                    )
+                    prev_theta = 0.0
+
+                render_deg = rec.theta_deg - rec.base_theta_deg
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                if rotate_bounds_policy == "error" and clipped_cnt > 0:
+                    from .motion_plan import MotionPlanError
+
+                    raise MotionPlanError(
+                        f"motion-out-of-bounds: rotate_part {pid!r} clipped {clipped_cnt}px at {first_oob} on frame {cur_frame_id!r}",
+                        code="motion-out-of-bounds",
+                    )
+                clipped_total += clipped_cnt
+                out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
+                    rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy
+                )
+
+                # Bounded <=1px joint seam weld against stationary or co-rotated parent
+                par_name = anat.parts[pid].parent
+                if par_name is not None and out_m.any():
+                    par_mask: Optional[np.ndarray] = None
+                    weld_piv = rec.pivot_xy
+                    if par_name not in lifted_set:
+                        par_mask = st.part_grid == anat.part_to_idx[par_name]
+                    elif par_name in rotated_masks:
+                        par_mask = rotated_masks[par_name]
+                        j_ch = anat.joint_by_child.get(st.sigma[pid])
+                        if j_ch is not None:
+                            jp0 = resolve_joint_pivot(anat, j_ch.id, state=st)
+                            weld_piv = rotate_point(jp0[0], jp0[1], deg, rec.pivot_xy)
+                    if par_mask is not None and par_mask.any():
+                        fill_col = pick_seam_fill_color(out_c, out_m, weld_piv)
+                        if fill_col >= 0:
+                            blocked = non_lifted_occupied | (new_p >= 0)
+                            probe = np.where(blocked, 0, out_c).astype(np.int16)
+                            pre_weld_m = out_m.copy()
+                            if weld_rotated_joint_seam(probe, out_m, weld_piv, par_mask, fill_col) > 0:
+                                wy_arr, wx_arr = np.nonzero(out_m & (~pre_weld_m))
+                                for wy_i, wx_i in zip(wy_arr.tolist(), wx_arr.tolist()):
+                                    out_c[wy_i, wx_i] = fill_col
+                                    if dst_to_src:
+                                        near_dst = min(
+                                            dst_to_src.keys(),
+                                            key=lambda pt: (pt[0] - wx_i) ** 2 + (pt[1] - wy_i) ** 2,
+                                        )
+                                        dst_to_src[(wx_i, wy_i)] = dst_to_src[near_dst]
+
+                rotated_masks[pid] = out_m.copy()
+                delta_prev = prev_theta - rec.base_theta_deg
+                canon_pidx = anat.part_to_idx[st.sigma[pid]]
+
+                rys, rxs = np.nonzero(out_m)
+                for ty, tx in zip(rys.tolist(), rxs.tolist()):
+                    c_dest_old = int(new_c[ty, tx])
+                    p_dest_old = int(new_p[ty, tx])
+                    if c_dest_old >= 0:
+                        if eff_col == "forbid":
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate_part {pid!r} collides at ({tx},{ty}) on frame {cur_frame_id!r}",
+                                code="motion-layer-collision",
+                            )
+                        if eff_col == "under":
+                            occluded_total += 1
+                            continue
+                        if perm_set and p_dest_old >= 0 and anat.part_names[p_dest_old] not in perm_set:
+                            from .motion_plan import MotionPlanError
+
+                            raise MotionPlanError(
+                                f"motion-layer-collision: rotate_part {pid!r} overwrites non-permitted {anat.part_names[p_dest_old]!r} at ({tx},{ty})",
+                                code="motion-layer-collision",
+                            )
+                        if p_dest_old >= 0 and p_dest_old != pidx:
+                            vname = anat.part_names[p_dest_old]
+                            new_hist.setdefault((tx, ty), []).append(st.sigma[vname])
+                            displaced_parts_rot.add(vname)
+                    sx, sy = dst_to_src.get((tx, ty), (tx, ty))
+                    new_c[ty, tx] = int(out_c[ty, tx])
+                    new_p[ty, tx] = pidx
+                    new_prov[ty, tx] = PROV_DISPLACED
+                    if abs(delta_prev) <= 1e-9:
+                        ox = int(st.origin_coord[sy, sx, 0])
+                        oy = int(st.origin_coord[sy, sx, 1])
+                        new_orig[ty, tx] = (ox, oy) if ox >= 0 else (sx, sy)
+                    else:
+                        px_prev_f, py_prev_f = rotate_point(sx, sy, delta_prev, rec.pivot_xy)
+                        px_prev = int(math.floor(px_prev_f + 0.5))
+                        py_prev = int(math.floor(py_prev_f + 0.5))
+                        if (
+                            0 <= px_prev < w
+                            and 0 <= py_prev < h
+                            and int(st.part_grid[py_prev, px_prev]) == pidx
+                            and int(st.origin_coord[py_prev, px_prev, 0]) >= 0
+                        ):
+                            new_orig[ty, tx] = st.origin_coord[py_prev, px_prev]
+                        else:
+                            new_orig[ty, tx] = (-1, -1)
+                    new_vac.discard((tx, ty))
+                    new_exp.discard((tx, ty))
+
+                    root_xy: Optional[Tuple[int, int]] = None
+                    if rec.base_root_origins is not None:
+                        rx0 = int(rec.base_root_origins[sy, sx, 0])
+                        ry0 = int(rec.base_root_origins[sy, sx, 1])
+                        if rx0 >= 0:
+                            root_xy = (rx0, ry0)
+                    elif lin_cur is not None:
+                        rx0 = int(lin_cur.root_origin_xy[sy, sx, 0])
+                        ry0 = int(lin_cur.root_origin_xy[sy, sx, 1])
+                        if rx0 >= 0:
+                            root_xy = (rx0, ry0)
+                    all_written_dst_to_src[(tx, ty)] = (sx, sy, pidx, root_xy, canon_pidx)
+
+                new_rigid[pid] = False
+                new_rot[pid] = rec
+
+            for vname in displaced_parts_rot:
+                if vname in new_rot:
+                    new_rot[vname].canonical_base_dirty = True
+
+            if rotate_stats_out is not None:
+                rotate_stats_out["clipped_px"] = rotate_stats_out.get("clipped_px", 0) + clipped_total
+                rotate_stats_out["occluded_px"] = rotate_stats_out.get("occluded_px", 0) + occluded_total
+
+            st.grid.data = new_c
+            st.part_grid = new_p
+            st.prov = new_prov
+            st.origin_coord = new_orig
+            st.history_under = new_hist
+            st.vacated_coords = new_vac
+            st.vacated_exposed = new_exp
+            st.rigid = new_rigid
+            st.rotations = new_rot
+
+            if lin_cur is not None or op_table is not None:
+                oid = 0
+                if op_table is not None:
+                    oid = op_table.record(
+                        frame_id=cur_frame_id,
+                        source_file=source_file,
+                        line_no=lineno,
+                        op_kind="rotate_part",
+                        canonical_cmd=cmd,
+                        part=root_part,
+                        affected_px=len(all_written_dst_to_src),
+                        params={"theta_deg": new_rot[root_part].theta_deg if root_part in new_rot else deg, "pivot_xy": list(pivot_xy)},
+                    )
+                elif lin_cur is not None:
+                    oid = int(lin_cur.op_id_grid.max()) + 1
+                if lin_cur is not None:
+                    oid_u = np.uint32(oid)
+                    for lx_i, ly_i in lifted_coords_all:
+                        lin_cur.lineage_class[ly_i, lx_i] = LINEAGE_EMPTY
+                        lin_cur.op_id_grid[ly_i, lx_i] = oid_u
+                        lin_cur.root_origin_xy[ly_i, lx_i] = (-1, -1)
+                        lin_cur.root_origin_part[ly_i, lx_i] = -1
+                        lin_cur.root_origin_layer[ly_i, lx_i] = -1
+                        lin_cur.hop_count[ly_i, lx_i] = 0
+                        lin_cur.revealed_by_op_id[ly_i, lx_i] = 0
+                    for (tx, ty), (_sx, _sy, pidx_w, root_xy, canon_pidx) in all_written_dst_to_src.items():
+                        lin_cur.op_id_grid[ty, tx] = oid_u
+                        if root_xy is not None:
+                            lin_cur.lineage_class[ty, tx] = LINEAGE_LOCAL_DEFORM
+                            lin_cur.root_origin_xy[ty, tx] = root_xy
+                            lin_cur.root_origin_part[ty, tx] = np.int16(canon_pidx)
+                        else:
+                            lin_cur.lineage_class[ty, tx] = LINEAGE_PATCH_PAINT
+                            lin_cur.root_origin_xy[ty, tx] = (-1, -1)
+                            lin_cur.root_origin_part[ty, tx] = np.int16(pidx_w)
+                        lin_cur.revealed_by_op_id[ty, tx] = 0
             commands += 1
             continue
 
@@ -2640,7 +3042,7 @@ def apply_m1_patch(
         raise _perr(
             lineno,
             "invalid-patch-syntax",
-            f"unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x, own, move_part, restore, expose.",
+            f"unrecognized command {cmd!r}. Valid: at, move, copy, shift, set, fill, replace, flip x, own, move_part, rotate_part, restore, expose.",
         )
 
     changed = int((st.grid.data != base_state.grid.data).sum())
@@ -3201,13 +3603,15 @@ def _eval_contacts_and_structure_for_frame(
                         hit_coords.append((px, py))
                         break
             if hit_coords:
-                if udef.is_attachment_unit:
+                if udef.is_attachment_unit and not vdef.ephemeral_vfx:
                     _warn("wrong-parent", f"{prefix}: attachment {u!r} touches non-parent {v!r} at {hit_coords[0]}.", hit_coords)
                 if v in forb_set:
                     _warn("forbidden-contact", f"{prefix}: {u!r} makes forbidden contact with {v!r} at {hit_coords[0]}.", hit_coords)
 
     # Topology check
     for u, udef in anat.parts.items():
+        if udef.ephemeral_vfx or anat.parts[st.sigma[u]].ephemeral_vfx:
+            continue
         mu = part_masks[u]
         if not mu.any():
             continue
@@ -3254,6 +3658,9 @@ def lint_anatomy_frames(
     # Precompute Frame-0 enclosed holes per canonical part using ValidInteriorSupport_0
     h0_by_canon: Dict[str, List[Set[Tuple[int, int]]]] = {}
     for pname, pdef in anat.parts.items():
+        if pdef.ephemeral_vfx:
+            h0_by_canon[pname] = []
+            continue
         m0_hole = m0_masks[pname] | _valid_interior_support_mask(pname, states_by_id["master"], anat, frames[0].spec.id, True)
         h0_by_canon[pname] = _extract_enclosed_holes(m0_hole, pdef.connectivity)
 
@@ -3317,6 +3724,8 @@ def lint_anatomy_frames(
         # part-area-drift & new-part-hole
         for u, udef in anat.parts.items():
             u0 = st.sigma[u]
+            if udef.ephemeral_vfx or anat.parts[u0].ephemeral_vfx:
+                continue
             mu = st.part_grid == udef.index
             a0 = int(m0_masks[u0].sum())
             af = int(mu.sum())
@@ -3463,7 +3872,10 @@ def lint_anatomy_frames(
                 if not mf_u.any():
                     continue
                 r_f = np.zeros((h, w), dtype=bool)
-                uy, ux = np.nonzero(mf_u & (st.origin_coord[..., 0] >= 0))
+                u_mask_rem = mf_u & (st.origin_coord[..., 0] >= 0)
+                if u in st.rotations:
+                    u_mask_rem = u_mask_rem & (st.prov == PROV_BASE_STATIONARY)
+                uy, ux = np.nonzero(u_mask_rem)
                 if len(ux):
                     u_ocx = st.origin_coord[uy, ux, 0]
                     u_ocy = st.origin_coord[uy, ux, 1]
