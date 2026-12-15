@@ -75,6 +75,7 @@ from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa, format_
 from .qa_evidence import export_qa_evidence
 from .output_package import verify_output_package
 from .scene import build_scene_package, composite_scene_frames, load_scene_spec, render_scene_layers
+from .showcase import build_showcase, verify_showcase_gif
 from .aseprite_io import import_aseprite_to_dir
 from .game_workflows import check_background, check_tileset, check_ui_sprite, check_vfx
 from .ref_intel import (
@@ -1965,6 +1966,38 @@ def cmd_normal_map(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_showcase(a: argparse.Namespace) -> int:
+    rep = build_showcase(
+        a.targets,
+        a.out,
+        name=a.name,
+        title=a.title,
+        scale=a.scale,
+        bg_hex=a.bg,
+        normal_side_by_side=bool(a.normal_side_by_side),
+        workspace_root=a.workspace_root,
+    )
+    rc = 0
+    if a.verify:
+        vrep = verify_showcase_gif(rep["gif"], bg_rgb=tuple(rep["bg_rgb"]))
+        rep["verification"] = vrep
+        if not vrep["passed"]:
+            rc = 1
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        split = " diffuse+normal" if rep["normal_side_by_side"] else ""
+        _print(
+            f"showcase: {rep['gif']} ({len(rep['clips'])} clip(s), {rep['total_frames']}f, "
+            f"{rep['size'][0]}x{rep['size'][1]}{split})"
+        )
+        _print(f"  contact: {rep['contact']}")
+        if "verification" in rep:
+            v = rep["verification"]
+            _print(f"  verify: {'PASS' if v['passed'] else 'FAIL'} {v['message']}")
+    return rc
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -2585,6 +2618,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--workspace-root", help="optional trusted workspace root directory")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_normal_map)
+
+    s = sub.add_parser("showcase", help="build multi-clip hero-Frame-0 showcase GIF and contact sheet")
+    s.add_argument("targets", nargs="+", help="spec.json files or animation/character directories")
+    s.add_argument("-o", "--out", required=True, help="output directory for <name>.gif and <name>_contact.png")
+    s.add_argument("--name", default="showcase", help="output filename stem (default: showcase)")
+    s.add_argument("--title", help="optional HUD header title")
+    s.add_argument("--scale", type=int, default=3, help="nearest-neighbor upscale factor (default: 3)")
+    s.add_argument("--bg", default="#14141E", help="viewport background hex color (default: #14141E)")
+    s.add_argument("--normal-side-by-side", action="store_true", help="render diffuse and tangent normal map side by side")
+    s.add_argument("--verify", action="store_true", help="verify Frame 0 renders a hero sprite (fails on blank/title cards)")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_showcase)
     return p
 
 

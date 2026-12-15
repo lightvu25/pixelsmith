@@ -72,6 +72,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.rotate",
     "pixelsmith.safety",
     "pixelsmith.scene",
+    "pixelsmith.showcase",
     "pixelsmith.spec_compiler",
     "pixelsmith.templates",
     "pixelsmith.vfx_ops",
