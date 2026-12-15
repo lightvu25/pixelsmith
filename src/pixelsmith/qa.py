@@ -903,6 +903,16 @@ def evaluate_static_qa(
     )
     cl_f, cl_metrics = check_cluster_and_silhouette(grid, visual_plan, frame_id="master")
     findings.extend(cl_f)
+    findings.extend(
+        check_low_detail_large_parts(
+            grid,
+            anatomy_spec=anatomy_spec,
+            layers_spec=layers_spec,
+            visual_plan=visual_plan,
+            frame_id="master",
+            is_static=True,
+        )
+    )
 
     # Tier-4 human master acceptance (never self-certified)
     if grid_path and Path(grid_path).is_file():
@@ -1396,6 +1406,16 @@ def evaluate_anim_qa(
                 m1_state=frames[0].m1_state,
                 m2_state=frames[0].m2_state,
                 frame_id=frames[0].spec.id,
+            )
+        )
+        findings.extend(
+            _evaluate_v151_craft_anim_qa(
+                spec,
+                frames,
+                existing_findings=findings,
+                visual_plan=visual_plan,
+                choreo=eff_choreo,
+                op_table=op_table,
             )
         )
 
@@ -2204,6 +2224,554 @@ def _evaluate_high_frame_static_inflation(
             ),
         }]
     return []
+
+
+_EXCLUDED_MELEE_TOKENS = frozenset({"thrust", "jab", "projectile", "cast", "ranged", "shoot", "bow", "magic", "stoic"})
+_TELEPORT_EVENTS = frozenset({"teleport", "blink", "dash_blink"})
+_DISSOLVE_EVENTS = frozenset({"dissolve", "evaporate", "fade", "vanish"})
+_EXEMPT_DETAIL_SURFACES = frozenset({"vfx", "emissive", "liquid", "slime"})
+
+
+def _is_slime_context(name: str, visual_plan: Optional[Dict[str, Any]]) -> bool:
+    if "slime" in name.lower():
+        return True
+    if isinstance(visual_plan, dict):
+        subj = str(visual_plan.get("subject") or "").lower()
+        if "slime" in subj:
+            return True
+    return False
+
+
+def _part_surface_class(part_name: str, visual_plan: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not isinstance(visual_plan, dict):
+        return None
+    mats = visual_plan.get("materials")
+    if not isinstance(mats, dict):
+        return None
+    for mdef in mats.values():
+        if not isinstance(mdef, dict):
+            continue
+        assigned = mdef.get("assigned_parts") or []
+        if part_name in assigned:
+            sc = mdef.get("surface_class")
+            return str(sc).lower() if sc is not None else None
+    return None
+
+
+def _mask_bbox_xyxy(mask: np.ndarray) -> Optional[Tuple[int, int, int, int]]:
+    if not mask.any():
+        return None
+    ys, xs = np.nonzero(mask)
+    return (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
+
+
+def check_low_detail_large_parts(
+    grid: Grid,
+    *,
+    anatomy_spec: Optional[AnatomySpec] = None,
+    layers_spec: Optional[LayersSpec] = None,
+    m1_state: Optional[Any] = None,
+    m2_state: Optional[Any] = None,
+    visual_plan: Optional[Dict[str, Any]] = None,
+    frame_id: str = "f0",
+    style: Optional[str] = None,
+    spec_name: str = "",
+    is_static: bool = False,
+) -> List[Dict[str, Any]]:
+    """Detect flat/low-poly large parts (`n_int >= 80px`) strictly on `op4` x top-most visible non-VFX composite owner."""
+    if anatomy_spec is None:
+        return []
+    max_dim = max(grid.width, grid.height)
+    if max_dim < 48:
+        return []
+    if style in ("sketch", "limited"):
+        return []
+    if isinstance(visual_plan, dict):
+        form_m = str(((visual_plan.get("form") or {}).get("mode") or "")).lower()
+        if form_m == "flat_cel":
+            return []
+    if _is_slime_context(spec_name, visual_plan):
+        return []
+
+    h, w = grid.height, grid.width
+    if m2_state is not None:
+        comp_part = m2_state.stack.comp_part
+    elif m1_state is not None:
+        comp_part = m1_state.part_grid
+    elif layers_spec is not None:
+        from .layers import init_m2_frame0
+
+        comp_part = init_m2_frame0(layers_spec).stack.comp_part
+    else:
+        comp_part = anatomy_spec.parts_grid
+
+    ephem_pidxs = {
+        anatomy_spec.part_to_idx[pname]
+        for pname, pdef in anatomy_spec.parts.items()
+        if pdef.ephemeral_vfx
+    }
+    ephem_m = np.isin(comp_part, list(ephem_pidxs)) if ephem_pidxs else np.zeros((h, w), dtype=bool)
+    op = (grid.data >= 0) & (~ephem_m)
+    if not op.any() or h < 3 or w < 3:
+        return []
+
+    op4 = np.zeros((h, w), dtype=bool)
+    op4[1:-1, 1:-1] = (
+        op[1:-1, 1:-1]
+        & op[:-2, 1:-1]
+        & op[2:, 1:-1]
+        & op[1:-1, :-2]
+        & op[1:-1, 2:]
+    )
+
+    tier = "tier2_contracts" if max_dim >= 64 else "tier3_heuristics"
+    level = "fail" if tier == "tier2_contracts" else "warn"
+
+    out: List[Dict[str, Any]] = []
+    for pname, pdef in anatomy_spec.parts.items():
+        if pdef.ephemeral_vfx:
+            continue
+        sc = _part_surface_class(pname, visual_plan)
+        if sc in _EXEMPT_DETAIL_SURFACES:
+            continue
+        pidx = anatomy_spec.part_to_idx[pname]
+        int_mask = op4 & (comp_part == pidx)
+        n_int = int(int_mask.sum())
+        if n_int < 80:
+            continue
+
+        uniq_vals = [int(v) for v in np.unique(grid.data[int_mask]).tolist() if int(v) >= 0]
+        n_vals = len(uniq_vals)
+        max_cc = 0
+        cl_ge2 = 0
+        for col in uniq_vals:
+            cm = int_mask & (grid.data == col)
+            for comp in connected_components_mask(cm, 4):
+                sz = len(comp)
+                if sz > max_cc:
+                    max_cc = sz
+                if sz >= 2:
+                    cl_ge2 += 1
+        max_cc_ratio = max_cc / float(n_int)
+        cl_ge2_per_100 = 100.0 * cl_ge2 / float(n_int)
+
+        failed = (
+            n_vals < 3
+            or max_cc_ratio >= 0.75
+            or (n_int >= 120 and cl_ge2_per_100 < 2.0)
+            or (max_cc_ratio >= 0.58 and cl_ge2_per_100 < 4.5)
+        )
+        if failed:
+            bb = _mask_bbox_xyxy(int_mask)
+            out.append({
+                "level": level,
+                "tier": tier,
+                "code": "low-detail-large-part",
+                "frame": frame_id,
+                "part": pname,
+                "bbox": list(bb) if bb is not None else None,
+                "interior_px": n_int,
+                "interior_values": n_vals,
+                "max_cc_ratio": round(max_cc_ratio, 4),
+                "clusters_ge2_per_100px": round(cl_ge2_per_100, 2),
+                "message": (
+                    f"{frame_id} part {pname!r} ({n_int}px interior): low pixel detail density "
+                    f"(vals={n_vals}, max_cc={max_cc_ratio:.2f}, cl>=2={cl_ge2_per_100:.2f}/100px; "
+                    f"add >=3 tonal values and coherent >=2px surface clusters/AO/rim, see VR-007)."
+                ),
+            })
+    return out
+
+
+def _evaluate_v151_craft_anim_qa(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    existing_findings: Sequence[Dict[str, Any]],
+    visual_plan: Optional[Dict[str, Any]] = None,
+    choreo: Optional[Dict[str, Any]] = None,
+    op_table: Optional[BuildOpTable] = None,
+) -> List[Dict[str, Any]]:
+    """Empirically calibrated v1.5.1 production craft QA checks (detail, attack crunch, seams, shimmer, mass, pad)."""
+    n = len(frames)
+    if n < 2:
+        return []
+    out: List[Dict[str, Any]] = []
+    f0 = frames[0]
+    g0 = f0.grid
+    h, w = g0.height, g0.width
+    max_dim = max(w, h)
+    min_dim = min(w, h)
+    anat = spec.anatomy_spec
+
+    # Action classification helpers
+    if choreo is not None:
+        ac_low = str(choreo.get("action_class", "")).lower()
+        is_idle = ac_low in ("idle", "stoic_cast")
+        is_melee_attack = (
+            (ac_low.startswith("attack") or ac_low in ("slash", "claw_swipe"))
+            and not any(tok in ac_low for tok in _EXCLUDED_MELEE_TOKENS)
+        )
+    else:
+        toks_name = set(re.split(r"[_\-\s]+", spec.name.lower()))
+        toks_dir = set(re.split(r"[_\-\s]+", spec.dir.name.lower()))
+        toks_all = toks_name | toks_dir
+        is_idle = bool(toks_name & _IDLE_ACTION_TOKENS) and not bool(toks_name & _ACTIVE_ACTION_TOKENS)
+        if not (toks_name & (_IDLE_ACTION_TOKENS | _ACTIVE_ACTION_TOKENS)):
+            is_idle = bool(toks_dir & _IDLE_ACTION_TOKENS) and not bool(toks_dir & _ACTIVE_ACTION_TOKENS)
+        is_melee_attack = (
+            bool(toks_all & {"attack", "slash", "swipe", "claw", "strike"})
+            and not bool(toks_all & _EXCLUDED_MELEE_TOKENS)
+        )
+
+    # Precompute non-VFX grids and VFX masks per frame
+    nv_grids = [extract_non_vfx_grid(rf, spec).data for rf in frames]
+    nv_masks = [arr >= 0 for arr in nv_grids]
+    f0_nv_area = int(nv_masks[0].sum())
+    f0_bb = _mask_bbox_xyxy(nv_masks[0])
+
+    vfx_layers = list(((choreo or {}).get("motion_contract") or {}).get("vfx_layers") or [])
+    vfx_masks: List[np.ndarray] = []
+    for rf in frames:
+        vm = ephemeral_vfx_mask(rf, spec).copy()
+        lin_r = _frame_composite_lineage(rf)
+        if lin_r is not None:
+            vm |= (lin_r.lineage_class == LINEAGE_VFX_SMEAR) & (rf.grid.data >= 0)
+        if vfx_layers and rf.m2_state is not None:
+            for vlid in vfx_layers:
+                if vlid in rf.m2_state.layer_colors:
+                    vm |= rf.m2_state.layer_colors[vlid] >= 0
+        vfx_masks.append(vm)
+
+    # 1. `low-detail-large-part` (rigged >= 10f)
+    if anat is not None and n >= 10:
+        out.extend(
+            check_low_detail_large_parts(
+                g0,
+                anatomy_spec=anat,
+                layers_spec=spec.layers_spec,
+                m1_state=f0.m1_state,
+                m2_state=f0.m2_state,
+                visual_plan=visual_plan,
+                frame_id=f0.spec.id,
+                style=spec.style,
+                spec_name=spec.name,
+            )
+        )
+
+    # 2, 3, 4. Crunchy melee attack checks (`>= 10f`, `>= 48px`)
+    if is_melee_attack and n >= 10 and max_dim >= 48 and f0_bb is not None:
+        f0_x0, f0_y0, f0_x1, f0_y1 = f0_bb
+        f0_bw = max(1, f0_x1 - f0_x0 + 1)
+        f0_bh = max(1, f0_y1 - f0_y0 + 1)
+
+        vfx_counts = [int(vm.sum()) for vm in vfx_masks]
+        peak_vfx_idx = int(np.argmax(vfx_counts))
+        peak_vfx_px = vfx_counts[peak_vfx_idx]
+        req_vfx_px = max(12, int(round(0.025 * f0_nv_area)))
+
+        if peak_vfx_px < req_vfx_px:
+            out.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "attack-missing-smear-trail",
+                "peak_vfx_px": peak_vfx_px,
+                "required_vfx_px": req_vfx_px,
+                "message": (
+                    f"{spec.name!r}: {n}-frame melee attack has peak smear/VFX area {peak_vfx_px}px "
+                    f"< required {req_vfx_px}px (add bold vfx_smear_fan / vfx_smear_arc trail on strike frame, see VR-006)."
+                ),
+            })
+
+        req_ext = max(3, int(math.ceil(0.06 * f0_bw)))
+        max_outward_ext = 0
+        for idx_f in range(1, n):
+            comb_m = nv_masks[idx_f] | vfx_masks[idx_f]
+            bb_k = _mask_bbox_xyxy(comb_m)
+            if bb_k is not None:
+                ext_k = max(0, f0_x0 - bb_k[0], bb_k[2] - f0_x1, f0_y0 - bb_k[1])
+                if ext_k > max_outward_ext:
+                    max_outward_ext = ext_k
+
+        trapped_ratio = 0.0
+        if peak_vfx_px >= 12:
+            pv_m = vfx_masks[peak_vfx_idx]
+            in_box = int(pv_m[f0_y0 : f0_y1 + 1, f0_x0 : f0_x1 + 1].sum())
+            trapped_ratio = in_box / float(peak_vfx_px)
+
+        if max_outward_ext < req_ext or (peak_vfx_px >= 12 and trapped_ratio > 0.75):
+            out.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "attack-cramped-reach",
+                "max_outward_ext_px": max_outward_ext,
+                "required_ext_px": req_ext,
+                "trapped_vfx_ratio": round(trapped_ratio, 3),
+                "message": (
+                    f"{spec.name!r}: melee attack reach is cramped "
+                    f"(outward_ext={max_outward_ext}px < {req_ext}px or {trapped_ratio:.0%} of peak smear trapped inside f0 bbox)."
+                ),
+            })
+
+        # 4. High-to-low elevation contrast (T3, rigged melee attacks)
+        if anat is not None:
+            part_roles = (choreo or {}).get("part_roles") or {}
+            cand_parts: List[str] = []
+            for pref, role in part_roles.items():
+                if role == "primary_driver":
+                    for pn in _expand_choreo_ref(str(pref), anat):
+                        if pn in anat.parts and not anat.parts[pn].ephemeral_vfx:
+                            cand_parts.append(pn)
+            if not cand_parts:
+                cand_parts = [
+                    pn for pn, pd in anat.parts.items()
+                    if not pd.ephemeral_vfx and not _is_torso_or_core_part(pn, anat) and not _is_leg_part(pn)
+                ]
+            if not cand_parts:
+                cand_parts = [
+                    pn for pn, pd in anat.parts.items()
+                    if not pd.ephemeral_vfx and not _is_torso_or_core_part(pn, anat)
+                ]
+            max_y_span = 0.0
+            for pn in cand_parts:
+                pidx = anat.part_to_idx[pn]
+                cy_vals: List[float] = []
+                for rf in frames:
+                    pm = _part_mask_on_resolved_frame(rf, pidx, spec)
+                    if pm.any():
+                        pys, _ = np.nonzero(pm)
+                        cy_vals.append(float(pys.mean()))
+                if len(cy_vals) >= 2:
+                    span_p = max(cy_vals) - min(cy_vals)
+                    if span_p > max_y_span:
+                        max_y_span = span_p
+            if cand_parts and max_y_span < 0.14 * f0_bh:
+                out.append({
+                    "level": "warn",
+                    "tier": "tier3_heuristics",
+                    "code": "attack-weak-elevation-contrast",
+                    "strike_y_span_px": round(max_y_span, 2),
+                    "min_y_span_px": round(0.14 * f0_bh, 2),
+                    "message": (
+                        f"{spec.name!r}: primary strike limb vertical sweep is flat "
+                        f"({max_y_span:.1f}px < 14% of {f0_bh}px height; raise windup high and cleave low, see VR-006)."
+                    ),
+                })
+
+    # 5. `torso-teleport-spike` (T2 rigged >= 6f OR unrigged >= 32px & >= 8f)
+    check_teleport = (anat is not None and n >= 6) or (anat is None and max_dim >= 32 and n >= 8)
+    if check_teleport:
+        torso_thresh = max(6.5, 0.085 * min_dim)
+        whole_thresh = max(4.0, 0.05 * min_dim)
+        torso_pidxs = (
+            [anat.part_to_idx[pn] for pn, pd in anat.parts.items() if not pd.ephemeral_vfx and _is_torso_or_core_part(pn, anat)]
+            if anat is not None
+            else []
+        )
+        for i in range(1, n):
+            evs_step = {str(e).lower() for e in (list(frames[i - 1].spec.events) + list(frames[i].spec.events))}
+            if evs_step & _TELEPORT_EVENTS:
+                continue
+            spiked_msg: Optional[str] = None
+            if torso_pidxs:
+                m_t0 = np.zeros((h, w), dtype=bool)
+                m_t1 = np.zeros((h, w), dtype=bool)
+                for tp in torso_pidxs:
+                    m_t0 |= _part_mask_on_resolved_frame(frames[i - 1], tp, spec)
+                    m_t1 |= _part_mask_on_resolved_frame(frames[i], tp, spec)
+                if m_t0.any() and m_t1.any():
+                    y0s, x0s = np.nonzero(m_t0)
+                    y1s, x1s = np.nonzero(m_t1)
+                    d_t = math.hypot(float(x1s.mean() - x0s.mean()), float(y1s.mean() - y0s.mean()))
+                    if d_t > torso_thresh:
+                        spiked_msg = (
+                            f"step {frames[i - 1].spec.id}->{frames[i].spec.id}: torso centroid jumped "
+                            f"{d_t:.2f}px (> {torso_thresh:.2f}px budget)."
+                        )
+            if spiked_msg is None and nv_masks[i - 1].any() and nv_masks[i].any():
+                inter = int((nv_masks[i - 1] & nv_masks[i]).sum())
+                union = max(1, int((nv_masks[i - 1] | nv_masks[i]).sum()))
+                sil_diff = 1.0 - (inter / float(union))
+                y0s, x0s = np.nonzero(nv_masks[i - 1])
+                y1s, x1s = np.nonzero(nv_masks[i])
+                d_w = math.hypot(float(x1s.mean() - x0s.mean()), float(y1s.mean() - y0s.mean()))
+                if sil_diff > 0.72 and d_w > whole_thresh:
+                    spiked_msg = (
+                        f"step {frames[i - 1].spec.id}->{frames[i].spec.id}: silhouette teleport "
+                        f"(1-IoU={sil_diff:.2f} > 0.72 and centroid jump {d_w:.2f}px > {whole_thresh:.2f}px)."
+                    )
+            if spiked_msg is not None:
+                out.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "torso-teleport-spike",
+                    "frame": frames[i].spec.id,
+                    "message": f"{spec.name!r}: {spiked_msg}",
+                })
+                break
+
+    # 6. `loop-seam-exceeds-step` (T2 forward cyclic >= 10f)
+    if spec.cyclic and n >= 10:
+        diffs_step: List[int] = []
+        rates_step: List[float] = []
+        for i in range(n):
+            a = nv_grids[i]
+            b = nv_grids[(i + 1) % n]
+            u = max(1, int(((a >= 0) | (b >= 0)).sum()))
+            d = int((a != b).sum())
+            diffs_step.append(d)
+            rates_step.append(d / float(u))
+        int_rates = rates_step[:-1]
+        int_diffs = diffs_step[:-1]
+        max_int_rate = max(int_rates)
+        med_int_rate = float(np.median(int_rates))
+        max_int_px = max(int_diffs)
+        seam_rate = rates_step[-1]
+        seam_px = diffs_step[-1]
+        if (seam_rate > max_int_rate + 0.01) or (
+            med_int_rate >= 0.02 and seam_rate > 1.35 * med_int_rate and seam_px > max_int_px + 6
+        ):
+            out.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "loop-seam-exceeds-step",
+                "frame": frames[-1].spec.id,
+                "seam_rate": round(seam_rate, 4),
+                "max_internal_rate": round(max_int_rate, 4),
+                "median_internal_rate": round(med_int_rate, 4),
+                "seam_px": seam_px,
+                "max_internal_px": max_int_px,
+                "message": (
+                    f"{spec.name!r}: forward loop wrap seam {frames[-1].spec.id}->{frames[0].spec.id} "
+                    f"jumps {seam_rate:.1%} ({seam_px}px) vs internal max {max_int_rate:.1%} ({max_int_px}px)."
+                ),
+            })
+
+    # 7. `deform-shimmer-budget` (T2 rigged/M2 >= 10f, style not in sketch/limited)
+    if anat is not None and n >= 10 and spec.style not in ("sketch", "limited"):
+        fl_cnt = sum(1 for f in existing_findings if f.get("code") == "flicker")
+        po_cnt = sum(1 for f in existing_findings if f.get("code") == "part-local-orphan")
+        rd_cnt = sum(1 for f in existing_findings if f.get("code") == "redraw-suspected")
+        shimmer_rate = (fl_cnt + po_cnt) / float(n)
+        deform_heavy_frames = 0
+        if is_idle and f0_nv_area > 0:
+            for idx_f in range(1, n):
+                rf = frames[idx_f]
+                lin_r = _frame_composite_lineage(rf)
+                if lin_r is not None:
+                    def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())
+                    if def_px >= int(0.70 * f0_nv_area):
+                        deform_heavy_frames += 1
+                elif rf.spec.patch:
+                    pp = spec.dir / rf.spec.patch
+                    if pp.is_file():
+                        ptxt = pp.read_text(encoding="utf-8", errors="ignore")
+                        if "deform_clear" in ptxt or "--deform" in ptxt:
+                            chg = int((nv_grids[idx_f] != nv_grids[idx_f - 1]).sum())
+                            if chg >= int(0.35 * f0_nv_area):
+                                deform_heavy_frames += 1
+
+        trip_general = shimmer_rate >= 1.35 and rd_cnt >= max(4, math.ceil(0.40 * n))
+        trip_idle = is_idle and deform_heavy_frames >= math.ceil(0.50 * (n - 1)) and shimmer_rate >= 1.35
+        if trip_general or trip_idle:
+            out.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "deform-shimmer-budget",
+                "flicker_frames": fl_cnt,
+                "part_local_orphan_frames": po_cnt,
+                "redraw_suspected_frames": rd_cnt,
+                "shimmer_per_frame": round(shimmer_rate, 3),
+                "deform_heavy_idle_frames": deform_heavy_frames,
+                "message": (
+                    f"{spec.name!r}: excessive deform shimmer/redraw churn "
+                    f"((flicker={fl_cnt}+part_orphan={po_cnt})/{n}={shimmer_rate:.2f} >= 1.35, "
+                    f"redraw_suspected={rd_cnt}, idle_deform_heavy={deform_heavy_frames})."
+                ),
+            })
+
+    # 8. `collapse-mass-loss` (T2 >= 10f, exempting slime/liquid and dissolve/fade/vanish events)
+    if n >= 10 and f0_nv_area > 0:
+        has_dissolve_ev = any(
+            str(ev).lower() in _DISSOLVE_EVENTS
+            for rf in frames
+            for ev in rf.spec.events
+        )
+        has_slime_mat = _is_slime_context(spec.name, visual_plan)
+        if not has_slime_mat and isinstance(visual_plan, dict):
+            mats = visual_plan.get("materials") or {}
+            if isinstance(mats, dict) and any(
+                isinstance(md, dict) and str(md.get("surface_class", "")).lower() in ("slime", "liquid")
+                for md in mats.values()
+            ):
+                has_slime_mat = True
+        if not has_dissolve_ev and not has_slime_mat:
+            areas = [int(m.sum()) for m in nv_masks]
+            min_idx = 1 + int(np.argmin(areas[1:]))
+            min_area = areas[min_idx]
+            ratio = min_area / float(f0_nv_area)
+            if ratio < 0.78:
+                out.append({
+                    "level": "fail",
+                    "tier": "tier2_contracts",
+                    "code": "collapse-mass-loss",
+                    "frame": frames[min_idx].spec.id,
+                    "min_area_px": min_area,
+                    "f0_area_px": f0_nv_area,
+                    "mass_ratio": round(ratio, 3),
+                    "message": (
+                        f"{spec.name!r}: non-VFX silhouette mass collapsed to {ratio:.1%} of f0 "
+                        f"on {frames[min_idx].spec.id} ({min_area}px vs {f0_nv_area}px < 78% floor)."
+                    ),
+                })
+
+    # 9. `trailing-static-pad` (strictly non-looping `not spec.loop`, non-idle >= 10f, style not sketch/limited)
+    if (not spec.loop) and (not is_idle) and n >= 10 and spec.style not in ("sketch", "limited"):
+        def _trailing_run(rate_cap: float) -> int:
+            run = 0
+            for i in range(n - 1, 0, -1):
+                bb_p = _mask_bbox_xyxy(nv_masks[i - 1])
+                bb_c = _mask_bbox_xyxy(nv_masks[i])
+                if bb_p is None or bb_c is None:
+                    break
+                b_linf = max(abs(a - b) for a, b in zip(bb_p, bb_c))
+                if b_linf > 1:
+                    break
+                u = max(1, int((nv_masks[i - 1] | nv_masks[i]).sum()))
+                r_step = int((nv_grids[i] != nv_grids[i - 1]).sum()) / float(u)
+                if r_step < rate_cap:
+                    run += 1
+                else:
+                    break
+            return run
+
+        run_35 = _trailing_run(0.035)
+        run_40 = _trailing_run(0.040)
+        run_60 = _trailing_run(0.060)
+        if run_35 >= 5 or run_40 >= math.ceil(0.25 * n):
+            out.append({
+                "level": "fail",
+                "tier": "tier2_contracts",
+                "code": "trailing-static-pad",
+                "trailing_steps_3_5pct": run_35,
+                "trailing_steps_4pct": run_40,
+                "message": (
+                    f"{spec.name!r}: non-looping clip ends with {max(run_35, run_40)} static-padded trailing step(s) "
+                    f"(bbox shift <=1px; replace duplicate padding with a single longer hold duration_ms)."
+                ),
+            })
+        elif run_60 >= 4:
+            out.append({
+                "level": "warn",
+                "tier": "tier3_heuristics",
+                "code": "trailing-static-pad",
+                "trailing_steps_6pct": run_60,
+                "message": (
+                    f"{spec.name!r}: non-looping clip ends with {run_60} near-static trailing step(s) (<6% pixel delta, bbox shift <=1px)."
+                ),
+            })
+
+    return out
 
 
 def _paired_limb_base(name: str) -> Optional[Tuple[str, str]]:

@@ -159,9 +159,9 @@ def _humanoid_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="neutral"),
-            _pose(0.28, -28.0, -12.0, {"hand_l": (-13.0, 29.0), "hand_r": (1.0, 44.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-2.0, -1.0), squash=(1.06, 0.94), depth_offset=-1.5, phase="anticipation"),
-            _pose(0.52, 34.0, 20.0, {"hand_l": (-10.0, 26.0), "hand_r": (19.5, 24.5), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(4.0, -1.0), squash=(0.94, 1.06), depth_offset=2.5, phase="strike"),
-            _pose(0.74, 24.0, 14.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 22.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.5, -1.0), phase="follow_through"),
+            _pose(0.25, -26.0, -10.0, {"hand_l": (-13.0, 29.0), "hand_r": (1.0, 44.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-1.5, -1.0), squash=(1.06, 0.94), depth_offset=-1.5, phase="anticipation"),
+            _pose(0.55, 32.0, 18.0, {"hand_l": (-10.0, 26.0), "hand_r": (19.5, 24.5), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(3.0, -1.0), squash=(0.94, 1.06), depth_offset=2.5, phase="strike"),
+            _pose(0.76, 22.0, 12.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 22.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.0, -1.0), phase="follow_through"),
             _pose(1.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -223,9 +223,9 @@ def _heavy_boss_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="neutral"),
-            _pose(0.32, -30.0, -12.0, {"hand_l": (-18.0, 32.0), "hand_r": (5.0, 50.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-2.5, -1.5), squash=(1.08, 0.92), depth_offset=-2.0, phase="anticipation"),
-            _pose(0.55, 34.0, 22.0, {"hand_l": (-14.0, 25.0), "hand_r": (25.0, 21.5), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(4.0, -2.5), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
-            _pose(0.78, 20.0, 12.0, {"hand_l": (-15.0, 22.0), "hand_r": (21.5, 19.5), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, root_offset=(2.0, -1.5), phase="follow_through"),
+            _pose(0.28, -28.0, -10.0, {"hand_l": (-18.0, 32.0), "hand_r": (5.0, 50.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-1.5, -1.5), squash=(1.08, 0.92), depth_offset=-2.0, phase="anticipation"),
+            _pose(0.56, 32.0, 18.0, {"hand_l": (-14.0, 25.0), "hand_r": (25.0, 21.5), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(3.0, -2.0), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
+            _pose(0.78, 18.0, 10.0, {"hand_l": (-15.0, 22.0), "hand_r": (21.5, 19.5), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, root_offset=(1.5, -1.0), phase="follow_through"),
             _pose(1.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -1675,6 +1675,46 @@ def _render_pose_m2(
     for lid in lids:
         _fill_tiny_part_holes(cbufs[lid], pbufs[lid], sbufs[lid])
         _cleanup_1px_orphans(cbufs[lid], pbufs[lid])
+        _cleanup_1px_orphans(cbufs[lid], pbufs[lid])
+
+    # Composite-level 1px orphan cleanup: remove isolated 1px specks exposed at layer overlap seams
+    comp_c_chk = np.full((h_c, w_c), TRANSPARENT, dtype=np.int16)
+    comp_lid_idx = np.full((h_c, w_c), -1, dtype=np.int16)
+    desc_lids = ("limbs_front", "torso_core", "limbs_back")
+    for l_ord, lid in enumerate(desc_lids):
+        tk = (comp_c_chk < 0) & (cbufs[lid] >= 0)
+        comp_c_chk[tk] = cbufs[lid][tk]
+        comp_lid_idx[tk] = l_ord
+    op_c_chk = comp_c_chk >= 0
+    if op_c_chk.any():
+        pad_cc = np.pad(comp_c_chk, 1, constant_values=-999)
+        same_cc = np.zeros_like(op_c_chk)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                same_cc |= pad_cc[1 + dy : 1 + dy + h_c, 1 + dx : 1 + dx + w_c] == comp_c_chk
+        orph_cc = op_c_chk & (~same_cc)
+        if orph_cc.any():
+            oys, oxs = np.nonzero(orph_cc)
+            for py, px in zip(oys.tolist(), oxs.tolist()):
+                l_ord = int(comp_lid_idx[py, px])
+                if l_ord < 0:
+                    continue
+                lid_own = desc_lids[l_ord]
+                pid_own = int(pbufs[lid_own][py, px])
+                counts: Dict[int, int] = {}
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dy == 0 and dx == 0:
+                            continue
+                        nx, ny = px + dx, py + dy
+                        if 0 <= nx < w_c and 0 <= ny < h_c and int(pbufs[lid_own][ny, nx]) == pid_own and int(comp_lid_idx[ny, nx]) == l_ord:
+                            nv = int(cbufs[lid_own][ny, nx])
+                            if nv >= 0:
+                                counts[nv] = counts.get(nv, 0) + 1
+                if counts:
+                    cbufs[lid_own][py, px] = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
 
     comp_normal = np.zeros((h_c, w_c, 3), dtype=np.float32)
     comp_normal[..., 2] = 1.0
