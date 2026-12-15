@@ -198,3 +198,40 @@ def test_rotsprite_despeckles_newly_aliased_1px_orphans_while_preserving_source_
     assert bool(_orphan_mask_8conn(c2)[24, 24])
     out_c2, _, _ = rotate_indexed_mask_with_map(c2, c2 >= 0, pal, 17.0, (24.0, 24.0), method="rotsprite")
     assert int((out_c2 == 12).sum()) >= 1, "intentional 1px source glint must not be erased by rotsprite despeckle"
+
+
+def test_rotsprite_closes_1px_pinhole_on_spiky_silhouette_while_preserving_intentional_source_hole():
+    pal = load_palette("sweetie16")
+    # Spiky notched crest with 0 interior holes in source (reproduces dorsal crest / horn V-notch!)
+    c = np.full((36, 36), -1, dtype=np.int16)
+    c[14:24, 10:26] = 3
+    # Two sharp teeth separated by a 1px narrow concave V-notch open at the top (0 enclosed holes!)
+    c[10:15, 13:16] = 4
+    c[10:15, 17:20] = 4
+    c[12:15, 16] = -1  # open notch
+    c[13, 15] = 4
+    c[13, 17] = 4
+    # Add a third spiky barb
+    c[10:15, 21:24] = 4
+
+    def _count_1px_pinholes(arr: np.ndarray) -> int:
+        op = arr >= 0
+        if arr.shape[0] < 3 or arr.shape[1] < 3:
+            return 0
+        inner_empty = ~op[1:-1, 1:-1]
+        surr4 = op[:-2, 1:-1] & op[2:, 1:-1] & op[1:-1, :-2] & op[1:-1, 2:]
+        return int((inner_empty & surr4).sum())
+
+    assert _count_1px_pinholes(c) == 0
+
+    for ang in (13.0, 21.0, -17.0, -27.0, 35.0):
+        out_c, _, _ = rotate_indexed_mask_with_map(c, c >= 0, pal, ang, (18.0, 18.0), method="rotsprite")
+        assert _count_1px_pinholes(out_c) == 0, f"rotsprite at {ang} deg pinched notch into 1px enclosed pinhole"
+
+    # Intentional 1px donut hole in source MUST remain open when rotating 0/90 deg!
+    c_hole = np.full((24, 24), -1, dtype=np.int16)
+    c_hole[8:16, 8:16] = 3
+    c_hole[12, 12] = -1
+    assert _count_1px_pinholes(c_hole) == 1
+    out_h, _, _ = rotate_indexed_mask_with_map(c_hole, c_hole >= 0, pal, 90.0, (12.0, 12.0), method="rotsprite")
+    assert _count_1px_pinholes(out_h) == 1, "intentional 1px source hole should not be filled"

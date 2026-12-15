@@ -453,6 +453,51 @@ def _orphan_mask_8conn_local(arr: np.ndarray) -> np.ndarray:
     return op & (~same)
 
 
+def _has_1px_pinhole(mask: np.ndarray) -> bool:
+    if mask.shape[0] < 3 or mask.shape[1] < 3:
+        return False
+    op = np.asarray(mask, dtype=bool)
+    inner_empty = ~op[1:-1, 1:-1]
+    surr4 = op[:-2, 1:-1] & op[2:, 1:-1] & op[1:-1, :-2] & op[1:-1, 2:]
+    return bool((inner_empty & surr4).any())
+
+
+def _fill_rotsprite_1px_pinholes(
+    picked_c: np.ndarray,
+    picked_sx: np.ndarray,
+    picked_sy: np.ndarray,
+    src_mask: np.ndarray,
+) -> None:
+    """Close newly pinched 1px enclosed transparent pinholes when the source mask had none."""
+    if _has_1px_pinhole(src_mask):
+        return
+    bh, bw = picked_c.shape
+    if bh < 3 or bw < 3:
+        return
+    op = picked_c >= 0
+    pinholes = (~op[1:-1, 1:-1]) & op[:-2, 1:-1] & op[2:, 1:-1] & op[1:-1, :-2] & op[1:-1, 2:]
+    if not pinholes.any():
+        return
+    pys, pxs = np.nonzero(pinholes)
+    for py, px in zip((pys + 1).tolist(), (pxs + 1).tolist()):
+        pool = [
+            (int(picked_c[py - 1, px]), int(picked_sx[py - 1, px]), int(picked_sy[py - 1, px])),
+            (int(picked_c[py + 1, px]), int(picked_sx[py + 1, px]), int(picked_sy[py + 1, px])),
+            (int(picked_c[py, px - 1]), int(picked_sx[py, px - 1]), int(picked_sy[py, px - 1])),
+            (int(picked_c[py, px + 1]), int(picked_sx[py, px + 1]), int(picked_sy[py, px + 1])),
+        ]
+        counts: Dict[int, int] = {}
+        for cv, _, _ in pool:
+            counts[cv] = counts.get(cv, 0) + 1
+        best_c = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+        for cv, nsx, nsy in pool:
+            if cv == best_c:
+                picked_c[py, px] = cv
+                picked_sx[py, px] = nsx
+                picked_sy[py, px] = nsy
+                break
+
+
 def _despeckle_rotsprite_orphans(
     picked_c: np.ndarray,
     picked_sx: np.ndarray,
@@ -566,6 +611,8 @@ def rotate_indexed_mask_with_map(
         keep = picked_c >= 0
         if not keep.any():
             return out_colors, out_mask, {}
+        _fill_rotsprite_1px_pinholes(picked_c, picked_sx, picked_sy, src_mask)
+        keep = picked_c >= 0
         _despeckle_rotsprite_orphans(picked_c, picked_sx, picked_sy, src_colors)
         out_colors[dy0 : dy1 + 1, dx0 : dx1 + 1][keep] = picked_c[keep]
         out_mask[dy0 : dy1 + 1, dx0 : dx1 + 1] = keep
