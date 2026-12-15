@@ -3,7 +3,7 @@
 **Engine-agnostic AI pixel-art production CLI and agent skill for designing, animating, validating, and exporting crisp sprites and editable multi-layer `.aseprite` / Unity projects.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.5.0-brightgreen)
+![version](https://img.shields.io/badge/version-1.5.1-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![export](https://img.shields.io/badge/output-Form%20A%20%7C%20Form%20B%20%7C%20Form%20C%20.aseprite-orange)
@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="#how-pixelsmith-works">How It Works</a> •
-  <a href="#whats-new-in-v150">What's New in v1.5.0</a> •
+  <a href="#whats-new-in-v151">What's New in v1.5.1</a> •
   <a href="#examples">Examples</a> •
   <a href="#install">Install</a> •
   <a href="#quick-start">Quick Start</a> •
@@ -34,7 +34,14 @@
 
 ---
 
-## What's New in v1.5.0
+## What's New in v1.5.1
+
+- **Dead Cells-Style Tangent-Space Normal Maps (`normal-map`, `--normal-maps`):** Synthesize pure-Python OpenGL `+Y`-up normal maps (`O(H*W)` distance transform + micro-relief + flat `(128,128,255)` VFX) with Unity 2D URP `_NormalMap` secondary-texture metadata, analytic `rig25d` caching, `export_{K}x/` scaled normals, and Tier-1 0px alpha-parity gating.
+- **High-Detail Surface Craft, Scale3x RotSprite & `--skin-master`:** Adds vectorized UV-locked `2×2` micro-detail clusters, depth AO, and stepped rim lighting in `rig25d`, Scale3x `method rotsprite` rotation with aliasing orphan despeckling (`rotate.py`), and `rig draft --skin-master` (`base: "f0"` single-resample Rigid & Split-Ready 2-bone IK rigs).
+- **Crunchy High-to-Low Combat VFX & Verified Showcases (`showcase`):** Adds `vfx_smear_fan`, `vfx_speed_lines`, `--over`, and `style serrated|splash|slash_hit|wisp|pushoff`, high-to-low `rig25d` attack presets with `~2.5×` hit-stop, MIT schematics `VR-006..VR-007`, and `pixelsmith showcase` (`--name`, `--normal-side-by-side`, `--verify`) with hero Frame-0 verification.
+- **Empirically Calibrated Craft QA & Gate Enforcement:** Enforces `low-detail-large-part`, `attack-missing-smear-trail`, `attack-cramped-reach`, `torso-teleport-spike`, `loop-seam-exceeds-step`, provenance-scoped `deform-shimmer-budget`, `collapse-mass-loss`, `trailing-static-pad`, Tier-1 normal parity, and Tier-2 `*_showcase.gif` verification.
+
+### Previous: v1.5.0
 
 - **Prompt-Independent Spec Compiler (`spec compile|resolve`):** Splits EN/VI prompts into characters-before-scenes `pixelsmith-work-order/1` deliverables with interactive/non-blocking defaults, `12+`-frame character cycles (`16+` for `attack_enemy`, `14+` for `death`), `1920x1080 -> 480x270 @ 4x` scene scaling, `volumetric_2d` planning, and `aseprite_policy="handoff_only"`.
 - **Rotation, Ephemeral VFX & Eased In-Betweens:** Adds palette-locked 3×3 outline-priority `rotate_part` / `rotate_segment` with seam welding and cumulative state (`rotate.py`), `vfx_smear_arc` / `vfx_swoosh` / `vfx_impact` / `vfx_dust` / `vfx_clear` on `ephemeral_vfx: true` targets (`vfx_ops.py`, `LINEAGE_VFX_SMEAR = 8`), and automated key-to-key easing (`pixelsmith anim draft`) while preserving `STYLE_CHECKS["smooth"]["min_frames"] == 6` for legacy specs.
@@ -123,7 +130,7 @@ unzip pixelsmith-skill-v<version>.zip -d ~/.claude/skills/   # Claude Code
 unzip pixelsmith-skill-v<version>.zip -d .agent/skills/      # Gemini / Antigravity
 ```
 
-> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md`, `references/`, and the 5 bundled MIT pose/motion schematics (`VR-001..VR-005`); install the CLI wheel above so your agent can run `pixelsmith` commands.
+> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md`, `references/`, and the 7 bundled MIT pose/motion/craft schematics (`VR-001..VR-007`); install the CLI wheel above so your agent can run `pixelsmith` commands.
 
 ### From Source
 
@@ -176,7 +183,7 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 |---|---|
 | `init`, `spec`, `brief`, `plan`, `palette`, `ref` | Initialize project style, compile prompts (`spec compile` / `resolve`), manage briefs, 9-domain `visual_plan.json`, palettes, and references |
 | `clean`, `to-grid`, `from-grid`, `patch`, `show`, `lint`, `diff` | Convert, clean, inspect, lint, and coordinate-patch `.pgrid` sprites |
-| `anim`, `motion`, `choreo`, `rig` | Scaffold/draft/build/retime/lint `12+`f `.patch` animations (`anim draft`), bake procedural motion, manage choreography, and init/check/draft `pixelsmith-rig25d/1` rigs |
+| `anim`, `motion`, `choreo`, `rig`, `normal-map`, `showcase` | Scaffold/draft/build/retime/lint `12+`f `.patch` animations (`--normal-maps`), bake procedural motion, manage choreography, init/check/draft `pixelsmith-rig25d/1` rigs (`--skin-master`), synthesize tangent-space normal maps, and assemble verified hero-Frame-0 showcase GIFs |
 | `anatomy`, `layers` | Rig multi-part `anatomy.json` locks and verify `layers.json` underpainting & 5-panel previews |
 | `scene check / build`, `package verify`, `import-aseprite` | Build & verify `pixelsmith-scene/1` Form A/B/C `.aseprite` packages (with optional `--export-scale`) and import `.aseprite` files |
 | `qa`, `gate`, `trace`, `repair` | Unified 4-tier QA with `--evidence-dir` crops, read-only Definition-of-Done `gate`, pixel provenance tracing, and bounded repair checks |

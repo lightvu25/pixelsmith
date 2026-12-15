@@ -12,7 +12,7 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v1.5.0; run `pytest -q` for the current test count)
+## What exists today (v1.5.1; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|
@@ -37,6 +37,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `masks.py` | `pixelsmith-mask` helpers and morphological masks |
 | `motion_ops.py` | Motion Operator System: springs, shear, squash/stretch, ripple, micro-motion & one-way patch bake |
 | `motion_plan.py` | `pixelsmith-motion-plan/1` schema loading & validation |
+| `normal_map.py` | pure-Python tangent-space normal map synthesis (`O(H*W)` FH EDT, OpenGL/DirectX, `pixelsmith normal-map`), packing & 0px alpha parity check |
 | `output_package.py` | OD-F 3-form output package builder & 9-check `pixelsmith package verify` |
 | `palette.py` | presets (`sweetie16`, `pico8`, `gameboy`, `1bit`), Lab nearest-color, palette extraction (heuristic) |
 | `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `rotate_part`, `vfx_*`, `deform_clear`, `layer`, `move_segment` |
@@ -52,6 +53,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `rotate.py` | deterministic palette-locked pixel-art pivot rotation and joint seam welding (`rotate_part` / `rotate_segment`) |
 | `safety.py` | workspace trust-root boundary & isolated export session guards |
 | `scene.py` | declarative multi-layer scenes (`pixelsmith-scene/1`) and unified scene QA/build |
+| `showcase.py` | built-in verified hero-Frame-0 multi-clip showcase reel builder (`pixelsmith showcase`, `--name`, `--normal-side-by-side`, `--verify`) |
 | `spec_compiler.py` | non-blocking EN/VI prompt compiler (`pixelsmith-work-order/1`, `pixelsmith spec compile|resolve`) |
 | `templates.py` | animation templates (`idle walk run jump attack attack_hero attack_enemy hurt death power_up custom`), `scaffold()`, 12+ frame defaults |
 | `vfx_ops.py` | deterministic attack/motion VFX primitives (`vfx_smear_arc`, `vfx_swoosh`, `vfx_impact`, `vfx_dust`, `vfx_clear`) |
