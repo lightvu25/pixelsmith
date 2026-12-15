@@ -50,10 +50,11 @@ _MANIFEST_TOP_REQ = {
     "layers",
     "frames",
 }
-_MANIFEST_TOP_OPT = {"pivot_norm_unity"}
+_MANIFEST_TOP_OPT = {"pivot_norm_unity", "normal_sheet"}
 _MANIFEST_SIZE_REQ = {"w", "h"}
 _MANIFEST_LAYER_REQ = {"id", "name", "z", "visible", "opacity"}
 _MANIFEST_FRAME_REQ = {"index", "id", "kind", "duration_ms", "events", "flattened_png", "layer_pngs"}
+_MANIFEST_FRAME_OPT = {"normal_png"}
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _POSIX_ESCAPE_ERRNOS = {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP), errno.ENOTDIR}
 
@@ -84,7 +85,7 @@ def png_bytes(img: Image.Image) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def build_manifest_dict(spec: Any, frames: Sequence[Any]) -> Dict[str, Any]:
+def build_manifest_dict(spec: Any, frames: Sequence[Any], *, normal_maps: bool = False) -> Dict[str, Any]:
     """Build a closed pixelsmith-layer-manifest/1 dictionary from resolved M2 frames."""
     lspec = spec.layers_spec
     if lspec is None:
@@ -103,18 +104,19 @@ def build_manifest_dict(spec: Any, frames: Sequence[Any]) -> Dict[str, Any]:
     ]
     frames_meta = []
     for idx, fr in enumerate(frames):
-        frames_meta.append(
-            {
-                "index": int(idx),
-                "id": str(fr.spec.id),
-                "kind": str(fr.spec.kind),
-                "duration_ms": int(fr.spec.duration_ms),
-                "events": [str(ev) for ev in fr.spec.events],
-                "flattened_png": f"frames/{spec.name}_{idx:02d}.png",
-                "layer_pngs": {ld.id: f"layers/{ld.id}/frame_{idx:03d}.png" for ld in lspec.layers},
-            }
-        )
-    manifest = {
+        f_entry: Dict[str, Any] = {
+            "index": int(idx),
+            "id": str(fr.spec.id),
+            "kind": str(fr.spec.kind),
+            "duration_ms": int(fr.spec.duration_ms),
+            "events": [str(ev) for ev in fr.spec.events],
+            "flattened_png": f"frames/{spec.name}_{idx:02d}.png",
+            "layer_pngs": {ld.id: f"layers/{ld.id}/frame_{idx:03d}.png" for ld in lspec.layers},
+        }
+        if normal_maps:
+            f_entry["normal_png"] = f"frames/{spec.name}_{idx:02d}_normal.png"
+        frames_meta.append(f_entry)
+    manifest: Dict[str, Any] = {
         "schema": MANIFEST_SCHEMA,
         "app": "pixelsmith",
         "version": str(__version__),
@@ -129,6 +131,8 @@ def build_manifest_dict(spec: Any, frames: Sequence[Any]) -> Dict[str, Any]:
         "layers": layers_meta,
         "frames": frames_meta,
     }
+    if normal_maps:
+        manifest["normal_sheet"] = f"{spec.name}_normal.png"
     return validate_manifest_dict(manifest)
 
 
@@ -246,12 +250,17 @@ def validate_manifest_dict(raw: Any) -> Dict[str, Any]:
         seen_zs.add(lz)
         prev_z = lz
 
+    if "normal_sheet" in obj and obj["normal_sheet"] is not None:
+        validate_rel_posix_syntax(obj["normal_sheet"], max_leading_up=0, err_cls=SpecError)
+
     raw_frames = obj["frames"]
     if not isinstance(raw_frames, list) or not raw_frames:
         raise SpecError("invalid-spec-field: manifest.frames must be a non-empty list", code="invalid-spec-field")
     seen_fids: Set[str] = set()
     for idx_f, raw_f in enumerate(raw_frames):
-        fobj = check_closed_keys(raw_f, _MANIFEST_FRAME_REQ, set(), f"manifest.frames[{idx_f}]", err_cls=SpecError)
+        fobj = check_closed_keys(
+            raw_f, _MANIFEST_FRAME_REQ, _MANIFEST_FRAME_OPT, f"manifest.frames[{idx_f}]", err_cls=SpecError
+        )
         fidx = fobj["index"]
         fid = fobj["id"]
         fkind = fobj["kind"]
@@ -302,6 +311,8 @@ def validate_manifest_dict(raw: Any) -> Dict[str, Any]:
             )
         for lid in seen_lids:
             validate_rel_posix_syntax(layer_map[lid], max_leading_up=0, err_cls=SpecError)
+        if "normal_png" in fobj and fobj["normal_png"] is not None:
+            validate_rel_posix_syntax(fobj["normal_png"], max_leading_up=0, err_cls=SpecError)
 
     return obj
 
@@ -368,6 +379,30 @@ def _verify_manifest_and_images_with_reader(manifest_bytes: bytes, read_rel_byte
         flat_bytes = read_rel_bytes(fobj["flattened_png"])
         layer_bytes = {lobj["id"]: read_rel_bytes(fobj["layer_pngs"][lobj["id"]]) for lobj in layers_meta}
         verify_frame_rgba_equivalence(w, h, layers_meta, flat_bytes, layer_bytes, frame_index=idx_f)
+        if fobj.get("normal_png"):
+            from .normal_map import verify_normal_map_parity
+
+            norm_bytes = read_rel_bytes(fobj["normal_png"])
+            with Image.open(io.BytesIO(flat_bytes)) as fim:
+                d_rgba = np.array(fim.convert("RGBA"), dtype=np.uint8)
+            with Image.open(io.BytesIO(norm_bytes)) as nim:
+                n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
+            par_findings = verify_normal_map_parity(d_rgba, n_rgba, label=f"frame {idx_f}")
+            if par_findings:
+                raise SpecError(
+                    f"normal-map-parity-mismatch: frame {idx_f} {fobj['normal_png']!r}: {par_findings[0]['message']}",
+                    code="normal-map-parity-mismatch",
+                )
+    if m.get("normal_sheet"):
+        ns_bytes = read_rel_bytes(m["normal_sheet"])
+        try:
+            with Image.open(io.BytesIO(ns_bytes)) as nsim:
+                nsim.convert("RGBA")
+        except Exception as exc:
+            raise SpecError(
+                f"normal-map-parity-mismatch: unreadable normal_sheet {m['normal_sheet']!r} ({exc})",
+                code="normal-map-parity-mismatch",
+            ) from exc
     return {
         "ok": True,
         "schema": m["schema"],
@@ -1110,25 +1145,32 @@ def write_layered_bundle_in_session(
     gif_bytes: bytes,
     contact_bytes: bytes,
     diff_bytes: Optional[bytes] = None,
+    normal_frame_bytes: Optional[Sequence[bytes]] = None,
+    normal_sheet_bytes: Optional[bytes] = None,
 ) -> None:
     """Write flattened + layered PNGs, manifest, and sheet artifacts via an already-open session."""
     lspec = spec.layers_spec
     if lspec is None:
         raise SpecError("layers_spec is required for layered export", code="invalid-spec-field")
 
-    manifest_dict = build_manifest_dict(spec, frames)
+    has_normals = normal_frame_bytes is not None and normal_sheet_bytes is not None
+    manifest_dict = build_manifest_dict(spec, frames, normal_maps=has_normals)
     manifest_bytes = serialize_manifest(manifest_dict)
 
     for idx, fr in enumerate(frames):
         if fr.m2_state is None:
             raise SpecError(f"frame {fr.spec.id!r}: missing m2_state for layered export", code="invalid-spec-field")
         session.write_atomic_bytes(("frames",), f"{spec.name}_{idx:02d}.png", png_bytes(fr.grid.to_image(1)))
+        if has_normals and normal_frame_bytes is not None:
+            session.write_atomic_bytes(("frames",), f"{spec.name}_{idx:02d}_normal.png", normal_frame_bytes[idx])
         session.write_atomic_bytes(("frames",), f"{spec.name}_{idx:02d}.pgrid", fr.grid.to_text().encode("utf-8"))
         for ldef in lspec.layers:
             layer_grid = Grid(fr.m2_state.layer_colors[ldef.id], fr.grid.palette)
             session.write_atomic_bytes(("layers", ldef.id), f"frame_{idx:03d}.png", png_bytes(layer_grid.to_image(1)))
 
     session.write_atomic_bytes((), f"{spec.name}.png", sheet_png_bytes)
+    if has_normals and normal_sheet_bytes is not None:
+        session.write_atomic_bytes((), f"{spec.name}_normal.png", normal_sheet_bytes)
     session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
     session.write_atomic_bytes((), f"{spec.name}.gif", gif_bytes)
     session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_bytes)

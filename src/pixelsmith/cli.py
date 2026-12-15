@@ -507,6 +507,10 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
     anchor = "none" if (b and b["guidance"].get("camera_view") == "top-down") else None
     role = b.get("asset_role") if b else None
     with_contracts = bool(getattr(a, "with_contracts", False))
+    brief_nm = bool(b["general"].get("normal_maps")) if b else False
+    brief_nc = (b["general"].get("normal_y_convention") or "opengl") if b else "opengl"
+    eff_nm = bool(getattr(a, "normal_maps", False) or brief_nm)
+    eff_nc = getattr(a, "normal_y_convention", None) or brief_nc
     spec = scaffold(
         a.name,
         template,
@@ -521,6 +525,8 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         anchor=anchor,
         role=role,
         with_contracts=with_contracts,
+        normal_maps=eff_nm,
+        normal_y_convention=eff_nc,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
@@ -600,6 +606,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         trace_enabled=eff_trace,
         aseprite=bool(getattr(a, "aseprite", False)),
         export_scale=int(getattr(a, "export_scale", 1)),
+        normal_maps=getattr(a, "normal_maps", None),
+        normal_y_convention=getattr(a, "normal_y_convention", None),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -612,7 +620,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
+    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "normal_sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
         if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
@@ -2097,6 +2105,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--frames", type=int, help="target total frame count (distributes in-betweens when >= key poses)")
     x.add_argument("--ppu", type=int, help="Unity pixels per unit (default: from --brief, else 16)")
     x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
+    x.add_argument("--normal-maps", action="store_true", help="enable tangent-space normal map export in spec.json")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (default opengl)")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")
@@ -2119,6 +2129,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
+    x.add_argument("--normal-maps", action="store_true", default=None, help="emit per-frame and packed-sheet _normal.png tangent-space normal maps")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (opengl +Y up or directx -Y down)")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")

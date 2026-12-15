@@ -75,6 +75,7 @@ _WO_DELIV_OPT = {
     "animation_style",
     "brief_path",
     "visual_plan_path",
+    "normal_maps",
 }
 
 _WO_Q_REQ = {"id", "key", "question", "recommended_default"}
@@ -310,6 +311,7 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
         "detail": None,
         "animation_style": None,
         "aseprite_mentioned": "aseprite" in lower,
+        "normal_maps": False,
     }
 
     if isinstance(existing_brief, dict):
@@ -318,6 +320,8 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
         anim = existing_brief.get("animation") or {}
         if gen.get("palette"):
             hints["palette"] = str(gen["palette"])
+        if gen.get("normal_maps") is True:
+            hints["normal_maps"] = True
         if guid.get("camera_view"):
             hints["camera_view"] = str(guid["camera_view"])
         if guid.get("direction"):
@@ -362,6 +366,13 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
             if re.search(rf"\b{st}\b", lower):
                 hints["animation_style"] = st
                 break
+
+    if not hints["normal_maps"]:
+        if re.search(
+            r"\b(?:normal[\s_-]?maps?|dead\s*cells|unity\s*(?:2d\s*)?urp|dynamic\s*lighting|_normalmap)\b",
+            lower,
+        ):
+            hints["normal_maps"] = True
 
     return hints
 
@@ -495,6 +506,7 @@ def _make_deliverable(
         "animation_style": None,
         "brief_path": None,
         "visual_plan_path": None,
+        "normal_maps": bool(global_hints.get("normal_maps", False)),
         "materialized": False,
     }
     eff_size = size_pair
@@ -783,6 +795,9 @@ def _materialize_deliverables(
         if b["general"].get("ppu") is None:
             b["general"]["ppu"] = max(d["native_size"])
         b["general"]["remove_background"] = d["kind"] != "scene_background"
+        if d.get("normal_maps"):
+            b["general"]["normal_maps"] = True
+            b["general"]["normal_y_convention"] = b["general"].get("normal_y_convention") or "opengl"
         b["guidance"]["camera_view"] = d.get("camera_view") or "side"
         b["guidance"]["direction"] = d.get("direction") or ("east" if b["guidance"]["camera_view"] == "side" else "south")
         b["guidance"]["outline"] = d.get("outline") or "selective"
@@ -897,6 +912,8 @@ def validate_work_order(raw: Any) -> Dict[str, Any]:
             if d.get(skey) is not None:
                 if not isinstance(d[skey], str) or not d[skey].strip():
                     raise SpecError(f"invalid-field-type: {ctx}.{skey} must be non-empty string", code="invalid-field-type")
+        if d.get("normal_maps") is not None and not isinstance(d["normal_maps"], bool):
+            raise SpecError(f"invalid-field-type: {ctx}.normal_maps must be bool", code="invalid-field-type")
 
     qs = obj["questions"]
     if not isinstance(qs, list):

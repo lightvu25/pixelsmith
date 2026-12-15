@@ -403,6 +403,7 @@ def _evaluate_animation_target(
     visual_plan_override: Optional[Path] = None,
     expected_min_frames: Optional[int] = None,
     expected_export_scale: int = 1,
+    expected_normal_maps: bool = False,
     deliverable_id: Optional[str] = None,
     deliverable_kind: str = "animation",
 ) -> Dict[str, Any]:
@@ -571,9 +572,14 @@ def _evaluate_animation_target(
         and (out_dir / f"{spec.name}.gif").is_file()
         and (out_dir / "frames").is_dir()
     )
+    needs_normal_maps = bool(spec.normal_maps or expected_normal_maps)
     has_manifest = (not needs_manifest) or (out_dir / "manifest.json").is_file()
     has_scale_dir = (expected_export_scale <= 1) or (out_dir / f"export_{expected_export_scale}x").is_dir()
-    output_ready = has_core_out and has_manifest and has_scale_dir
+    has_normal_out = (not needs_normal_maps) or (
+        (out_dir / f"{spec.name}_normal.png").is_file()
+        and all((out_dir / "frames" / f"{spec.name}_{i:02d}_normal.png").is_file() for i in range(len(spec.frames)))
+    )
+    output_ready = has_core_out and has_manifest and has_scale_dir and has_normal_out
 
     if not output_ready:
         if build_missing and frames_ok:
@@ -584,6 +590,7 @@ def _evaluate_animation_target(
                 require_lock=False,
                 trace_enabled=True,
                 export_scale=expected_export_scale,
+                normal_maps=True if needs_normal_maps else None,
             )
             build_performed = True
         else:
@@ -611,7 +618,7 @@ def _evaluate_animation_target(
                 t1_state = "FAIL"
                 _add(exc.code or "manifest-verification-failed", str(exc))
         else:
-            frame_pngs = list((out_dir / "frames").glob("*.png"))
+            frame_pngs = [p for p in (out_dir / "frames").glob("*.png") if not p.name.endswith("_normal.png")]
             if len(frame_pngs) != len(spec.frames):
                 manifest_verified = False
                 t1_state = "FAIL"
@@ -1098,6 +1105,7 @@ def _evaluate_work_order(
                             visual_plan_override=vp_override,
                             expected_min_frames=d.get("min_frames"),
                             expected_export_scale=exp_scale,
+                            expected_normal_maps=bool(d.get("normal_maps", False)),
                             deliverable_id=f"{did}:{anim_name}",
                             deliverable_kind=kind,
                         )
@@ -1148,6 +1156,7 @@ def _evaluate_work_order(
                         visual_plan_override=vp_override,
                         expected_min_frames=d.get("min_frames"),
                         expected_export_scale=exp_scale,
+                        expected_normal_maps=bool(d.get("normal_maps", False)),
                         deliverable_id=did,
                         deliverable_kind=kind,
                     )

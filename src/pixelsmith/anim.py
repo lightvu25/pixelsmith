@@ -128,6 +128,8 @@ class AnimSpec:
     layers_spec: Optional[object] = None
     sprite_root: Optional[Path] = None
     motion_plan_spec: Optional[dict] = None
+    normal_maps: bool = False
+    normal_y_convention: str = "opengl"
 
     @property
     def dir(self) -> Path:
@@ -282,6 +284,20 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             if ck == "min_socket_retain" and not (0.0 < float(cv) <= 1.0):
                 raise SpecError(f"{p}: min_socket_retain={cv} must be in (0.0, 1.0]", code="invalid-spec-field")
 
+    raw_norm_maps = raw.get("normal_maps", False)
+    if not isinstance(raw_norm_maps, bool):
+        raise SpecError(f"{p}: normal_maps must be a boolean", code="invalid-field-type")
+    raw_norm_conv = raw.get("normal_y_convention", "opengl")
+    if not isinstance(raw_norm_conv, str):
+        raise SpecError(f"{p}: normal_y_convention must be a string", code="invalid-field-type")
+    from .normal_map import NORMAL_Y_CONVENTIONS
+    norm_conv_val = raw_norm_conv.strip().lower()
+    if norm_conv_val not in NORMAL_Y_CONVENTIONS:
+        raise SpecError(
+            f"{p}: normal_y_convention must be one of {', '.join(NORMAL_Y_CONVENTIONS)} (got {raw_norm_conv!r})",
+            code="invalid-spec-field",
+        )
+
     spec = AnimSpec(
         name=str(raw["name"]),
         master=str(raw["master"]),
@@ -299,6 +315,8 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         layers=layers_rel,
         choreography=raw.get("choreography"),
         motion_plan=raw.get("motion_plan"),
+        normal_maps=raw_norm_maps,
+        normal_y_convention=norm_conv_val,
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
@@ -804,24 +822,151 @@ def write_sheet(frames: List[ResolvedFrame], path, columns: Optional[int]) -> Tu
     return sheet.width, sheet.height, cols
 
 
-def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, size: Tuple[int, int, int]) -> dict:
+def _resolve_frame_normal_bytes(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    *,
+    columns: Optional[int],
+    y_convention: str,
+) -> Tuple[List[bytes], bytes]:
+    """Generate per-frame normal PNG bytes (hitting rig25d SHA-256 analytic cache when valid) and packed sheet PNG bytes."""
+    import hashlib
+    from .anatomy import is_symlink_or_junction
+    from .normal_map import (
+        normalize_y_convention,
+        pack_normal_sheet,
+        synthesize_normal_map_2d,
+        verify_normal_map_parity,
+    )
+
+    conv = normalize_y_convention(y_convention)
+    spec_dir_res = spec.dir.resolve(strict=False)
+    cache_frames: Dict[str, Any] = {}
+    cache_path = spec.dir / "normals" / "normal_cache.json"
+    if cache_path.is_file() and not is_symlink_or_junction(cache_path) and not is_symlink_or_junction(cache_path.parent):
+        try:
+            cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cache_obj, dict)
+                and cache_obj.get("schema") == "pixelsmith-normal-cache/1"
+                and str(cache_obj.get("y_convention", "")).lower() == conv
+                and isinstance(cache_obj.get("frames"), dict)
+            ):
+                cache_frames = cache_obj["frames"]
+        except (OSError, json.JSONDecodeError):
+            cache_frames = {}
+
+    anat = spec.anatomy_spec
+    ephem_pidxs = (
+        {anat.part_to_idx[pid] for pid, pd in anat.parts.items() if pd.ephemeral_vfx}
+        if anat is not None
+        else set()
+    )
+
+    frame_norm_bytes: List[bytes] = []
+    frame_norm_arrays: List[np.ndarray] = []
+    for rf in frames:
+        fid = rf.spec.id
+        data = rf.grid.data
+        h, w = data.shape
+        frame_sha = hashlib.sha256(np.ascontiguousarray(data, dtype=np.int16).tobytes()).hexdigest()
+
+        used_cache = False
+        c_entry = cache_frames.get(fid)
+        if (
+            isinstance(c_entry, dict)
+            and c_entry.get("sha256") == frame_sha
+            and isinstance(c_entry.get("normal_png"), str)
+        ):
+            cand_p = (spec.dir / c_entry["normal_png"]).resolve(strict=False)
+            if (
+                cand_p.is_file()
+                and cand_p.is_relative_to(spec_dir_res)
+                and not is_symlink_or_junction(cand_p)
+            ):
+                raw_nb = cand_p.read_bytes()
+                try:
+                    with Image.open(io.BytesIO(raw_nb)) as nim:
+                        n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
+                    d_rgba = np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+                    par_findings = verify_normal_map_parity(d_rgba, n_rgba, label=f"{fid}_normal")
+                    if not par_findings:
+                        frame_norm_bytes.append(raw_nb)
+                        frame_norm_arrays.append(n_rgba)
+                        used_cache = True
+                except Exception:
+                    used_cache = False
+
+        if not used_cache:
+            part_g: Optional[np.ndarray] = None
+            vfx_m: Optional[np.ndarray] = None
+            if rf.m2_state is not None:
+                part_g = rf.m2_state.stack.comp_part
+                if ephem_pidxs:
+                    vfx_m = np.isin(part_g, list(ephem_pidxs))
+            elif rf.m1_state is not None:
+                part_g = rf.m1_state.part_grid
+                if ephem_pidxs:
+                    vfx_m = np.isin(part_g, list(ephem_pidxs))
+            n_rgba = synthesize_normal_map_2d(
+                rf.grid,
+                part_grid=part_g,
+                vfx_mask=vfx_m,
+                y_convention=conv,
+            )
+            frame_norm_bytes.append(png_bytes(Image.fromarray(n_rgba, mode="RGBA")))
+            frame_norm_arrays.append(n_rgba)
+
+    cols = columns or len(frames)
+    sheet_png_bytes, _sheet_dims = pack_normal_sheet(frame_norm_arrays, columns=cols)
+    return frame_norm_bytes, sheet_png_bytes
+
+
+def sheet_json(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    sheet_name: str,
+    size: Tuple[int, int, int],
+    *,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
+) -> dict:
     g0 = frames[0].grid
     sw, sh, cols = size
     entries = []
     for i, f in enumerate(frames):
         x, y = (i % cols) * g0.width, (i // cols) * g0.height
-        entries.append(
-            {
-                "filename": f"{spec.name} {i}",
-                "frame": {"x": x, "y": y, "w": g0.width, "h": g0.height},
-                "rotated": False,
-                "trimmed": False,
-                "spriteSourceSize": {"x": 0, "y": 0, "w": g0.width, "h": g0.height},
-                "sourceSize": {"w": g0.width, "h": g0.height},
-                "duration": f.spec.duration_ms,
-            }
-        )
+        entry: Dict[str, Any] = {
+            "filename": f"{spec.name} {i}",
+            "frame": {"x": x, "y": y, "w": g0.width, "h": g0.height},
+            "rotated": False,
+            "trimmed": False,
+            "spriteSourceSize": {"x": 0, "y": 0, "w": g0.width, "h": g0.height},
+            "sourceSize": {"w": g0.width, "h": g0.height},
+            "duration": f.spec.duration_ms,
+        }
+        if normal_maps:
+            entry["normalFrame"] = f"frames/{spec.name}_{i:02d}_normal.png"
+        entries.append(entry)
     events = [{"frame": i, "name": e} for i, f in enumerate(frames) for e in f.spec.events]
+    ps_meta: Dict[str, Any] = {
+        "cellWidth": g0.width,
+        "cellHeight": g0.height,
+        "columns": cols,
+        "ppu": spec.ppu,
+        "pivot": spec.pivot,
+        "loop": spec.loop,
+        "events": events,
+        "palette": [to_hex(c) for c in g0.palette],
+    }
+    if normal_maps:
+        norm_sheet_name = f"{spec.name}_normal.png"
+        ps_meta["normalSheet"] = norm_sheet_name
+        ps_meta["normalConvention"] = normal_y_convention
+        ps_meta["unitySecondaryTexture"] = {
+            "name": "_NormalMap",
+            "file": norm_sheet_name,
+        }
     return {
         "frames": entries,
         "meta": {
@@ -834,16 +979,7 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
             "frameTags": [
                 {"name": spec.name, "from": 0, "to": len(frames) - 1, "direction": spec.direction}
             ],
-            "pixelsmith": {
-                "cellWidth": g0.width,
-                "cellHeight": g0.height,
-                "columns": cols,
-                "ppu": spec.ppu,
-                "pivot": spec.pivot,
-                "loop": spec.loop,
-                "events": events,
-                "palette": [to_hex(c) for c in g0.palette],
-            },
+            "pixelsmith": ps_meta,
         },
     }
 
@@ -854,6 +990,9 @@ def _write_anim_export_scale_sidecars_in_session(
     frames: Sequence[ResolvedFrame],
     sheet_png_bytes: bytes,
     export_scale: int,
+    *,
+    normal_frame_bytes: Optional[Sequence[bytes]] = None,
+    normal_sheet_bytes: Optional[bytes] = None,
 ) -> None:
     """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
     sub = f"export_{export_scale}x" if export_scale > 1 else None
@@ -861,15 +1000,22 @@ def _write_anim_export_scale_sidecars_in_session(
         session.prune_export_scale_dirs(keep_name=sub)
     if export_scale <= 1 or sub is None:
         return
+    keep_names = {f"{spec.name}_{i:02d}.png" for i in range(len(frames))}
     for i, f in enumerate(frames):
         session.write_atomic_bytes((sub, "frames"), f"{spec.name}_{i:02d}.png", png_bytes(f.grid.to_image(export_scale)))
+        if normal_frame_bytes is not None:
+            n_name = f"{spec.name}_{i:02d}_normal.png"
+            keep_names.add(n_name)
+            session.write_atomic_bytes(
+                (sub, "frames"), n_name, scale_png_bytes_nearest(normal_frame_bytes[i], export_scale)
+            )
     if hasattr(session, "prune_stale_files"):
-        session.prune_stale_files(
-            (sub, "frames"),
-            {f"{spec.name}_{i:02d}.png" for i in range(len(frames))},
-            suffix=".png",
-        )
+        session.prune_stale_files((sub, "frames"), keep_names, suffix=".png")
     session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
+    if normal_sheet_bytes is not None:
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_normal.png", scale_png_bytes_nearest(normal_sheet_bytes, export_scale)
+        )
     k_gif_buf = io.BytesIO()
     write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
     session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
@@ -887,6 +1033,8 @@ def build_with_resolved(
     trace_enabled: bool = False,
     aseprite: bool = False,
     export_scale: int = 1,
+    normal_maps: Optional[bool] = None,
+    normal_y_convention: Optional[str] = None,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
     """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
 
@@ -897,6 +1045,11 @@ def build_with_resolved(
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
+    eff_normal_maps = spec.normal_maps if normal_maps is None else bool(normal_maps)
+    from .normal_map import normalize_y_convention
+    eff_norm_conv = normalize_y_convention(
+        spec.normal_y_convention if normal_y_convention is None else normal_y_convention
+    )
     op_table: Optional[BuildOpTable] = None
     motion_ctx: Optional[object] = None
     if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
@@ -918,6 +1071,13 @@ def build_with_resolved(
     sc = scale or _auto_scale(g0.width, g0.height)
     sheet_png = out / f"{spec.name}.png"
     diff_path = out / f"{spec.name}_diff.png"
+    norm_frame_bytes: Optional[List[bytes]] = None
+    norm_sheet_bytes: Optional[bytes] = None
+    norm_sheet_path: Optional[Path] = (out / f"{spec.name}_normal.png") if eff_normal_maps else None
+    if eff_normal_maps:
+        norm_frame_bytes, norm_sheet_bytes = _resolve_frame_normal_bytes(
+            spec, frames, columns=columns, y_convention=eff_norm_conv
+        )
 
     if spec.layers_spec is not None:
         if hide_layers and only_keys:
@@ -925,7 +1085,17 @@ def build_with_resolved(
 
         sheet_buf = io.BytesIO()
         size = write_sheet(frames, sheet_buf, columns)
-        sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+        sheet_meta_bytes = json.dumps(
+            sheet_json(
+                spec,
+                frames,
+                sheet_png.name,
+                size,
+                normal_maps=eff_normal_maps,
+                normal_y_convention=eff_norm_conv,
+            ),
+            indent=2,
+        ).encode("utf-8")
         gif_buf = io.BytesIO()
         gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
         contact_buf = io.BytesIO()
@@ -952,6 +1122,8 @@ def build_with_resolved(
                 gif_bytes=gif_buf.getvalue(),
                 contact_bytes=contact_buf.getvalue(),
                 diff_bytes=diff_bytes,
+                normal_frame_bytes=norm_frame_bytes,
+                normal_sheet_bytes=norm_sheet_bytes,
             )
             if ase_bytes is not None:
                 session.write_atomic_bytes((), f"{spec.name}.aseprite", ase_bytes)
@@ -1019,7 +1191,15 @@ def build_with_resolved(
                     write_mc_diff_sheet(frames, mc_buf, sc)
                     session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
 
-            _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
+            _write_anim_export_scale_sidecars_in_session(
+                session,
+                spec,
+                frames,
+                sheet_buf.getvalue(),
+                exp_scale,
+                normal_frame_bytes=norm_frame_bytes,
+                normal_sheet_bytes=norm_sheet_bytes,
+            )
             session.verify_isolated_export()
 
         summary = {
@@ -1027,12 +1207,15 @@ def build_with_resolved(
             "frames": len(frames),
             "gif_frames": gif_frames,
             "export_scale": exp_scale,
+            "normal_maps": eff_normal_maps,
+            "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
             "op_table": op_table.to_dict() if op_table is not None else None,
             "files": {
                 "sheet": str(sheet_png),
+                "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
                 "json": str(out / f"{spec.name}.json"),
                 "gif": str(out / f"{spec.name}.gif"),
                 "contact": str(out / f"{spec.name}_contact.png"),
@@ -1055,7 +1238,17 @@ def build_with_resolved(
 
     sheet_buf = io.BytesIO()
     size = write_sheet(frames, sheet_buf, columns)
-    sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+    sheet_meta_bytes = json.dumps(
+        sheet_json(
+            spec,
+            frames,
+            sheet_png.name,
+            size,
+            normal_maps=eff_normal_maps,
+            normal_y_convention=eff_norm_conv,
+        ),
+        indent=2,
+    ).encode("utf-8")
     gif_buf = io.BytesIO()
     gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
     contact_buf = io.BytesIO()
@@ -1079,12 +1272,16 @@ def build_with_resolved(
             f_buf = io.BytesIO()
             f.grid.to_image(1).save(f_buf, format="PNG")
             session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.png", f_buf.getvalue())
+            if norm_frame_bytes is not None:
+                session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}_normal.png", norm_frame_bytes[i])
             pgrid_txt = f.grid.to_text()
             if trace_enabled:
                 # Comment-safe header reference ignored by Grid.from_text
                 pgrid_txt = pgrid_txt.replace("---\n", f"# trace-ref: trace/{spec.name}_{i:02d}.ptrace.npz\n---\n", 1)
             session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.pgrid", pgrid_txt.encode("utf-8"))
         session.write_atomic_bytes((), f"{spec.name}.png", sheet_buf.getvalue())
+        if norm_sheet_bytes is not None:
+            session.write_atomic_bytes((), f"{spec.name}_normal.png", norm_sheet_bytes)
         session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
         session.write_atomic_bytes((), f"{spec.name}.gif", gif_buf.getvalue())
         session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_buf.getvalue())
@@ -1104,18 +1301,29 @@ def build_with_resolved(
 
             cached_lint_report = lint_animation(spec, frames)
             crops = write_failure_crops_in_session(session, frames, list(cached_lint_report["findings"]), out)
-        _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
+        _write_anim_export_scale_sidecars_in_session(
+            session,
+            spec,
+            frames,
+            sheet_buf.getvalue(),
+            exp_scale,
+            normal_frame_bytes=norm_frame_bytes,
+            normal_sheet_bytes=norm_sheet_bytes,
+        )
     summary = {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
         "export_scale": exp_scale,
+        "normal_maps": eff_normal_maps,
+        "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
         "op_table": op_table.to_dict() if op_table is not None else None,
         "files": {
             "sheet": str(sheet_png),
+            "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
             "json": str(out / f"{spec.name}.json"),
             "gif": str(out / f"{spec.name}.gif"),
             "contact": str(out / f"{spec.name}_contact.png"),
@@ -1146,6 +1354,8 @@ def build(
     trace_enabled: bool = False,
     aseprite: bool = False,
     export_scale: int = 1,
+    normal_maps: Optional[bool] = None,
+    normal_y_convention: Optional[str] = None,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -1163,5 +1373,7 @@ def build(
         trace_enabled=trace_enabled,
         aseprite=aseprite,
         export_scale=export_scale,
+        normal_maps=normal_maps,
+        normal_y_convention=normal_y_convention,
     )
     return summary

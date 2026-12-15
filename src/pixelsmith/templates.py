@@ -253,6 +253,8 @@ def scaffold(
     *,
     role: Optional[str] = None,
     with_contracts: bool = False,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
 ) -> dict:
     """Write spec.json and patch stubs into out_dir. Returns the spec dict.
 
@@ -422,6 +424,11 @@ def scaffold(
     }
     if pingpong:
         spec["direction"] = "pingpong"
+    if normal_maps:
+        from .normal_map import normalize_y_convention
+
+        spec["normal_maps"] = True
+        spec["normal_y_convention"] = normalize_y_convention(normal_y_convention)
     spec_path = out / "spec.json"
     spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
 
