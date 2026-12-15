@@ -100,6 +100,7 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
+from .normal_map import NORMAL_Y_CONVENTIONS, generate_normal_map_file
 from .rig25d import (
     ARCHETYPES,
     Rig25DError,
@@ -1923,6 +1924,27 @@ def cmd_rig_draft(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_normal_map(a: argparse.Namespace) -> int:
+    rep = generate_normal_map_file(
+        a.input,
+        a.output,
+        anatomy_path=a.anatomy,
+        layers_path=a.layers,
+        y_convention=a.y_convention,
+        micro_strength=a.micro_strength,
+        quantize_steps=a.quantize,
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"normal-map: {rep['output']} ({rep['width']}x{rep['height']}, "
+            f"{rep['convention']}, opaque={rep['opaque_px']}px)"
+        )
+    return 0
+
+
 # ------------------------------------------------------------------ parser
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
@@ -2521,6 +2543,18 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_draft)
+
+    s = sub.add_parser("normal-map", help="generate a pixel-snapped tangent-space normal map PNG (Unity 2D URP ready)")
+    s.add_argument("input", help="input .pgrid or .png sprite")
+    s.add_argument("-o", "--output", required=True, help="output _normal.png path")
+    s.add_argument("--anatomy", help="optional anatomy.json for part-isolated dome & VFX flatness")
+    s.add_argument("--layers", help="optional layers.json for ephemeral VFX flatness")
+    s.add_argument("--y-convention", choices=list(NORMAL_Y_CONVENTIONS), default="opengl", help="tangent Y axis (default: opengl for Unity 2D URP)")
+    s.add_argument("--micro-strength", type=float, default=0.35, help="intra-part luminance micro-relief weight (default: 0.35)")
+    s.add_argument("--quantize", type=int, default=0, help="optional stepped normal facet quantization levels (0 = smooth)")
+    s.add_argument("--workspace-root", help="optional trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_normal_map)
     return p
 
 
