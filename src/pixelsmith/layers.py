@@ -2921,8 +2921,8 @@ def apply_m2_patch(
             if is_part_op:
                 if target_id not in anat.part_to_idx:
                     raise _perr(lineno, "unknown-part-in-patch", f"unknown part {target_id!r}")
-                around_xy, pivot_joint, wc_opt, over, under = parse_rotate_cmd_suffix(
-                    suffix, lineno, allow_children_flags=True
+                around_xy, pivot_joint, wc_opt, over, under, rot_method = parse_rotate_cmd_suffix(
+                    suffix, lineno, allow_children_flags=True, include_method=True
                 )
                 has_wc = bool(wc_opt)
                 root_part = target_id
@@ -2930,8 +2930,8 @@ def apply_m2_patch(
             else:
                 if target_id not in lspec.segments:
                     raise _perr(lineno, "unknown-segment-in-patch", f"unknown segment {target_id!r}")
-                around_xy, pivot_joint, _wc_opt, over, under = parse_rotate_cmd_suffix(
-                    suffix, lineno, allow_children_flags=False
+                around_xy, pivot_joint, _wc_opt, over, under, rot_method = parse_rotate_cmd_suffix(
+                    suffix, lineno, allow_children_flags=False, include_method=True
                 )
                 has_wc = False
                 seg_only_def = lspec.segments[target_id]
@@ -3096,7 +3096,9 @@ def apply_m2_patch(
 
                 render_deg = rec.theta_deg - rec.base_theta_deg
                 delta_prev = prev_theta - rec.base_theta_deg
-                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(
+                    rec.base_mask, render_deg, rec.pivot_xy, method=rot_method
+                )
                 if rotate_bounds_policy == "error" and clipped_cnt > 0:
                     from .motion_plan import MotionPlanError
 
@@ -3108,7 +3110,7 @@ def apply_m2_patch(
 
                 for lid, (c_base, m_base, s_base, ro_base) in (rec.layer_bases or {}).items():
                     out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
-                        c_base, m_base, palette, render_deg, rec.pivot_xy
+                        c_base, m_base, palette, render_deg, rec.pivot_xy, method=rot_method
                     )
 
                     # Same-layer bounded <=1px joint weld (preserving isolated layer replay parity)

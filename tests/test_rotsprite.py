@@ -1,0 +1,169 @@
+"""Tests for Task 3A: Scale3x contour-preserving method='rotsprite' rotation and patch syntax."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from pixelsmith.anatomy import PatchError, apply_m1_patch, init_m1_frame0, load_anatomy, save_parts_grid
+from pixelsmith.grid import Grid
+from pixelsmith.layers import apply_m2_patch, init_m2_frame0, load_layers, save_segments_grid
+from pixelsmith.palette import load_palette
+from pixelsmith.rotate import (
+    ROTATE_METHODS,
+    parse_rotate_cmd_suffix,
+    rotate_indexed_mask_with_map,
+)
+
+
+def _count_8conn_components(mask: np.ndarray) -> int:
+    h, w = mask.shape
+    vis = np.zeros_like(mask, dtype=bool)
+    n_cc = 0
+    for r0, c0 in zip(*np.nonzero(mask)):
+        if vis[r0, c0]:
+            continue
+        n_cc += 1
+        st = [(int(r0), int(c0))]
+        vis[r0, c0] = True
+        while st:
+            cr, cc = st.pop()
+            for dr in (-1, 0, 1):
+                for dc in (-1, 0, 1):
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = cr + dr, cc + dc
+                    if 0 <= nr < h and 0 <= nc < w and mask[nr, nc] and not vis[nr, nc]:
+                        vis[nr, nc] = True
+                        st.append((nr, nc))
+    return n_cc
+
+
+def test_rotsprite_preserves_diagonal_contour_and_returns_valid_dst_to_src():
+    assert ROTATE_METHODS == ("supersample", "rotsprite")
+    pal = load_palette("sweetie16")
+    # Build a crisp 1px-outlined diagonal blade (16x16 canvas)
+    h, w = 24, 24
+    c = np.full((h, w), -1, dtype=np.int16)
+    dark = 0
+    bright = 12
+    # 3px-wide blade with 1px dark outline and 1px bright core along horizontal axis
+    c[10:13, 6:19] = dark
+    c[11, 7:18] = bright
+    m = c >= 0
+
+    out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
+        c, m, pal, angle_deg=33.0, pivot_xy=(6.0, 11.0), method="rotsprite"
+    )
+    assert out_m.any()
+    assert _count_8conn_components(out_m) == 1, "rotated blade fragmented into disconnected pieces!"
+    assert int((out_c == bright).sum()) >= 6, "bright inner blade core disappeared under rotsprite!"
+    assert len(dst_to_src) == int(out_m.sum())
+    for (dx, dy), (sx, sy) in dst_to_src.items():
+        assert bool(out_m[dy, dx])
+        assert bool(m[sy, sx])
+
+    with pytest.raises(ValueError, match="method"):
+        rotate_indexed_mask_with_map(c, m, pal, angle_deg=15.0, pivot_xy=(6.0, 11.0), method="bilinear")
+
+
+def test_rotate_cmd_suffix_method_positive_negative_and_5tuple_compat(tmp_path: Path):
+    # Backward-compatible 5-tuple return by default
+    res5 = parse_rotate_cmd_suffix("around 8,8 --over", lineno=1, allow_children_flags=True)
+    assert len(res5) == 5
+
+    # include_method=True returns 6-tuple with default "supersample" or explicit "rotsprite"
+    res6_def = parse_rotate_cmd_suffix("around 8,8", lineno=1, allow_children_flags=True, include_method=True)
+    assert len(res6_def) == 6 and res6_def[5] == "supersample"
+
+    res6_rs = parse_rotate_cmd_suffix(
+        "around 8,8 method rotsprite --over", lineno=2, allow_children_flags=True, include_method=True
+    )
+    assert res6_rs[5] == "rotsprite" and res6_rs[3] is True
+
+    # Invalid method or duplicate method fails closed with PatchError
+    with pytest.raises(PatchError) as ei:
+        parse_rotate_cmd_suffix("method bilinear", lineno=3, allow_children_flags=True, include_method=True)
+    assert ei.value.code == "invalid-patch-syntax"
+
+    with pytest.raises(PatchError) as ei2:
+        parse_rotate_cmd_suffix("method rotsprite method supersample", lineno=4, allow_children_flags=True, include_method=True)
+    assert ei2.value.code == "invalid-patch-syntax"
+
+    # End-to-end M1 & M2 patch execution with `method rotsprite`
+    ws = tmp_path / "ws_rs"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    c = np.full((24, 24), -1, dtype=np.int16)
+    p = np.full((24, 24), -1, dtype=np.int16)
+    s = np.full((24, 24), -1, dtype=np.int16)
+    c[8:16, 4:10] = 2
+    p[8:16, 4:10] = 0
+    s[8:16, 4:10] = 0
+    c[10:13, 10:19] = 0
+    c[11, 11:18] = 12
+    p[10:13, 10:19] = 1
+    s[10:13, 10:19] = 1
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["torso", "arm"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_torso", "seg_arm"])
+    (ws / "anatomy.json").write_text(json.dumps({
+        "schema": "pixelsmith-anatomy/1",
+        "master": "master.pgrid",
+        "parts_grid": "master.parts",
+        "handedness": "character",
+        "parts": {
+            "torso": {"parent": None, "topology": "single", "connectivity": 8},
+            "arm": {"parent": "torso", "topology": "single", "connectivity": 8, "is_attachment_unit": True},
+        },
+        "joints": {"j_arm": {"child": "arm", "connectivity": 8, "min_contact_edges": 1}},
+    }), encoding="utf-8")
+    (ws / "layers.json").write_text(json.dumps({
+        "schema": "pixelsmith-layers/1",
+        "anatomy": "anatomy.json",
+        "flip_x_policy": "forbidden",
+        "segments_grid": "master.segments",
+        "layers": [
+            {"id": "body", "name": "Body", "z": 10, "visible": True, "opacity": 255},
+        ],
+        "segments": {
+            "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+            "seg_arm": {"part": "arm", "layer": "body", "mirror_segment": None},
+        },
+    }), encoding="utf-8")
+
+    anat = load_anatomy(str(ws / "anatomy.json"), workspace_root=ws)
+    st0_m1 = init_m1_frame0(anat)
+    m1_res = apply_m1_patch(
+        st0_m1,
+        "rotate_part arm by -35 around 10,11 method rotsprite --over\n",
+        anat,
+        {"f0": st0_m1},
+        "f1",
+    )
+    assert (m1_res.state.part_grid == 1).any()
+    assert int((m1_res.state.grid.data == 12).sum()) >= 5
+
+    lspec = load_layers(str(ws / "layers.json"), workspace_root=ws)
+    st0_m2 = init_m2_frame0(lspec)
+    m2_res = apply_m2_patch(
+        st0_m2,
+        "rotate_part arm by -35 around 10,11 method rotsprite --over\n",
+        lspec,
+        "f1",
+        f0_state=st0_m2,
+    )
+    assert (m2_res.state.layer_parts["body"] == 1).any()
+    assert int((m2_res.state.layer_colors["body"] == 12).sum()) >= 5
+
+    m2_seg = apply_m2_patch(
+        st0_m2,
+        "rotate_segment seg_arm by 35 around 10,11 method rotsprite --over\n",
+        lspec,
+        "f2",
+        f0_state=st0_m2,
+    )
+    assert (m2_seg.state.layer_segments["body"] == 1).any()

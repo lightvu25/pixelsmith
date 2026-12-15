@@ -2646,8 +2646,8 @@ def apply_m1_patch(
             root_part, deg = m.group(1), float(m.group(2))
             if root_part not in anat.part_to_idx:
                 raise _perr(lineno, "unknown-part-in-patch", f"unknown part {root_part!r}")
-            around_xy, pivot_joint, wc_opt, over, under = parse_rotate_cmd_suffix(
-                m.group(3), lineno, allow_children_flags=True
+            around_xy, pivot_joint, wc_opt, over, under, rot_method = parse_rotate_cmd_suffix(
+                m.group(3), lineno, allow_children_flags=True, include_method=True
             )
             if pivot_joint is not None and pivot_joint not in anat.joints:
                 raise _perr(lineno, "unknown-joint-in-patch", f"unknown joint {pivot_joint!r}")
@@ -2765,7 +2765,9 @@ def apply_m1_patch(
                     prev_theta = 0.0
 
                 render_deg = rec.theta_deg - rec.base_theta_deg
-                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(
+                    rec.base_mask, render_deg, rec.pivot_xy, method=rot_method
+                )
                 if rotate_bounds_policy == "error" and clipped_cnt > 0:
                     from .motion_plan import MotionPlanError
 
@@ -2775,7 +2777,7 @@ def apply_m1_patch(
                     )
                 clipped_total += clipped_cnt
                 out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
-                    rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy
+                    rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy, method=rot_method
                 )
 
                 # Bounded <=1px joint seam weld against stationary or co-rotated parent

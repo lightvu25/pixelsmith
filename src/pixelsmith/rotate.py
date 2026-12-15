@@ -17,6 +17,7 @@ _SUBPIXEL_OFFSETS: Tuple[Tuple[float, float], ...] = tuple(
 _SAMPLE_PICK_ORDER: Tuple[int, ...] = (4, 1, 3, 5, 7, 0, 2, 6, 8)
 _RIGHT_ANGLE_TOL = 1e-9
 _AROUND_PAIR_RE = re.compile(r"^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$")
+ROTATE_METHODS: Tuple[str, ...] = ("supersample", "rotsprite")
 
 
 def _cos_sin(theta_rad: float) -> Tuple[float, float]:
@@ -305,12 +306,96 @@ def _sample_subpixel_box(
     return samples, sx_arr, sy_arr
 
 
+def _scale3x_with_coords(
+    src_colors: np.ndarray,
+    src_mask: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, int, int]:
+    """Deterministic AdvMAME3x (Scale3x) 3x indexed pre-upscale tracking valid source `(sx, sy)`."""
+    ys_s, xs_s = np.nonzero(src_mask)
+    sy0, sy1 = int(ys_s.min()), int(ys_s.max())
+    sx0, sx1 = int(xs_s.min()), int(xs_s.max())
+    ox, oy = sx0 - 1, sy0 - 1
+    bh, bw = sy1 - sy0 + 1, sx1 - sx0 + 1
+    ch, cw = bh + 2, bw + 2
+
+    p_val = np.full((ch + 2, cw + 2), TRANSPARENT, dtype=np.int16)
+    p_sx = np.full((ch + 2, cw + 2), -1, dtype=np.int16)
+    p_sy = np.full((ch + 2, cw + 2), -1, dtype=np.int16)
+
+    sub_m = src_mask[sy0 : sy1 + 1, sx0 : sx1 + 1]
+    sub_c = np.where(sub_m, src_colors[sy0 : sy1 + 1, sx0 : sx1 + 1], TRANSPARENT).astype(np.int16)
+    p_val[2 : bh + 2, 2 : bw + 2] = sub_c
+    gy, gx = np.mgrid[sy0 : sy1 + 1, sx0 : sx1 + 1]
+    p_sx[2 : bh + 2, 2 : bw + 2] = np.where(sub_m, gx, -1).astype(np.int16)
+    p_sy[2 : bh + 2, 2 : bw + 2] = np.where(sub_m, gy, -1).astype(np.int16)
+
+    A = p_val[0:ch, 0:cw]
+    B = p_val[0:ch, 1 : cw + 1]
+    C = p_val[0:ch, 2 : cw + 2]
+    D = p_val[1 : ch + 1, 0:cw]
+    E = p_val[1 : ch + 1, 1 : cw + 1]
+    F = p_val[1 : ch + 1, 2 : cw + 2]
+    G = p_val[2 : ch + 2, 0:cw]
+    H = p_val[2 : ch + 2, 1 : cw + 1]
+    I = p_val[2 : ch + 2, 2 : cw + 2]
+
+    Bx, By = p_sx[0:ch, 1 : cw + 1], p_sy[0:ch, 1 : cw + 1]
+    Dx, Dy = p_sx[1 : ch + 1, 0:cw], p_sy[1 : ch + 1, 0:cw]
+    Ex, Ey = p_sx[1 : ch + 1, 1 : cw + 1], p_sy[1 : ch + 1, 1 : cw + 1]
+    Fx, Fy = p_sx[1 : ch + 1, 2 : cw + 2], p_sy[1 : ch + 1, 2 : cw + 2]
+    Hx, Hy = p_sx[2 : ch + 2, 1 : cw + 1], p_sy[2 : ch + 2, 1 : cw + 1]
+
+    cond = (B != H) & (D != F)
+    eq_db = D == B
+    eq_bf = B == F
+    eq_dh = D == H
+    eq_hf = H == F
+
+    m0 = cond & eq_db
+    m1 = cond & ((eq_db & (E != C)) | (eq_bf & (E != A)))
+    m2 = cond & eq_bf
+    m3 = cond & ((eq_db & (E != G)) | (eq_dh & (E != A)))
+    m5 = cond & ((eq_bf & (E != I)) | (eq_hf & (E != C)))
+    m6 = cond & eq_dh
+    m7 = cond & ((eq_dh & (E != I)) | (eq_hf & (E != G)))
+    m8 = cond & eq_hf
+
+    up_c = np.empty((3 * ch, 3 * cw), dtype=np.int16)
+    up_sx = np.empty((3 * ch, 3 * cw), dtype=np.int16)
+    up_sy = np.empty((3 * ch, 3 * cw), dtype=np.int16)
+
+    def _assign(ry: int, rx: int, sel: Optional[np.ndarray], av: np.ndarray, ax: np.ndarray, ay: np.ndarray) -> None:
+        if sel is None:
+            up_c[ry::3, rx::3] = E
+            up_sx[ry::3, rx::3] = Ex
+            up_sy[ry::3, rx::3] = Ey
+        else:
+            up_c[ry::3, rx::3] = np.where(sel, av, E)
+            up_sx[ry::3, rx::3] = np.where(sel, ax, Ex)
+            up_sy[ry::3, rx::3] = np.where(sel, ay, Ey)
+
+    _assign(0, 0, m0, D, Dx, Dy)
+    _assign(0, 1, m1, B, Bx, By)
+    _assign(0, 2, m2, F, Fx, Fy)
+    _assign(1, 0, m3, D, Dx, Dy)
+    _assign(1, 1, None, E, Ex, Ey)
+    _assign(1, 2, m5, F, Fx, Fy)
+    _assign(2, 0, m6, D, Dx, Dy)
+    _assign(2, 1, m7, H, Hx, Hy)
+    _assign(2, 2, m8, F, Fx, Fy)
+    return up_c, up_sx, up_sy, ox, oy
+
+
 def count_rotated_clipped_pixels(
     mask: np.ndarray,
     angle_deg: float,
     pivot_xy: Tuple[float, float],
+    *,
+    method: str = "supersample",
 ) -> Tuple[int, Optional[Tuple[int, int]]]:
     """Count destination pixels rasterized outside `[0, w) x [0, h)` and return first out-of-bounds coord."""
+    if method not in ROTATE_METHODS:
+        raise ValueError(f"unsupported rotate method {method!r}; expected one of {ROTATE_METHODS}")
     m = np.asarray(mask, dtype=bool)
     if not m.any():
         return 0, None
@@ -326,9 +411,25 @@ def count_rotated_clipped_pixels(
         return 0, None
 
     src_colors = np.where(m, 0, TRANSPARENT).astype(np.int16)
-    samples, _, _ = _sample_subpixel_box(src_colors, raw_dx0, raw_dy0, raw_dx1, raw_dy1, theta_rad, pivot_xy)
-    keep = (samples >= 0).sum(axis=0) >= 5
     dy_grid, dx_grid = np.mgrid[raw_dy0 : raw_dy1 + 1, raw_dx0 : raw_dx1 + 1]
+    if method == "rotsprite":
+        up_c, _up_sx, _up_sy, ox, oy = _scale3x_with_coords(src_colors, m)
+        uh, uw = up_c.shape
+        px, py = float(pivot_xy[0]), float(pivot_xy[1])
+        c_inv, s_inv = _cos_sin(-theta_rad)
+        rx = dx_grid.astype(np.float64) - px
+        ry = dy_grid.astype(np.float64) - py
+        sx_f = px + c_inv * rx - s_inv * ry
+        sy_f = py + s_inv * rx + c_inv * ry
+        ux_i = np.floor((sx_f - float(ox)) * 3.0 + 1.5 + 1e-9).astype(np.int64)
+        uy_i = np.floor((sy_f - float(oy)) * 3.0 + 1.5 + 1e-9).astype(np.int64)
+        valid = (ux_i >= 0) & (ux_i < uw) & (uy_i >= 0) & (uy_i < uh)
+        keep = np.zeros(dx_grid.shape, dtype=bool)
+        if valid.any():
+            keep[valid] = up_c[uy_i[valid], ux_i[valid]] >= 0
+    else:
+        samples, _, _ = _sample_subpixel_box(src_colors, raw_dx0, raw_dy0, raw_dx1, raw_dy1, theta_rad, pivot_xy)
+        keep = (samples >= 0).sum(axis=0) >= 5
     oob = keep & ((dx_grid < 0) | (dx_grid >= w) | (dy_grid < 0) | (dy_grid >= h))
     if not oob.any():
         return 0, None
@@ -343,8 +444,12 @@ def rotate_indexed_mask_with_map(
     palette: Sequence[Tuple[int, int, int]],
     angle_deg: float,
     pivot_xy: Tuple[float, float],
+    *,
+    method: str = "supersample",
 ) -> Tuple[np.ndarray, np.ndarray, Dict[Tuple[int, int], Tuple[int, int]]]:
-    """Deterministic 3x3 supersampled majority-vote indexed rotation with lowest-luminance outline priority."""
+    """Deterministic indexed rotation: 3x3 majority-vote (`supersample`) or Scale3x RotSprite (`rotsprite`)."""
+    if method not in ROTATE_METHODS:
+        raise ValueError(f"unsupported rotate method {method!r}; expected one of {ROTATE_METHODS}")
     h, w = colors.shape
     src_mask = np.asarray(mask, dtype=bool) & (colors >= 0)
     out_colors = np.full((h, w), TRANSPARENT, dtype=np.int16)
@@ -370,6 +475,42 @@ def rotate_indexed_mask_with_map(
     dy0, dy1 = max(0, raw_dy0), min(h - 1, raw_dy1)
     if dx1 < dx0 or dy1 < dy0:
         return out_colors, out_mask, {}
+
+    if method == "rotsprite":
+        up_c, up_sx, up_sy, ox, oy = _scale3x_with_coords(src_colors, src_mask)
+        uh, uw = up_c.shape
+        px, py = float(pivot_xy[0]), float(pivot_xy[1])
+        c_inv, s_inv = _cos_sin(-theta_rad)
+        dy_grid, dx_grid = np.mgrid[dy0 : dy1 + 1, dx0 : dx1 + 1]
+        rx = dx_grid.astype(np.float64) - px
+        ry = dy_grid.astype(np.float64) - py
+        sx_f = px + c_inv * rx - s_inv * ry
+        sy_f = py + s_inv * rx + c_inv * ry
+        ux_i = np.floor((sx_f - float(ox)) * 3.0 + 1.5 + 1e-9).astype(np.int64)
+        uy_i = np.floor((sy_f - float(oy)) * 3.0 + 1.5 + 1e-9).astype(np.int64)
+        valid = (ux_i >= 0) & (ux_i < uw) & (uy_i >= 0) & (uy_i < uh)
+        if not valid.any():
+            return out_colors, out_mask, {}
+        bh_b, bw_b = dy_grid.shape
+        picked_c = np.full((bh_b, bw_b), TRANSPARENT, dtype=np.int16)
+        picked_sx = np.full((bh_b, bw_b), -1, dtype=np.int16)
+        picked_sy = np.full((bh_b, bw_b), -1, dtype=np.int16)
+        picked_c[valid] = up_c[uy_i[valid], ux_i[valid]]
+        picked_sx[valid] = up_sx[uy_i[valid], ux_i[valid]]
+        picked_sy[valid] = up_sy[uy_i[valid], ux_i[valid]]
+        keep = picked_c >= 0
+        if not keep.any():
+            return out_colors, out_mask, {}
+        out_colors[dy0 : dy1 + 1, dx0 : dx1 + 1][keep] = picked_c[keep]
+        out_mask[dy0 : dy1 + 1, dx0 : dx1 + 1] = keep
+        kys, kxs = np.nonzero(keep)
+        dst_to_src: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        for ly, lx in zip(kys.tolist(), kxs.tolist()):
+            sx_pick = int(picked_sx[ly, lx])
+            sy_pick = int(picked_sy[ly, lx])
+            if sx_pick >= 0 and sy_pick >= 0:
+                dst_to_src[(dx0 + int(lx), dy0 + int(ly))] = (sx_pick, sy_pick)
+        return out_colors, out_mask, dst_to_src
 
     samples, sx_arr, sy_arr = _sample_subpixel_box(src_colors, dx0, dy0, dx1, dy1, theta_rad, pivot_xy)
     bh, bw = samples.shape[1], samples.shape[2]
@@ -399,7 +540,7 @@ def rotate_indexed_mask_with_map(
     out_colors[dy0 : dy1 + 1, dx0 : dx1 + 1][keep] = best_col[keep]
     out_mask[dy0 : dy1 + 1, dx0 : dx1 + 1] = keep
 
-    dst_to_src: Dict[Tuple[int, int], Tuple[int, int]] = {}
+    dst_to_src = {}
     kys, kxs = np.nonzero(keep)
     for ly, lx in zip(kys.tolist(), kxs.tolist()):
         win_col = int(best_col[ly, lx])
@@ -427,9 +568,13 @@ def rotate_indexed_mask(
     palette: Sequence[Tuple[int, int, int]],
     angle_deg: float,
     pivot_xy: Tuple[float, float],
+    *,
+    method: str = "supersample",
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Rotate indexed sprite `colors[mask]` deterministically on-palette using 3x3 majority vote."""
-    out_colors, out_mask, _ = rotate_indexed_mask_with_map(colors, mask, palette, angle_deg, pivot_xy)
+    """Rotate indexed sprite `colors[mask]` deterministically on-palette."""
+    out_colors, out_mask, _ = rotate_indexed_mask_with_map(
+        colors, mask, palette, angle_deg, pivot_xy, method=method
+    )
     return out_colors, out_mask
 
 
@@ -529,8 +674,9 @@ def parse_rotate_cmd_suffix(
     lineno: int,
     *,
     allow_children_flags: bool,
-) -> Tuple[Optional[Tuple[float, float]], Optional[str], Optional[bool], bool, bool]:
-    """Parse `[around <px>,<py> | pivot <joint_id>] [--with-children | --self-only] [--over | --under]`."""
+    include_method: bool = False,
+) -> Tuple[Any, ...]:
+    """Parse `[around <px>,<py> | pivot <joint_id>] [method supersample|rotsprite] [--with-children | --self-only] [--over | --under]`."""
     from .anatomy import PatchError
 
     toks = rest.strip().split() if rest.strip() else []
@@ -540,6 +686,7 @@ def parse_rotate_cmd_suffix(
     has_so = False
     over = False
     under = False
+    rot_method: Optional[str] = None
 
     idx = 0
     while idx < len(toks):
@@ -585,6 +732,25 @@ def parse_rotate_cmd_suffix(
                 )
             pivot_joint = toks[idx + 1]
             idx += 2
+        elif tok == "method":
+            if rot_method is not None:
+                raise PatchError(
+                    f"line {lineno} [invalid-patch-syntax]: duplicate 'method' clause",
+                    code="invalid-patch-syntax",
+                )
+            if idx + 1 >= len(toks):
+                raise PatchError(
+                    f"line {lineno} [invalid-patch-syntax]: 'method' requires one of {ROTATE_METHODS}",
+                    code="invalid-patch-syntax",
+                )
+            cand_m = toks[idx + 1].strip().lower()
+            if cand_m not in ROTATE_METHODS:
+                raise PatchError(
+                    f"line {lineno} [invalid-patch-syntax]: unsupported rotate method {toks[idx + 1]!r} (expected one of {ROTATE_METHODS})",
+                    code="invalid-patch-syntax",
+                )
+            rot_method = cand_m
+            idx += 2
         elif tok == "--with-children":
             if not allow_children_flags:
                 raise PatchError(
@@ -624,4 +790,7 @@ def parse_rotate_cmd_suffix(
             code="invalid-patch-syntax",
         )
     with_children: Optional[bool] = True if has_wc else (False if has_so else None)
+    eff_method = rot_method if rot_method is not None else "supersample"
+    if include_method:
+        return around_xy, pivot_joint, with_children, over, under, eff_method
     return around_xy, pivot_joint, with_children, over, under
