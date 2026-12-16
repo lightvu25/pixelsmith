@@ -532,6 +532,7 @@ def _evaluate_animation_target(
             acceptance_path=acc_p,
             motion_ctx=motion_ctx,
             choreo=choreo_obj,
+            strict_anti_stiffness=(profile == "deliver"),
         )
         t1_state, t2_state, t3_state = _merge_qa_report(
             qa_rep,

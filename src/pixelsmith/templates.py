@@ -10,7 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 # (note, duration_ms, events)
 Frame = tuple
@@ -180,6 +180,25 @@ TEMPLATES: Dict[str, dict] = {
     },
 }
 
+# Key-pose frame roles (aligned 1:1 with TEMPLATES[name]["frames"]) kept separate
+# from TEMPLATES[*]["frames"] 3-tuples for backward compatibility.
+TEMPLATE_FRAME_ROLES: Dict[str, Tuple[str, ...]] = {
+    "run": ("neutral", "impact_squash", "follow_through", "neutral", "impact_squash", "follow_through"),
+    "jump": ("anticipation", "follow_through", "overshoot", "follow_through", "impact_squash", "recovery"),
+    "attack": ("anticipation", "anticipation", "breakdown_smear", "impact_squash", "recovery"),
+    "attack_hero": ("neutral", "anticipation", "breakdown_smear", "impact_squash", "recovery"),
+    "attack_enemy": (
+        "neutral",
+        "anticipation",
+        "anticipation",
+        "anticipation",
+        "breakdown_smear",
+        "impact_squash",
+        "recovery",
+    ),
+    "hurt": ("impact_squash", "follow_through", "recovery"),
+}
+
 
 def list_templates() -> List[str]:
     return sorted(TEMPLATES) + ["custom"]
@@ -272,6 +291,7 @@ def scaffold(
     if frames is not None and frames < 1:
         raise ValueError("frames must be at least 1")
 
+    raw_key_roles: Optional[List[str]] = None
     if template == "custom":
         if style in ("sketch", "limited") or inbetweens == 0:
             n_keys = frames or 4
@@ -288,6 +308,8 @@ def scaffold(
     elif template in TEMPLATES:
         tpl = TEMPLATES[template]
         raw_key_poses = list(tpl["frames"])
+        if template in TEMPLATE_FRAME_ROLES:
+            raw_key_roles = list(TEMPLATE_FRAME_ROLES[template])
         n_keys = len(raw_key_poses)
         if frames is not None:
             if style in ("smooth", "snappy") and frames < n_keys:
@@ -297,9 +319,13 @@ def scaffold(
             if style in ("sketch", "limited") and frames < n_keys:
                 if frames == 1:
                     raw_key_poses = [raw_key_poses[0]]
+                    if raw_key_roles is not None:
+                        raw_key_roles = [raw_key_roles[0]]
                 else:
                     picks = [round(idx * (n_keys - 1) / (frames - 1)) for idx in range(frames)]
                     raw_key_poses = [raw_key_poses[idx] for idx in picks]
+                    if raw_key_roles is not None:
+                        raw_key_roles = [raw_key_roles[idx] for idx in picks]
     else:
         raise ValueError(f"unknown template {template!r}; choose from: {', '.join(list_templates())}")
 
@@ -355,6 +381,8 @@ def scaffold(
     for i, (note, dur, events) in enumerate(keys):
         fid = f"f{i}"
         entry: dict = {"id": fid, "kind": "key", "base": "master" if i == 0 else f"f{i - 1}", "duration_ms": dur, "note": note}
+        if raw_key_roles is not None:
+            entry["role"] = raw_key_roles[i]
         if events:
             entry["events"] = events
         if i > 0:
@@ -377,17 +405,22 @@ def scaffold(
             note_b = (
                 f"In-between of f{i} and f{nxt}: about {j}/{n_gap + 1} of the way from f{i} toward f{nxt}."
             )
-            spec_frames.append(
-                {
-                    "id": bid,
-                    "kind": "inbetween",
-                    "between": [fid, f"f{nxt}"],
-                    "base": fid,
-                    "patch": f"{bid}.patch",
-                    "duration_ms": _r10(max(40, gap_ms)),
-                    "note": note_b,
-                }
-            )
+            ib_entry: dict = {
+                "id": bid,
+                "kind": "inbetween",
+                "between": [fid, f"f{nxt}"],
+                "base": fid,
+                "patch": f"{bid}.patch",
+                "duration_ms": _r10(max(40, gap_ms)),
+                "note": note_b,
+            }
+            if raw_key_roles is not None:
+                ib_entry["role"] = (
+                    "follow_through"
+                    if raw_key_roles[i] in ("impact_squash", "overshoot", "follow_through")
+                    else "neutral"
+                )
+            spec_frames.append(ib_entry)
             write_stub(
                 f"{bid}.patch",
                 f"# {name} / {bid} (in-between): {note_b}\n"
