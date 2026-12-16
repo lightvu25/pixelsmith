@@ -54,7 +54,7 @@ _MANIFEST_TOP_OPT = {"pivot_norm_unity", "normal_sheet"}
 _MANIFEST_SIZE_REQ = {"w", "h"}
 _MANIFEST_LAYER_REQ = {"id", "name", "z", "visible", "opacity"}
 _MANIFEST_FRAME_REQ = {"index", "id", "kind", "duration_ms", "events", "flattened_png", "layer_pngs"}
-_MANIFEST_FRAME_OPT = {"normal_png"}
+_MANIFEST_FRAME_OPT = {"normal_png", "z_order"}
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _POSIX_ESCAPE_ERRNOS = {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP), errno.ENOTDIR}
 
@@ -102,6 +102,9 @@ def build_manifest_dict(spec: Any, frames: Sequence[Any], *, normal_maps: bool =
         }
         for ld in lspec.layers
     ]
+    from .layers import effective_layer_order_asc
+
+    base_order = [ld.id for ld in lspec.layers]
     frames_meta = []
     for idx, fr in enumerate(frames):
         f_entry: Dict[str, Any] = {
@@ -113,6 +116,11 @@ def build_manifest_dict(spec: Any, frames: Sequence[Any], *, normal_maps: bool =
             "flattened_png": f"frames/{spec.name}_{idx:02d}.png",
             "layer_pngs": {ld.id: f"layers/{ld.id}/frame_{idx:03d}.png" for ld in lspec.layers},
         }
+        z_ovr = getattr(fr.m2_state, "layer_z_override", None) if getattr(fr, "m2_state", None) is not None else None
+        if z_ovr:
+            eff_order = [ld.id for ld in effective_layer_order_asc(lspec, z_ovr, visible_only=False)]
+            if eff_order != base_order:
+                f_entry["z_order"] = eff_order
         if normal_maps:
             f_entry["normal_png"] = f"frames/{spec.name}_{idx:02d}_normal.png"
         frames_meta.append(f_entry)
@@ -313,6 +321,18 @@ def validate_manifest_dict(raw: Any) -> Dict[str, Any]:
             validate_rel_posix_syntax(layer_map[lid], max_leading_up=0, err_cls=SpecError)
         if "normal_png" in fobj and fobj["normal_png"] is not None:
             validate_rel_posix_syntax(fobj["normal_png"], max_leading_up=0, err_cls=SpecError)
+        if "z_order" in fobj:
+            z_ord = fobj["z_order"]
+            if not isinstance(z_ord, list) or not all(isinstance(x, str) and x for x in z_ord):
+                raise SpecError(
+                    f"invalid-spec-field: manifest.frames[{idx_f}].z_order must be a list of layer id strings",
+                    code="invalid-spec-field",
+                )
+            if len(z_ord) != len(set(z_ord)) or set(z_ord) != seen_lids:
+                raise SpecError(
+                    f"invalid-spec-field: manifest.frames[{idx_f}].z_order {z_ord!r} must be an exact permutation of {sorted(seen_lids)}",
+                    code="invalid-spec-field",
+                )
 
     return obj
 
@@ -330,6 +350,7 @@ def verify_frame_rgba_equivalence(
     layer_png_bytes_by_id: Dict[str, bytes],
     *,
     frame_index: int = 0,
+    z_order: Optional[Sequence[str]] = None,
 ) -> None:
     """Verify exact 0-diff RGBA equivalence between composited layers and flattened PNG bytes."""
     with Image.open(io.BytesIO(flat_png_bytes)) as flat_im:
@@ -340,8 +361,28 @@ def verify_frame_rgba_equivalence(
             )
         flat_rgba = np.asarray(flat_im.convert("RGBA"), dtype=np.uint8)
 
+    if z_order is not None:
+        by_id = {lobj["id"]: lobj for lobj in layers_meta}
+        ordered_meta: List[Dict[str, Any]] = []
+        seen_ord: Set[str] = set()
+        for lid in z_order:
+            if lid not in by_id or lid in seen_ord:
+                raise SpecError(
+                    f"invalid-spec-field: frame {frame_index} z_order {list(z_order)!r} invalid for layers",
+                    code="invalid-spec-field",
+                )
+            seen_ord.add(lid)
+            ordered_meta.append(by_id[lid])
+        if len(ordered_meta) != len(layers_meta):
+            raise SpecError(
+                f"invalid-spec-field: frame {frame_index} z_order missing layer(s)",
+                code="invalid-spec-field",
+            )
+    else:
+        ordered_meta = list(layers_meta)
+
     comp = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    for lobj in layers_meta:
+    for lobj in ordered_meta:
         lid = lobj["id"]
         if lid not in layer_png_bytes_by_id:
             raise SpecError(f"missing-referenced-file: missing bytes for layer {lid!r}", code="missing-referenced-file")
@@ -379,7 +420,15 @@ def _verify_manifest_and_images_with_reader(manifest_bytes: bytes, read_rel_byte
         idx_f = int(fobj["index"])
         flat_bytes = read_rel_bytes(fobj["flattened_png"])
         layer_bytes = {lobj["id"]: read_rel_bytes(fobj["layer_pngs"][lobj["id"]]) for lobj in layers_meta}
-        verify_frame_rgba_equivalence(w, h, layers_meta, flat_bytes, layer_bytes, frame_index=idx_f)
+        verify_frame_rgba_equivalence(
+            w,
+            h,
+            layers_meta,
+            flat_bytes,
+            layer_bytes,
+            frame_index=idx_f,
+            z_order=fobj.get("z_order"),
+        )
         with Image.open(io.BytesIO(flat_bytes)) as fim:
             d_rgba = np.array(fim.convert("RGBA"), dtype=np.uint8)
         flat_rgba_by_idx.append(d_rgba)

@@ -103,6 +103,7 @@ class FrameSpec:
     kind: str = "key"  # key | inbetween
     between: Optional[List[str]] = None  # for in-betweens: the two key ids it sits between
     parts: Optional[str] = None
+    layer_z_override: Optional[Dict[str, int]] = None
 
 
 @dataclass
@@ -218,6 +219,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         raise SpecError(f"{p}: spec root must be an object", code="invalid-field-type")
 
     had_anatomy_decl = raw.get("anatomy") is not None
+    had_layers_decl = raw.get("layers") is not None
     anat_rel = None if ignore_anatomy else raw.get("anatomy")
     layers_rel = None if ignore_anatomy else raw.get("layers")
     if layers_rel is not None and anat_rel is None:
@@ -256,6 +258,27 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             raise SpecError(f"{p}: frame {fid!r} invalid duration_ms", code="invalid-field-type")
         if anatomy_mode and f.get("parts") is not None and not isinstance(f.get("parts"), str):
             raise SpecError(f"{p}: frame {fid!r} 'parts' must be a string path", code="invalid-field-type")
+        raw_lzo = f.get("layer_z_override")
+        parsed_lzo: Optional[Dict[str, int]] = None
+        if raw_lzo is not None:
+            if not isinstance(raw_lzo, dict):
+                raise SpecError(
+                    f"{p}: frame {fid!r} 'layer_z_override' must be an object mapping layer_id -> int",
+                    code="invalid-spec-field",
+                )
+            parsed_lzo = {}
+            for lzo_k, lzo_v in raw_lzo.items():
+                if not isinstance(lzo_k, str) or not lzo_k:
+                    raise SpecError(
+                        f"{p}: frame {fid!r} 'layer_z_override' keys must be non-empty layer id strings",
+                        code="invalid-spec-field",
+                    )
+                if not is_int_strict(lzo_v):
+                    raise SpecError(
+                        f"{p}: frame {fid!r} layer_z_override[{lzo_k!r}] must be an integer (got {lzo_v!r})",
+                        code="invalid-spec-field",
+                    )
+                parsed_lzo[lzo_k] = int(lzo_v)
         frames.append(
             FrameSpec(
                 id=fid,
@@ -269,6 +292,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 kind=str(f.get("kind", "key")),
                 between=list(f["between"]) if f.get("between") else None,
                 parts=f.get("parts"),
+                layer_z_override=parsed_lzo,
             )
         )
         if frames[-1].kind not in ("key", "inbetween"):
@@ -370,6 +394,14 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             )
             if layers_spec.anatomy_spec.path.resolve(strict=True) != anat_p:
                 raise SpecError("invalid-spec-field: layers.json anatomy does not match spec.json anatomy", code="invalid-spec-field")
+            for fs in frames:
+                if fs.layer_z_override is not None:
+                    for lid in fs.layer_z_override:
+                        if lid not in layers_spec.layers_by_id:
+                            raise SpecError(
+                                f"{p}: frame {fs.id!r} layer_z_override references unknown layer {lid!r}",
+                                code="invalid-spec-field",
+                            )
             spec.layers_spec = layers_spec
         spec.workspace_root = w_root
         spec.anatomy_spec = anat_spec
@@ -433,6 +465,13 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 except (OSError, json.JSONDecodeError):
                     vp_obj = None
             spec.motion_plan_spec = load_motion_plan(mp_p, spec=spec, visual_plan=vp_obj, strict_rigid_veto=True)
+    if spec.layers_spec is None and not (ignore_anatomy and had_layers_decl):
+        for fs in frames:
+            if fs.layer_z_override is not None:
+                raise SpecError(
+                    f"{p}: frame {fs.id!r} 'layer_z_override' requires M2 multi-layer mode ('layers' in spec.json)",
+                    code="invalid-spec-field",
+                )
     return spec
 
 
@@ -653,6 +692,7 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
             g = load_grid(str(spec.dir / fs.grid), anat.master_grid.palette)
             if not bool((g.data == anat.master_grid.data).all()):
                 raise SpecError("frame 0 grid differs from master.pgrid in M2", code="invalid-spec-field")
+            base_st = st0
             st = init_m2_frame0(lspec, op_table=op_table)
             changed = 0
         else:
@@ -684,6 +724,22 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
             else:
                 st = inherit_m2_state(base_st, fs.base, lspec)
                 changed = 0
+        if fs.layer_z_override is not None:
+            st.layer_z_override = dict(fs.layer_z_override)
+            st.recompute_composite(lspec)
+            if st.layer_lineage is not None:
+                from .provenance import compute_m2_composite_lineage
+
+                st.lineage = compute_m2_composite_lineage(
+                    st.layer_lineage,
+                    st.stack,
+                    lspec,
+                    f0_stack=(None if idx_f == 0 else st0.stack),
+                    base_stack=(None if idx_f == 0 else base_st.stack),
+                    z_override=st.layer_z_override,
+                    ref_z_override=(None if idx_f == 0 else st0.layer_z_override),
+                )
+            changed = int((st.grid.data != base_st.grid.data).sum())
         by_id[fs.id] = st
         out.append(ResolvedFrame(fs, st.grid, changed, empty, m2_state=st, lineage=st.lineage))
     return out

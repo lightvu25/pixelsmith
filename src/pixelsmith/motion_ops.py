@@ -2051,6 +2051,11 @@ def evaluate_motion_pipeline(
                     }
                     changed += m2r.changed_pixels
                     empty = m2r.commands == 0
+            if getattr(fs, "layer_z_override", None) is not None:
+                cur_st.layer_z_override = dict(fs.layer_z_override)
+                cur_st.recompute_composite(lspec)
+                if fs.grid is None:
+                    changed = max(changed, int((cur_st.grid.data != base_st.grid.data).sum()))
             by_id[fs.id] = cur_st
             pass1_master_orig_m2[fs.id] = cur_master_m2
             frame_master_orig_m2.append({lid: arr.copy() for lid, arr in cur_master_m2.items()})
@@ -3166,8 +3171,10 @@ def evaluate_motion_pipeline(
             if st.layer_lineage is not None:
                 st.lineage = compute_m2_composite_lineage(
                     st.layer_lineage, st.stack, lspec,
-                    f0_stack=st0.stack,
-                    base_stack=states[k - 1].stack if k > 0 else st0.stack,
+                    f0_stack=(None if k == 0 else st0.stack),
+                    base_stack=(None if k == 0 else states[k - 1].stack),
+                    z_override=st.layer_z_override,
+                    ref_z_override=(None if k == 0 else st0.layer_z_override),
                 )
 
     # ---------------- PASS 3: Strictly Isolated Post-Op fs.override_patch ----------------

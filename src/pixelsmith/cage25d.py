@@ -1256,10 +1256,18 @@ def evaluate_mode_m_frame(
         if new_lin is not None and ll is not None:
             new_lin[lid] = ll
 
-    stack = compute_composite_stack(new_lc, new_lp, lspec)
+    out_z = dict(bp.layer_z_override) if bp.layer_z_override else None
+    stack = compute_composite_stack(new_lc, new_lp, lspec, z_override=out_z)
     grid = Grid(stack.comp_color.astype(np.int16), list(palette))
     comp_lin = (
-        compute_m2_composite_lineage(new_lin, stack, lspec, f0_stack=st0.stack)
+        compute_m2_composite_lineage(
+            new_lin,
+            stack,
+            lspec,
+            f0_stack=st0.stack,
+            z_override=out_z,
+            ref_z_override=st0.layer_z_override,
+        )
         if new_lin is not None
         else None
     )
@@ -1280,9 +1288,8 @@ def evaluate_mode_m_frame(
         layer_lineage=new_lin,
         lineage=comp_lin,
         rotations={},
+        layer_z_override=out_z,
     )
-    if hasattr(out_state, "layer_z_override"):
-        setattr(out_state, "layer_z_override", dict(bp.layer_z_override) if bp.layer_z_override else None)
 
     smear_masks: Dict[str, np.ndarray] = {}
     if prev_st is not None:

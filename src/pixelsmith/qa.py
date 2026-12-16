@@ -30,7 +30,7 @@ from .anatomy import (
 from .anim import DEFAULT_CHECKS, STYLE_CHECKS, AnimSpec, ResolvedFrame
 from .animlint import lint_animation
 from .grid import Grid
-from .layers import LayersSpec, check_layers_f0, compute_composite_stack
+from .layers import LayersSpec, _eff_z, check_layers_f0, compute_composite_stack
 from .lint import lint_grid
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
 from .provenance import (
@@ -1046,7 +1046,10 @@ def evaluate_anim_qa(
         # Tier-1: M2 composite integrity (catches layer_order_composite_error!)
         if rf.m2_state is not None and spec.layers_spec is not None:
             expected_stack = compute_composite_stack(
-                rf.m2_state.layer_colors, rf.m2_state.layer_parts, spec.layers_spec
+                rf.m2_state.layer_colors,
+                rf.m2_state.layer_parts,
+                spec.layers_spec,
+                z_override=rf.m2_state.layer_z_override,
             )
             diff_comp = g.data != expected_stack.comp_color.astype(np.int16)
             if diff_comp.any():
@@ -2893,6 +2896,7 @@ def check_receding_limb_contrast(
         related = False
 
         if m2_state is not None and layers_spec is not None:
+            z_ovr = getattr(m2_state, "layer_z_override", None)
             la_entries = []
             lb_entries = []
             for ld in layers_spec.vis_layers_desc:
@@ -2900,17 +2904,18 @@ def check_receding_limb_contrast(
                 lc = m2_state.layer_colors[ld.id]
                 ma_l = (lp == ia) & (lc >= 0)
                 mb_l = (lp == ib) & (lc >= 0)
+                ez = _eff_z(layers_spec, ld.id, z_ovr)
                 if ma_l.any():
-                    la_entries.append((ld, ma_l, lc))
+                    la_entries.append((ez, ld, ma_l, lc))
                 if mb_l.any():
-                    lb_entries.append((ld, mb_l, lc))
+                    lb_entries.append((ez, ld, mb_l, lc))
             if la_entries and lb_entries:
                 # Pick highest-z occurrence of pa vs lowest-z occurrence of pb (or vice versa)
-                la_entries.sort(key=lambda t: t[0].z, reverse=True)
-                lb_entries.sort(key=lambda t: t[0].z)
-                ld_a, ma_l, lc_a = la_entries[0]
-                ld_b, mb_l, lc_b = lb_entries[0]
-                if ld_a.z != ld_b.z:
+                la_entries.sort(key=lambda t: (t[0], t[1].index), reverse=True)
+                lb_entries.sort(key=lambda t: (t[0], t[1].index))
+                ez_a, _ld_a, ma_l, lc_a = la_entries[0]
+                ez_b, _ld_b, mb_l, lc_b = lb_entries[0]
+                if ez_a != ez_b:
                     if (_dilate_8(ma_l, 2) & mb_l).any() or _bboxes_overlap(_mask_bbox(ma_l), _mask_bbox(mb_l)):
                         related = True
                 elif (_dilate_8(ma_l, 1) & mb_l).any() or _bboxes_overlap(_mask_bbox(ma_l), _mask_bbox(mb_l)):
@@ -2945,6 +2950,7 @@ def check_receding_limb_contrast(
 
     # Fallback: explicit M2 front/fg vs back/bg limb layers without mirror_of pairs
     if not findings and m2_state is not None and layers_spec is not None:
+        z_ovr = getattr(m2_state, "layer_z_override", None)
         fg_layers = [
             ld for ld in layers_spec.vis_layers_desc
             if any(k in ld.id.lower() for k in ("limbs_front", "front_limb", "front_arm", "front_leg", "fg_limb"))
@@ -2958,8 +2964,9 @@ def check_receding_limb_contrast(
             mfg = cfg >= 0
             if not mfg.any():
                 continue
+            ez_fg = _eff_z(layers_spec, l_fg.id, z_ovr)
             for l_bg in bg_layers:
-                if l_bg.z >= l_fg.z:
+                if _eff_z(layers_spec, l_bg.id, z_ovr) >= ez_fg:
                     continue
                 cbg = m2_state.layer_colors[l_bg.id]
                 mbg = cbg >= 0

@@ -8,7 +8,7 @@ import re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -930,10 +930,43 @@ class CompositeStack:
     vis_masks_by_layer: Dict[str, np.ndarray]  # layer_id -> (H, W) bool where Top == L
 
 
+def _eff_z(
+    lspec: LayersSpec,
+    lid: str,
+    z_override: Optional[Mapping[str, int]] = None,
+) -> int:
+    if z_override is not None and lid in z_override:
+        return int(z_override[lid])
+    return int(lspec.layers_by_id[lid].z)
+
+
+def effective_layer_order_asc(
+    lspec: LayersSpec,
+    z_override: Optional[Mapping[str, int]] = None,
+    *,
+    visible_only: bool = True,
+) -> List[LayerDef]:
+    """Return layers sorted ascending by effective Z (tie-breaking deterministically by base index)."""
+    pool = [ld for ld in lspec.layers if ld.visible] if visible_only else list(lspec.layers)
+    return sorted(pool, key=lambda ld: (_eff_z(lspec, ld.id, z_override), ld.index))
+
+
+def effective_layer_order_desc(
+    lspec: LayersSpec,
+    z_override: Optional[Mapping[str, int]] = None,
+    *,
+    visible_only: bool = True,
+) -> List[LayerDef]:
+    """Return layers sorted descending by effective Z (exact reverse of effective_layer_order_asc)."""
+    return list(reversed(effective_layer_order_asc(lspec, z_override, visible_only=visible_only)))
+
+
 def compute_composite_stack(
     layer_colors: Dict[str, np.ndarray],
     layer_parts: Dict[str, np.ndarray],
     lspec: LayersSpec,
+    *,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> CompositeStack:
     h, w = lspec.height, lspec.width
     top_l = np.full((h, w), -1, dtype=np.int16)
@@ -942,7 +975,8 @@ def compute_composite_stack(
     next_l = np.full((h, w), -1, dtype=np.int16)
     next_p = np.full((h, w), -1, dtype=np.int16)
 
-    for ldef in lspec.vis_layers_desc:
+    vis_desc = effective_layer_order_desc(lspec, z_override)
+    for ldef in vis_desc:
         c_arr = layer_colors[ldef.id]
         p_arr = layer_parts[ldef.id]
         op = c_arr >= 0
@@ -956,7 +990,7 @@ def compute_composite_stack(
             next_l[take_next] = np.int16(ldef.index)
             next_p[take_next] = p_arr[take_next]
 
-    vis_masks = {ldef.id: (top_l == ldef.index) for ldef in lspec.vis_layers_desc}
+    vis_masks = {ldef.id: (top_l == ldef.index) for ldef in vis_desc}
     return CompositeStack(
         comp_color=top_c,
         comp_part=top_p,
@@ -983,11 +1017,14 @@ def blocked_between(
     layer_colors: Dict[str, np.ndarray],
     layer_parts: Dict[str, np.ndarray],
     lspec: LayersSpec,
+    *,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> bool:
     """R55-F2: True iff some visible layer L_m with min(z1,z2) < z_m < max(z1,z2) has opaque P_m != u_idx at (x,y)."""
     zlo, zhi = (z1, z2) if z1 < z2 else (z2, z1)
     for lm in lspec.vis_layers_desc:
-        if zlo < lm.z < zhi:
+        zm = _eff_z(lspec, lm.id, z_override)
+        if zlo < zm < zhi:
             if int(layer_colors[lm.id][y, x]) >= 0 and int(layer_parts[lm.id][y, x]) != u_idx:
                 return True
     return False
@@ -1003,10 +1040,13 @@ def foreign_between(
     layer_colors: Dict[str, np.ndarray],
     layer_parts: Dict[str, np.ndarray],
     lspec: LayersSpec,
+    *,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> bool:
     """Amendment 1 Finding C: True iff some visible layer L_m with z_lo < z_m < z_hi has opaque P_m not in {u_idx, p_idx} at (x,y)."""
     for lm in lspec.vis_layers_desc:
-        if z_lo < lm.z < z_hi:
+        zm = _eff_z(lspec, lm.id, z_override)
+        if z_lo < zm < z_hi:
             if int(layer_colors[lm.id][y, x]) >= 0:
                 pv = int(layer_parts[lm.id][y, x])
                 if pv != u_idx and pv != p_idx:
@@ -1025,6 +1065,8 @@ def pair_contact_unshielded(
     layer_colors: Dict[str, np.ndarray],
     layer_parts: Dict[str, np.ndarray],
     lspec: LayersSpec,
+    *,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> bool:
     """Authoritative Two-Endpoint Predicate PairContactUnshielded_k (Amendment 1 Sec 3.2, R55-18)."""
     lu_def = lspec.layers_by_id[lu]
@@ -1043,13 +1085,17 @@ def pair_contact_unshielded(
     adj_pt = (dx + dy == 1) if conn_j == 4 else (not same_pt and max(dx, dy) <= 1)
     if not (same_pt or adj_pt):
         return False
-    if lu_def.z < lp_def.z:
+    zu = _eff_z(lspec, lu, z_override)
+    zp = _eff_z(lspec, lp, z_override)
+    if (zu, lu_def.index) < (zp, lp_def.index):
         q_lo = qu
-        z_lo, z_hi = lu_def.z, lp_def.z
+        z_lo, z_hi = zu, zp
     else:
         q_lo = qp
-        z_lo, z_hi = lp_def.z, lu_def.z
-    return not foreign_between(q_lo[0], q_lo[1], z_lo, z_hi, u_idx, p_idx, layer_colors, layer_parts, lspec)
+        z_lo, z_hi = zp, zu
+    return not foreign_between(
+        q_lo[0], q_lo[1], z_lo, z_hi, u_idx, p_idx, layer_colors, layer_parts, lspec, z_override=z_override
+    )
 
 
 def components_g_k(
@@ -1061,6 +1107,7 @@ def components_g_k(
     lspec: LayersSpec,
     *,
     bridge_parts_by_layer: Optional[Dict[str, np.ndarray]] = None,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> List[List[Tuple[str, int, int]]]:
     """Depth-unshielded layer-pixel graph G_k(u, c_u) over layer-tagged nodes (L, x, y) on L_vis."""
     node_set: Set[Tuple[str, int, int]] = {(lid, x, y) for (lid, x, y) in nodes if lspec.layers_by_id[lid].visible}
@@ -1069,7 +1116,7 @@ def components_g_k(
     by_layer: Dict[str, Set[Tuple[int, int]]] = {}
     for lid, x, y in node_set:
         by_layer.setdefault(lid, set()).add((x, y))
-    vis_lids = sorted(by_layer.keys(), key=lambda lid: (lspec.layers_by_id[lid].z, lid))
+    vis_lids = sorted(by_layer.keys(), key=lambda lid: (_eff_z(lspec, lid, z_override), lspec.layers_by_id[lid].index, lid))
     nbrs = _nbr_offsets(conn)
     visited: Set[Tuple[str, int, int]] = set()
     comps: List[List[Tuple[str, int, int]]] = []
@@ -1077,7 +1124,8 @@ def components_g_k(
     def _is_blocked(qx: int, qy: int, z1: int, z2: int) -> bool:
         zlo, zhi = (z1, z2) if z1 < z2 else (z2, z1)
         for lm in lspec.vis_layers_desc:
-            if zlo < lm.z < zhi:
+            zm = _eff_z(lspec, lm.id, z_override)
+            if zlo < zm < zhi:
                 if int(layer_colors[lm.id][qy, qx]) >= 0:
                     pv = int(layer_parts[lm.id][qy, qx])
                     if pv != u_idx:
@@ -1086,7 +1134,10 @@ def components_g_k(
                         return True
         return False
 
-    ordered_nodes = sorted(node_set, key=lambda n: (lspec.layers_by_id[n[0]].z, n[2], n[1]))
+    ordered_nodes = sorted(
+        node_set,
+        key=lambda n: (_eff_z(lspec, n[0], z_override), lspec.layers_by_id[n[0]].index, n[2], n[1]),
+    )
     for start in ordered_nodes:
         if start in visited:
             continue
@@ -1096,7 +1147,7 @@ def components_g_k(
         while q:
             lid, x, y = q.popleft()
             comp.append((lid, x, y))
-            z1 = lspec.layers_by_id[lid].z
+            z1 = _eff_z(lspec, lid, z_override)
             # Same-layer edges
             same_pts = by_layer[lid]
             for dx, dy in nbrs:
@@ -1108,7 +1159,7 @@ def components_g_k(
             for lid2 in vis_lids:
                 if lid2 == lid:
                     continue
-                z2 = lspec.layers_by_id[lid2].z
+                z2 = _eff_z(lspec, lid2, z_override)
                 pts2 = by_layer[lid2]
                 b_p1: Optional[bool] = None
                 if (x, y) in pts2 and (lid2, x, y) not in visited:
@@ -1141,8 +1192,9 @@ def _has_direct_g_k_seam(
         return False
     if sa.layer == sb.layer:
         return True
-    za = lspec.layers_by_id[sa.layer].z
-    zb = lspec.layers_by_id[sb.layer].z
+    z_ovr = st.layer_z_override
+    za = _eff_z(lspec, sa.layer, z_ovr)
+    zb = _eff_z(lspec, sb.layer, z_ovr)
     ma = st.layer_segments[sa.layer] == sa.index
     mb = st.layer_segments[sb.layer] == sb.index
     if not ma.any() or not mb.any():
@@ -1151,13 +1203,13 @@ def _has_direct_g_k_seam(
     b_set = {(int(x), int(y)) for y, x in zip(*np.nonzero(mb))}
     nbrs = _nbr_offsets(conn)
     for py, px in zip(ay.tolist(), ax.tolist()):
-        if (px, py) in b_set and not blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec):
+        if (px, py) in b_set and not blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr):
             return True
-        b1 = blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec)
+        b1 = blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr)
         for dx, dy in nbrs:
             nx, ny = px + dx, py + dy
             if (nx, ny) in b_set:
-                if not b1 or not blocked_between(nx, ny, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec):
+                if not b1 or not blocked_between(nx, ny, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr):
                     return True
     return False
 
@@ -1170,13 +1222,15 @@ def _g_k_neighbors(
     layer_colors: Dict[str, np.ndarray],
     layer_parts: Dict[str, np.ndarray],
     lspec: LayersSpec,
+    *,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> bool:
     """True iff at least one G_k(u, c_u) edge connects comp_a and comp_b."""
     nbrs = _nbr_offsets(conn)
     for lid1, x1, y1 in comp_a:
         if not lspec.layers_by_id[lid1].visible:
             continue
-        z1 = lspec.layers_by_id[lid1].z
+        z1 = _eff_z(lspec, lid1, z_override)
         for dx, dy in nbrs:
             if (lid1, x1 + dx, y1 + dy) in comp_b:
                 return True
@@ -1184,18 +1238,18 @@ def _g_k_neighbors(
         for lid2 in (ld.id for ld in lspec.vis_layers_desc):
             if lid2 == lid1:
                 continue
-            z2 = lspec.layers_by_id[lid2].z
+            z2 = _eff_z(lspec, lid2, z_override)
             if (lid2, x1, y1) in comp_b:
                 if lid2 not in b1_cache:
-                    b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec)
+                    b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override)
                 if not b1_cache[lid2]:
                     return True
             for dx, dy in nbrs:
                 nx, ny = x1 + dx, y1 + dy
                 if (lid2, nx, ny) in comp_b:
                     if lid2 not in b1_cache:
-                        b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec)
-                    if not b1_cache[lid2] or not blocked_between(nx, ny, z1, z2, u_idx, layer_colors, layer_parts, lspec):
+                        b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override)
+                    if not b1_cache[lid2] or not blocked_between(nx, ny, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override):
                         return True
     return False
 
@@ -1223,6 +1277,7 @@ class M2FrameState:
     layer_lineage: Optional[Dict[str, Any]] = None
     lineage: Optional[Any] = None
     rotations: Dict[str, Any] = field(default_factory=dict)
+    layer_z_override: Optional[Dict[str, int]] = None
 
     @property
     def width(self) -> int:
@@ -1239,7 +1294,12 @@ class M2FrameState:
         raise KeyError(u0)
 
     def recompute_composite(self, lspec: LayersSpec) -> None:
-        self.stack = compute_composite_stack(self.layer_colors, self.layer_parts, lspec)
+        self.stack = compute_composite_stack(
+            self.layer_colors,
+            self.layer_parts,
+            lspec,
+            z_override=self.layer_z_override,
+        )
         self.grid = Grid(self.stack.comp_color.astype(np.int16), list(lspec.anatomy_spec.master_grid.palette))
 
 
@@ -1408,7 +1468,7 @@ def init_m2_frame0(lspec: LayersSpec, *, hide_layers: Sequence[str] = (), op_tab
 
     stack = compute_composite_stack(layer_colors, layer_parts, lspec)
     grid = Grid(stack.comp_color.astype(np.int16), list(anat.master_grid.palette))
-    comp_lin = compute_m2_composite_lineage(layer_lin, stack, lspec) if layer_lin is not None else None
+    comp_lin = compute_m2_composite_lineage(layer_lin, stack, lspec, z_override=None) if layer_lin is not None else None
     return M2FrameState(
         layer_colors=layer_colors,
         layer_parts=layer_parts,
@@ -1452,7 +1512,8 @@ def inherit_m2_state(base: M2FrameState, base_id: str, lspec: LayersSpec) -> M2F
         layer_prov[lid] = prov
         layer_origin[lid] = orig
 
-    stack = compute_composite_stack(layer_colors, layer_parts, lspec)
+    inh_z = dict(base.layer_z_override) if base.layer_z_override is not None else None
+    stack = compute_composite_stack(layer_colors, layer_parts, lspec, z_override=inh_z)
     grid = Grid(stack.comp_color.astype(np.int16), list(lspec.anatomy_spec.master_grid.palette))
     inh_layer_lin = (
         {lid: ll.inherit() for lid, ll in base.layer_lineage.items()}
@@ -1476,6 +1537,7 @@ def inherit_m2_state(base: M2FrameState, base_id: str, lspec: LayersSpec) -> M2F
         layer_lineage=inh_layer_lin,
         lineage=inh_comp_lin,
         rotations={k: v.copy() for k, v in base.rotations.items()},
+        layer_z_override=inh_z,
     )
 
 
@@ -2558,7 +2620,7 @@ def apply_m2_patch(
                         ax, ay, aw, ah = (w - (ar[0] + ar[2]), ar[1], ar[2], ar[3]) if st.s_canvas == -1 else ar
                         lifted = set()
                         if vis_nodes:
-                            for comp in components_g_k(vis_nodes, pidx, anat.parts[pid].connectivity, st.layer_colors, st.layer_parts, lspec):
+                            for comp in components_g_k(vis_nodes, pidx, anat.parts[pid].connectivity, st.layer_colors, st.layer_parts, lspec, z_override=st.layer_z_override):
                                 if not any(ax <= px < ax + aw and ay <= py < ay + ah for _l, px, py in comp):
                                     lifted.update(comp)
                         for inv_lid, pts in inv_nodes_by_layer.items():
@@ -3329,6 +3391,8 @@ def apply_m2_patch(
             lspec,
             f0_stack=(f0_state.stack if f0_state is not None else None),
             base_stack=base_state.stack,
+            z_override=st.layer_z_override,
+            ref_z_override=(f0_state.layer_z_override if f0_state is not None else base_state.layer_z_override),
         )
     changed = int((st.grid.data != base_state.grid.data).sum())
     return M2PatchResult(st, changed, commands)
@@ -3479,6 +3543,7 @@ def _m2_pair_contact_edges_and_set(
     lspec: LayersSpec,
     *,
     allowed_p_coords: Optional[Set[Tuple[int, int]]] = None,
+    z_override: Optional[Mapping[str, int]] = None,
 ) -> Tuple[int, Set[Tuple[str, int, int]]]:
     """Count PairContactUnshielded_k edges between nodes_u and nodes_p and return contacted p nodes."""
     nbrs = _nbr_offsets(conn_j)
@@ -3498,13 +3563,13 @@ def _m2_pair_contact_edges_and_set(
             if not pts_p:
                 continue
             if lu != lp and (ux, uy) in pts_p:
-                if pair_contact_unshielded(lu, (ux, uy), lp, (ux, uy), u_idx, p_idx, conn_j, layer_colors, layer_parts, lspec):
+                if pair_contact_unshielded(lu, (ux, uy), lp, (ux, uy), u_idx, p_idx, conn_j, layer_colors, layer_parts, lspec, z_override=z_override):
                     edges += 1
                     hit_p.add((lp, ux, uy))
             for dx, dy in nbrs:
                 px, py = ux + dx, uy + dy
                 if (px, py) in pts_p:
-                    if pair_contact_unshielded(lu, (ux, uy), lp, (px, py), u_idx, p_idx, conn_j, layer_colors, layer_parts, lspec):
+                    if pair_contact_unshielded(lu, (ux, uy), lp, (px, py), u_idx, p_idx, conn_j, layer_colors, layer_parts, lspec, z_override=z_override):
                         edges += 1
                         hit_p.add((lp, px, py))
     return edges, hit_p
@@ -3623,15 +3688,15 @@ def _eval_m2_frame_core(
             continue
 
         total_edges, _ = _m2_pair_contact_edges_and_set(
-            vu, vp, pdef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec
+            vu, vp, pdef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec, z_override=st.layer_z_override
         )
         bridged = False
         for occ_rule in anat.occlusions:
             occ_cur = st.inv_sigma(occ_rule.occluded_by)
             if st.inv_sigma(occ_rule.part) == pid and occ_rule.bridges_parent_joint and (pid, occ_cur) in valid_occ_bridges_joint:
                 vo = v_nodes_by_part[occ_cur]
-                e1, _ = _m2_pair_contact_edges_and_set(vu, vo, pdef.index, anat.part_to_idx[occ_cur], j0.connectivity, st.layer_colors, st.layer_parts, lspec)
-                e2, _ = _m2_pair_contact_edges_and_set(vo, vp, anat.part_to_idx[occ_cur], p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec)
+                e1, _ = _m2_pair_contact_edges_and_set(vu, vo, pdef.index, anat.part_to_idx[occ_cur], j0.connectivity, st.layer_colors, st.layer_parts, lspec, z_override=st.layer_z_override)
+                e2, _ = _m2_pair_contact_edges_and_set(vo, vp, anat.part_to_idx[occ_cur], p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec, z_override=st.layer_z_override)
                 if e1 >= 1 and e2 >= 1:
                     bridged = True
                     break
@@ -3658,6 +3723,7 @@ def _eval_m2_frame_core(
                 st.layer_parts,
                 lspec,
                 allowed_p_coords=allowed_coords,
+                z_override=st.layer_z_override,
             )
             if zone_edges < j0.min_contact_edges:
                 c_pts = [(x, y) for _l, x, y in sorted(vu, key=lambda t: (t[2], t[1]))]
@@ -3689,7 +3755,8 @@ def _eval_m2_frame_core(
         forb_u = forb_sets[u]
         r_def_u = r_def_nodes_by_part.get(u, set())
 
-        for lu_def in lspec.vis_layers_desc:
+        vis_desc_eff = effective_layer_order_desc(lspec, st.layer_z_override)
+        for lu_def in vis_desc_eff:
             lu = lu_def.id
             m_lu_u = st.layer_parts[lu] == udef.index
             if not m_lu_u.any():
@@ -3713,11 +3780,11 @@ def _eval_m2_frame_core(
                         return False
                     comp_nodes = [(lu, qx, qy) for qx, qy in comp_set]
                     cnt, _ = _m2_pair_contact_edges_and_set(
-                        comp_nodes, vp, udef.index, p_idx, conn_j, st.layer_colors, st.layer_parts, lspec
+                        comp_nodes, vp, udef.index, p_idx, conn_j, st.layer_colors, st.layer_parts, lspec, z_override=st.layer_z_override
                     )
                     return cnt >= 1
 
-                for lv_def in lspec.vis_layers_desc:
+                for lv_def in vis_desc_eff:
                     lv = lv_def.id
                     m_vis_lv = stack.vis_masks_by_layer[lv]
                     p_lv = st.layer_parts[lv]
@@ -3733,6 +3800,10 @@ def _eval_m2_frame_core(
                         ov_vu = ov_regions_pair.get((v, u), set())
 
                         x_vis: List[Tuple[int, int]] = []
+                        lu_above_lv = (_eff_z(lspec, lu, st.layer_z_override), lu_def.index) > (
+                            _eff_z(lspec, lv, st.layer_z_override),
+                            lv_def.index,
+                        )
                         for qx, qy in comp_vis:
                             hit = False
                             for dx, dy in nbrs_u:
@@ -3741,7 +3812,7 @@ def _eval_m2_frame_core(
                                     if (qx, qy) not in ov_uv and (rx, ry) not in ov_vu:
                                         hit = True
                                         break
-                            if not hit and lu != lv and lu_def.z > lv_def.z:
+                            if not hit and lu != lv and lu_above_lv:
                                 nb_l = int(stack.next_below_layer_idx[qy, qx])
                                 nb_p = int(stack.next_below_part_idx[qy, qx])
                                 if nb_l >= 0 and layer_idx_to_id[nb_l] == lv and nb_p == vdef.index:
@@ -3801,6 +3872,7 @@ def _eval_m2_frame_core(
                 st.layer_parts,
                 lspec,
                 bridge_parts_by_layer=bridge_masks,
+                z_override=st.layer_z_override,
             )
         )
         limit = 1 if udef.topology_mode == "single" else udef.max_components
@@ -4044,7 +4116,8 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                     vp_b_cand = vp_b
 
                 _, k_b_nodes = _m2_pair_contact_edges_and_set(
-                    vu_b, vp_b_cand, udef.index, p_idx, j0.connectivity, b_colors_al, b_parts_al, lspec
+                    vu_b, vp_b_cand, udef.index, p_idx, j0.connectivity, b_colors_al, b_parts_al, lspec,
+                    z_override=base_st.layer_z_override,
                 )
                 socket_moved = False
                 k_eff_nodes: Set[Tuple[str, int, int]] = set()
@@ -4069,7 +4142,8 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                     band_unchanged = bool(((union_f[p] & band) == (mp_b_union & band)).all())
                     k_eff_nodes = (k_orig_nodes | k_new_nodes) if band_unchanged else k_orig_nodes
                     edges_ok, _ = _m2_pair_contact_edges_and_set(
-                        vu_b, k_eff_nodes, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec
+                        vu_b, k_eff_nodes, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec,
+                        z_override=st.layer_z_override,
                     )
                     if edges_ok < j0.min_contact_edges or (len(k_eff_nodes) / len(k_b_nodes)) < min_sock_retain:
                         socket_moved = True
@@ -4117,13 +4191,17 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                             for py, px in zip(*np.nonzero(st.layer_parts[ld.id] == p_idx))
                         }
                         j_cnt, _ = _m2_pair_contact_edges_and_set(
-                            vf_nodes, vp_f, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec
+                            vf_nodes, vp_f, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec,
+                            z_override=st.layer_z_override,
                         )
                         if j_cnt >= j0.min_contact_edges and (r_anch is None or any((px, py) in r_anch for _l, px, py in rf_nodes)):
                             p_pin_nodes = set(rf_nodes)
                     else:  # tip_contact on depth-unshielded G_F
                         assert r_anch is not None
-                        for comp in components_g_k(rf_nodes, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec):
+                        for comp in components_g_k(
+                            rf_nodes, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec,
+                            z_override=st.layer_z_override,
+                        ):
                             if any((px, py) in r_anch for _l, px, py in comp):
                                 p_pin_nodes.update(comp)
 
@@ -4139,12 +4217,19 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                         _warn_f("partial-left-behind", f"frame ({fid}): {u!r} left {len(r_star)}px remnant behind.", pts_r)
                 elif not socket_moved and df_nodes and ef_nodes and u not in active_sep_set:
                     bad_nodes: Set[Tuple[str, int, int]] = set()
-                    for comp in components_g_k(r_star, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec):
+                    for comp in components_g_k(
+                        r_star, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec,
+                        z_override=st.layer_z_override,
+                    ):
                         cset = set(comp)
                         k_cnt, _ = _m2_pair_contact_edges_and_set(
-                            cset, k_eff_nodes, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec
+                            cset, k_eff_nodes, udef.index, p_idx, j0.connectivity, st.layer_colors, st.layer_parts, lspec,
+                            z_override=st.layer_z_override,
                         )
-                        touches_d = _g_k_neighbors(cset, df_nodes, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec)
+                        touches_d = _g_k_neighbors(
+                            cset, df_nodes, udef.index, udef.connectivity, st.layer_colors, st.layer_parts, lspec,
+                            z_override=st.layer_z_override,
+                        )
                         if not (k_cnt >= 1 and touches_d):
                             bad_nodes.update(cset)
                     if bad_nodes:
@@ -4229,6 +4314,9 @@ def verify_isolated_layer_replay(
                 st_iso.base_id = fs.base
             else:
                 st_iso = inherit_m2_state(base_st, fs.base or "master", lspec)
+        if getattr(fs, "layer_z_override", None) is not None:
+            st_iso.layer_z_override = dict(fs.layer_z_override)
+            st_iso.recompute_composite(lspec)
         iso_by_id[fs.id] = st_iso
         iso_states.append(st_iso)
 
