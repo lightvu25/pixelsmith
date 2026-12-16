@@ -1,0 +1,110 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {
+    "legs": {
+      "members": [
+        "leg_l",
+        "leg_r"
+      ]
+    },
+    "arms": {
+      "members": [
+        "arm_l",
+        "arm_r"
+      ]
+    }
+  },
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.4
+    },
+    "arm_l": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "arm_r": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "leg_l": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "leg_r": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "sword": {
+      "parent": "arm_r",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.55,
+      "is_attachment_unit": false
+    },
+    "vfx": {
+      "parent": null,
+      "topology": {
+        "mode": "multi",
+        "max_components": 16
+      },
+      "connectivity": 8,
+      "ephemeral_vfx": true
+    }
+  },
+  "joints": {
+    "j_neck": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_arm_l": {
+      "child": "arm_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_arm_r": {
+      "child": "arm_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_l": {
+      "child": "leg_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_r": {
+      "child": "leg_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_grip": {
+      "child": "sword",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

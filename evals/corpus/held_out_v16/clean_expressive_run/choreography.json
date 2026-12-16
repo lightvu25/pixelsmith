@@ -1,0 +1,79 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "visual_plan": "visual_plan.json",
+  "action_class": "run",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "oscillatory",
+    "expected_key_iou_max": 0.97,
+    "body_participation_min": 0.4,
+    "grip_contacts": [
+      {
+        "hand_part": "arm_r",
+        "prop_part": "sword",
+        "min_contact_edges": 2
+      }
+    ]
+  },
+  "part_roles": {
+    "group:legs": "primary_driver",
+    "torso": "supporting",
+    "head": "supporting",
+    "arm_l": "counterbalance",
+    "arm_r": "counterbalance",
+    "sword": "secondary_lag"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "contact"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "down"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "passing"
+    },
+    {
+      "frame_id": "f3",
+      "phase": "up"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "contact"
+    },
+    {
+      "frame_id": "f5",
+      "phase": "down"
+    },
+    {
+      "frame_id": "f6",
+      "phase": "passing"
+    },
+    {
+      "frame_id": "f7",
+      "phase": "up"
+    },
+    {
+      "frame_id": "f8",
+      "phase": "contact"
+    },
+    {
+      "frame_id": "f9",
+      "phase": "down"
+    },
+    {
+      "frame_id": "f10",
+      "phase": "passing"
+    },
+    {
+      "frame_id": "f11",
+      "phase": "up"
+    }
+  ]
+}

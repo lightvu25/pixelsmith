@@ -1,0 +1,3 @@
+layer vfx_fx
+own vfx
+vfx_smear_arc 46,38 r 14 from -35 to 45 thickness 3 style serrated colors b,4 layer vfx_fx part vfx segment seg_vfx

@@ -1,0 +1,306 @@
+{
+  "schema": "pixelsmith-mold/1",
+  "mode": "master_cage25d",
+  "bounds_policy": "clip",
+  "interpolation": "ease_in_out",
+  "defaults": {
+    "max_depth_px": 5.0,
+    "mls_alpha": 1.5,
+    "micro_normal_strength": 0.35
+  },
+  "rig": {
+    "spine": {
+      "pelvis_xy": [
+        27.0,
+        47.0
+      ],
+      "mid_xy": [
+        27.0,
+        39.0
+      ],
+      "chest_xy": [
+        27.0,
+        31.0
+      ],
+      "parts": [
+        "torso"
+      ],
+      "layer": "body"
+    },
+    "bones": {
+      "head": {
+        "parent": "spine:chest",
+        "attach_xy": [
+          27.0,
+          30.0
+        ],
+        "rest_xy": [
+          27.0,
+          29.0
+        ],
+        "tip_xy": [
+          27.0,
+          17.0
+        ],
+        "part": "head",
+        "layer": "body",
+        "kind": "soft"
+      },
+      "arm_l": {
+        "parent": "spine:chest",
+        "attach_xy": [
+          19.0,
+          34.0
+        ],
+        "rest_xy": [
+          18.0,
+          34.0
+        ],
+        "tip_xy": [
+          14.0,
+          41.0
+        ],
+        "part": "arm_l",
+        "layer": "bg_limbs",
+        "kind": "soft"
+      },
+      "arm_r": {
+        "parent": "spine:chest",
+        "attach_xy": [
+          35.0,
+          36.0
+        ],
+        "rest_xy": [
+          36.0,
+          36.0
+        ],
+        "tip_xy": [
+          41.0,
+          36.0
+        ],
+        "part": "arm_r",
+        "layer": "fg_limbs",
+        "kind": "soft"
+      },
+      "sword": {
+        "parent": "arm_r",
+        "attach_xy": [
+          41.0,
+          36.0
+        ],
+        "rest_xy": [
+          41.0,
+          36.0
+        ],
+        "tip_xy": [
+          54.0,
+          36.0
+        ],
+        "part": "sword",
+        "layer": "fg_weapon",
+        "kind": "rigid_prop",
+        "length_px": 13.0
+      },
+      "leg_l": {
+        "parent": "spine:pelvis",
+        "attach_xy": [
+          23.0,
+          47.0
+        ],
+        "rest_xy": [
+          23.0,
+          48.0
+        ],
+        "tip_xy": [
+          23.0,
+          56.0
+        ],
+        "part": "leg_l",
+        "layer": "bg_limbs",
+        "kind": "soft"
+      },
+      "leg_r": {
+        "parent": "spine:pelvis",
+        "attach_xy": [
+          31.0,
+          47.0
+        ],
+        "rest_xy": [
+          31.0,
+          48.0
+        ],
+        "tip_xy": [
+          31.0,
+          56.0
+        ],
+        "part": "leg_r",
+        "layer": "fg_limbs",
+        "kind": "soft"
+      }
+    },
+    "landmarks": {
+      "hand": {
+        "xy": [
+          40.0,
+          36.0
+        ],
+        "bone": "arm_r"
+      },
+      "sword_tip": {
+        "xy": [
+          54.0,
+          36.0
+        ],
+        "bone": "sword"
+      }
+    },
+    "layer_base_z": {
+      "bg_limbs": 10,
+      "body": 20,
+      "fg_limbs": 30,
+      "fg_weapon": 35,
+      "vfx_fx": 40
+    },
+    "torso_z_ref": 20
+  },
+  "keyframes": {
+    "f0": {
+      "role": "neutral"
+    },
+    "f3": {
+      "role": "anticipation",
+      "root_offset_xy": [
+        -2.0,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": -2.0,
+        "chest_pitch_deg": -15.0
+      },
+      "bones": {
+        "arm_l": {
+          "roll_deg": 8.0
+        },
+        "arm_r": {
+          "roll_deg": -2.0
+        },
+        "sword": {
+          "roll_deg": -2.0
+        }
+      }
+    },
+    "f4": {
+      "role": "breakdown_smear",
+      "root_offset_xy": [
+        0.5,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": 2.0,
+        "chest_pitch_deg": 12.0
+      },
+      "bones": {
+        "arm_l": {
+          "roll_deg": -8.0
+        },
+        "arm_r": {
+          "roll_deg": 4.0
+        },
+        "sword": {
+          "roll_deg": 4.0
+        }
+      }
+    },
+    "f5": {
+      "role": "impact_squash",
+      "root_offset_xy": [
+        4.0,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": 3.0,
+        "chest_pitch_deg": 16.0
+      },
+      "squash": {
+        "axis_deg": 90.0,
+        "factor": 0.86,
+        "anchor_xy": [
+          27.0,
+          56.0
+        ],
+        "propagate_children": true
+      },
+      "bones": {
+        "arm_l": {
+          "roll_deg": -12.0
+        },
+        "arm_r": {
+          "roll_deg": 14.0
+        },
+        "sword": {
+          "roll_deg": 18.0
+        }
+      }
+    },
+    "f6": {
+      "role": "follow_through",
+      "root_offset_xy": [
+        3.0,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": 2.0,
+        "chest_pitch_deg": 11.0
+      },
+      "bones": {
+        "arm_r": {
+          "roll_deg": 10.0
+        },
+        "sword": {
+          "roll_deg": 14.0
+        }
+      }
+    },
+    "f8": {
+      "role": "recovery",
+      "root_offset_xy": [
+        2.0,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": 1.0,
+        "chest_pitch_deg": 5.0
+      },
+      "bones": {
+        "arm_r": {
+          "roll_deg": 6.0
+        },
+        "sword": {
+          "roll_deg": 8.0
+        }
+      }
+    },
+    "f10": {
+      "role": "recovery",
+      "root_offset_xy": [
+        1.0,
+        0.0
+      ],
+      "spine": {
+        "pelvis_pitch_deg": 0.5,
+        "chest_pitch_deg": 2.5
+      },
+      "bones": {
+        "arm_r": {
+          "roll_deg": 3.0
+        },
+        "sword": {
+          "roll_deg": 4.0
+        }
+      }
+    },
+    "f11": {
+      "role": "recovery"
+    }
+  }
+}

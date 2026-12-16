@@ -1,0 +1,80 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "visual_plan": "visual_plan.json",
+  "action_class": "idle",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "oscillatory",
+    "expected_key_iou_max": 0.99,
+    "body_participation_min": 0.0,
+    "grip_contacts": [
+      {
+        "hand_part": "arm_r",
+        "prop_part": "sword",
+        "min_contact_edges": 2
+      }
+    ]
+  },
+  "part_roles": {
+    "torso": "supporting",
+    "head": "supporting",
+    "arm_l": "secondary_lag",
+    "arm_r": "secondary_lag",
+    "sword": "secondary_lag",
+    "leg_l": "pinned_anchor",
+    "leg_r": "pinned_anchor"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "inhale"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "inhale"
+    },
+    {
+      "frame_id": "f3",
+      "phase": "peak"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "peak"
+    },
+    {
+      "frame_id": "f5",
+      "phase": "exhale"
+    },
+    {
+      "frame_id": "f6",
+      "phase": "exhale"
+    },
+    {
+      "frame_id": "f7",
+      "phase": "settle"
+    },
+    {
+      "frame_id": "f8",
+      "phase": "settle"
+    },
+    {
+      "frame_id": "f9",
+      "phase": "neutral"
+    },
+    {
+      "frame_id": "f10",
+      "phase": "neutral"
+    },
+    {
+      "frame_id": "f11",
+      "phase": "neutral"
+    }
+  ]
+}

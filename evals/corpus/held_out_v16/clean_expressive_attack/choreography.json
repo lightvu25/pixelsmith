@@ -1,0 +1,81 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "visual_plan": "visual_plan.json",
+  "action_class": "attack_hero",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "arc",
+    "expected_key_iou_max": 0.96,
+    "body_participation_min": 0.4,
+    "grip_contacts": [
+      {
+        "hand_part": "arm_r",
+        "prop_part": "sword",
+        "min_contact_edges": 2
+      }
+    ]
+  },
+  "part_roles": {
+    "torso": "supporting",
+    "head": "supporting",
+    "arm_l": "counterbalance",
+    "arm_r": "primary_driver",
+    "sword": "primary_driver",
+    "leg_l": "pinned_anchor",
+    "leg_r": "supporting"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "anticipation"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "anticipation"
+    },
+    {
+      "frame_id": "f3",
+      "phase": "anticipation"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "strike"
+    },
+    {
+      "frame_id": "f5",
+      "phase": "strike",
+      "hold_emphasis": true
+    },
+    {
+      "frame_id": "f6",
+      "phase": "follow_through"
+    },
+    {
+      "frame_id": "f7",
+      "phase": "follow_through"
+    },
+    {
+      "frame_id": "f8",
+      "phase": "recovery"
+    },
+    {
+      "frame_id": "f9",
+      "phase": "recovery"
+    },
+    {
+      "frame_id": "f10",
+      "phase": "recovery"
+    },
+    {
+      "frame_id": "f11",
+      "phase": "neutral"
+    }
+  ]
+}

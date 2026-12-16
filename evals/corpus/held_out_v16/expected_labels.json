@@ -1,0 +1,62 @@
+{
+  "clean_expressive_attack": {
+    "verdict": "clean",
+    "expected_codes": [],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 attack with Mode M bendy spine >=12deg coherent arc, pre-strike anticipation, integrated limb_smear, impact squash+hold, constant blade length."
+  },
+  "clean_expressive_run": {
+    "verdict": "clean",
+    "expected_codes": [],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 run with coherent spine flexion >=10deg, consistent limbs, 0 missing parts."
+  },
+  "clean_stoic_golem_attack": {
+    "verdict": "clean",
+    "expected_codes": [],
+    "expected_overridden": [
+      "rigid-spine-in-dynamic-motion"
+    ],
+    "notes": "12f 64x64 M2 stoic golem attack with choreo.part_roles['torso']='quiet', straight torso, anticipation, impact, connected smear; opted out via audited overridden_checks."
+  },
+  "clean_calm_idle": {
+    "verdict": "clean",
+    "expected_codes": [],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 idle with gentle breathing, straight spine, 0 calm shimmer."
+  },
+  "defect_era1_missing_part": {
+    "verdict": "defect",
+    "expected_codes": [
+      "part-missing"
+    ],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 run where non-VFX arm_l vanishes to 0px on f5 without complete_occlusion."
+  },
+  "defect_era1_weapon_length_drift": {
+    "verdict": "defect",
+    "expected_codes": [
+      "weapon-limb-length-drift"
+    ],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 attack where rigid metal sword shrinks >50% on non-smear recovery/neutral frames (f9, f10) with yaw=0."
+  },
+  "defect_era2_rigid_spine_and_detached_smear": {
+    "verdict": "defect",
+    "expected_codes": [
+      "rigid-spine-in-dynamic-motion",
+      "disconnected-attack-smear"
+    ],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 attack with 0deg rigid torso and floating detached VFX smear >10px away from sword trajectory."
+  },
+  "defect_era2_jitter_trap_and_weak_attack": {
+    "verdict": "defect",
+    "expected_codes": [
+      "rigid-spine-in-dynamic-motion",
+      "weak-attack-anticipation-or-impact"
+    ],
+    "expected_overridden": [],
+    "notes": "12f 64x64 M2 attack with +-11deg alternating torso jitter trap and neither pre-strike anticipation coil nor post-strike impact compression/lunge/hold."
+  }
+}

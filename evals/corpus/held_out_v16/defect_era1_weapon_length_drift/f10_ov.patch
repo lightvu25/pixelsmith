@@ -1,0 +1,8 @@
+layer fg_weapon
+deform_clear 38,26,24,22 segment seg_sword
+own sword
+at 42,34 --deform
+000000
+4ccdd0
+4eecd0
+000000
