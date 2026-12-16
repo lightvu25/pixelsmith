@@ -78,6 +78,13 @@ Inspect `references/visual-index.md` schematics (`VR-001`..`VR-003`) when blocki
 - **Directional squash, stretch, and brake:** Stretch along the active travel vector (`W * H ≈ const`) and compress perpendicular to impact, then add a 1–2 frame `brake` recovery back to neutral volume.
 - **Hero (`1f`) vs. enemy (`3–4f`) anticipation & smear/VFX staging (`VR-003`):** Keep player hero attacks at **1 frame** of tight anticipation for responsive input feel, paired with a wide crescent slash smear (bright leading edge, tapering trail). Give enemy attacks a **3–4 frame** coiled telegraph with radial VFX charge staging so players get a clear dodge/parry window.
 
+## `FrameSpec.role` & the Mold -> Inspect -> Pass-3 2D Polish Loop
+
+For dynamic `>=48px`, `>=10f` M2 animations, tag key/breakdown frames in `spec.json` with `FrameSpec.role` (`neutral`, `anticipation`, `breakdown_smear`, `impact_squash`, `overshoot`, `follow_through`, `recovery`; keep deform roles `breakdown_smear`/`impact_squash`/`overshoot` at `<=40%` of frames and `0` in `idle` clips) and follow the 3-step craft loop in `references/mold-and-2d-polish.md`:
+1. **Mold (`pixelsmith mold init SPEC --attach`, `pixelsmith mold check SPEC --strict`):** Author 3-segment Bézier spine flexion, child-propagated squash, and 3D prop yaw/Z-crossing (`base` stays `"master"` or `f0` for zero cumulative melt).
+2. **Inspect (`pixelsmith mold inspect SPEC -o guide/`):** Read `*_mold_guide.png` and `mold_landmarks.json`, then verify the mold-only sheet before polishing.
+3. **Pass-3 2D Polish (`FrameSpec.override_patch`):** Sculpt the 4–6 high-energy frames with `@landmark`-anchored Polish DSL verbs (`references/patch-format.md`) and verify with `pixelsmith gate SPEC --profile deliver`.
+
 ## Reading lint warnings
 
 | Code | Usually means | Fix |

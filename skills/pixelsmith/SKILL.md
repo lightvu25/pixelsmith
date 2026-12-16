@@ -37,8 +37,9 @@ Run `pixelsmith --version` once if CLI availability is unconfirmed (if missing, 
 Character production cycles (`smooth`/`snappy`) default to **`12+` frames** (`16+` for `attack_enemy`, `14+` for `death`; `sketch`/`limited` stay compact). Inspect pose schematics first via `pixelsmith ref pick --task "ACTION" --max 3` (`references/visual-index.md`, `references/animation-principles.md`).
 1. **Scaffold & key-pose sketch:** `pixelsmith anim new NAME --brief brief.json --master sprites/name.pgrid --out anims/NAME --with-contracts` (supports `--frames N`, `--style-file style.json`). Author key poses with whole-body torso bounce + limb counterbalance (avoid frozen-torso/single-limb stiffness), then run `pixelsmith anim build SPEC --keys-only` and `pixelsmith choreo review-pack SPEC --keys-only` to verify key silhouettes at `1x`.
 2. **Draft in-betweens, arcs & crunchy combat VFX:** Populate unfilled in-betweens via `pixelsmith anim draft SPEC --curve ease-in-out --arc-lift 2`, use contour-preserving `rotate_part ... method rotsprite` in `.patch`, stage high-to-low melee attacks with giant `vfx_smear_fan` (`style serrated`), `vfx_speed_lines`, `vfx_impact` (`style splash|slash_hit`), `vfx_dust` (`style pushoff`), 3-frame smear decay, `~2x` hit-stop holds, and `vfx_clear` on `ephemeral_vfx: true` layers (`VR-006`), and wire contracts (`pixelsmith choreo init`, `pixelsmith choreo check`, `pixelsmith motion init`, `pixelsmith motion check`).
-3. **2.5D articulated rigs & 2D-skin mode (optional):** For complex crossing limbs, multi-angle yaw, UV-locked 2x2 micro-detail clusters + inter-part depth AO (`VR-007`), run `pixelsmith rig init rig.json --archetype humanoid` (`heavy_boss`, `quadruped`, `slime_blob`), verify non-clamping IK (`pixelsmith rig check rig.json`), and emit an editable 12+ frame M2 project (`pixelsmith rig draft rig.json --action attack --out anims/attack --normal-maps`, or pass `--skin-master MASTER.pgrid --part-map MAP.json` to drive hand-crafted 2D masters via `base: "f0"` `method rotsprite` with zero cumulative melt).
-4. **Build, inspect & repair:** `pixelsmith anim build SPEC` (inspect `*_contact.png`, `*_diff.png`, `frames/*.png`). Repair from lint codes/coordinates up to 3 rounds; adjust timing via `pixelsmith anim retime SPEC --hold-extremes 1.6` / `--curve` / `--fps`.
+3. **2.5D articulated rigs & 2D-skin mode (optional):** For complex crossing limbs, multi-angle yaw, UV-locked 2x2 micro-detail clusters + inter-part depth AO (`VR-007`), run `pixelsmith rig init rig.json --archetype humanoid` (`heavy_boss`, `quadruped`, `slime_blob`), verify non-clamping IK (`pixelsmith rig check rig.json`), and emit an editable 12+ frame M2 project (`pixelsmith rig draft rig.json --action attack --out anims/attack --normal-maps`, or pass `--skin-master MASTER.pgrid --part-map MAP.json` with `--mode rigid` or `--mode soft-mold` for zero cumulative melt).
+4. **Hybrid Soft Mold (Mode M) & Pass-3 2D Polish (`references/mold-and-2d-polish.md`):** For `>=48px`, `>=10f` dynamic M2 characters & weapon swings, run `pixelsmith mold init SPEC --attach` -> author 3-segment Bézier spine, child squash & 3D prop yaw/Z-crossings -> `pixelsmith mold check SPEC --strict` -> `pixelsmith mold inspect SPEC -o guide/` (`*_mold_guide.png`, `mold_landmarks.json`), polish 4–6 key/breakdown/impact/overshoot frames via `FrameSpec.role` + Pass-3 Polish DSL inside `FrameSpec.override_patch` (use `pixelsmith mold bake SPEC -o baked/` for standalone patches), and enforce anti-stiffness gates via `pixelsmith gate SPEC --profile deliver` (stoic rigs opt out via `choreography.json` `part_roles["torso"] = "quiet"` or `"pinned_anchor"`).
+5. **Build, inspect & repair:** `pixelsmith anim build SPEC` (inspect `*_contact.png`, `*_diff.png`, `frames/*.png`). Repair from lint codes/coordinates up to 3 rounds; adjust timing via `pixelsmith anim retime SPEC --hold-extremes 1.6` / `--curve` / `--fps`.
 
 ## 3. Deliver & Layered Export
 
@@ -49,7 +50,7 @@ Character production cycles (`smooth`/`snappy`) default to **`12+` frames** (`16
 
 ## Be honest about limits
 
-Automated QA proves consistency and structural contracts, not artistic appeal—inspect native `1x` & zoomed PNGs and let the user judge live `.gif` playback. Standalone strict artifacts outside a repo require `--workspace-root DIR`.
+Automated QA proves consistency and structural contracts, not artistic appeal, live 60Hz `.gif` playback feel, interactive Aseprite GUI opening, or external Unity URP rendering—inspect native `1x` & zoomed PNGs and leave Tier-4 as `PENDING_HUMAN_REVIEW` until the user signs acceptance. Standalone strict artifacts outside a repo require `--workspace-root DIR`.
 
 ## Reference routing (load only what the task needs; read once per task)
 
@@ -58,8 +59,9 @@ Automated QA proves consistency and structural contracts, not artistic appeal—
 | Brief setup (`brief.json`) or ask protocol | `references/brief.md` |
 | Nine-domain `visual_plan.json`, coherence, lighting, attachments | `references/visual-planning.md` |
 | Image generation prompts or fixing `clean` issues | `references/reference-prompts.md` |
-| Static sprite / `.patch` commands or coordinate edits | `references/patch-format.md` |
-| Animation motion, timing, or resolving lint codes | `references/animation-principles.md` |
+| Static sprite / `.patch` commands, Pass-3 Polish DSL, or coordinate edits | `references/patch-format.md` |
+| Animation motion, timing, `FrameSpec.role`, or resolving lint codes | `references/animation-principles.md` |
+| Mode M Soft Mold (`mold.json`), Pass-3 2D Polish DSL, & `deliver` anti-stiffness gates | `references/mold-and-2d-polish.md` |
 | Object motion taxonomy (vegetation, clouds, mechanical, fluid) & quality gates | `references/natural-motion-and-taxonomy.md` |
 | Procedural secondary motion (`motion_plan.json`), springs, `pixelsmith motion check` | `references/motion-operators.md` |
 | Multi-part `anatomy.json` / `layers.json`, locks, manifests, security | `references/anatomy-and-layers.md` |

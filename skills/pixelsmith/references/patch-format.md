@@ -91,3 +91,17 @@ Ephemeral combat VFX directives write `LINEAGE_VFX_SMEAR` pixels (always target 
 | `vfx_impact CX,CY r R [rays N] [style rays\|splash\|slash_hit] [angle DEG] [seed K] colors C0,C1... [layer L] [--over]` | Radial starburst, directional comic splash droplets, or diagonal slash-hit glint. |
 | `vfx_dust CX,CY r R [dir left\|right\|up\|radial] [style clump\|wisp\|pushoff] [seed K] colors C0,C1... [layer L] [--over]` | Clump puff, trailing dash wisp, or ground-hugging foot push-off burst. |
 | `vfx_clear [layer L]` | Clears all ephemeral VFX pixels before recovery. |
+
+## Pass-3 2D Creative Polish DSL (`FrameSpec.override_patch`)
+
+Pass-3 Polish DSL directives run natively inside `FrameSpec.override_patch` alongside standard patch and `vfx_*` commands across M2, M1, and flat `Grid` states (there is no separate `polish_patch` field). In Mode M (`mold.json`), `@landmark` tokens (e.g. `@spine:chest`, `@arm_r:tip`, or custom `rig.landmarks`) resolve directly against `mold_landmarks.json` / `MoldFrameBlueprint`:
+
+| Command | Effect |
+|---|---|
+| `ground_squash PART factor S anchor_y Y [children] [--over]` | Vertical impact squash toward ground row `Y` with inverse X conservation (`children` propagates to child parts). |
+| `exaggerate_part PART toward @LANDMARK\|DX,DY stretch S [--over]` | Directional stretch/lunge along `@LANDMARK` or `(DX,DY)` vector. |
+| `limb_smear PART style serrated\|streaked\|solid [edge C] [colors C0,...] [--over]` | Swept motion-hull smear along `mold.json` trajectory (requires `mold.json`). |
+| `sculpt_ribbon X0,Y0\|@L0 ctrl CX,CY\|@LC to X1,Y1\|@L1 width W0,W1 colors C0[,C1] [layer L] [part P] [--over]` | Tapered quadratic Bézier energy/cloth ribbon (`layer L` required in M2 when not scoped via active `layer`). |
+| `sculpt_contour PART push DX,DY radius R [at @LANDMARK\|X,Y] [--over]` | Local radial contour bulge/push anchored at `@LANDMARK` or `(X,Y)`. |
+| `relight_clusters PART strength R [light_dir ...] [ramp C0,C1,...]` | Directional cluster relighting (`light_dir`: `top-left`, `top-right`, `top`, `front`, or vector) within palette ramp. |
+| `pixel_craft_clean [PART\|all] [jaggies] [orphans]` | Targeted jaggie/orphan cleanup (honors `visual_plan.pixel_grammar.intentional_1px`). |
