@@ -3,7 +3,7 @@
 **Engine-agnostic AI pixel-art production CLI and agent skill for designing, animating, validating, and exporting crisp sprites and editable multi-layer `.aseprite` / Unity projects.**
 
 [![CI](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml/badge.svg)](https://github.com/lightvu25/pixelsmith/actions/workflows/ci.yml)
-![version](https://img.shields.io/badge/version-1.5.1-brightgreen)
+![version](https://img.shields.io/badge/version-1.6.0-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![export](https://img.shields.io/badge/output-Form%20A%20%7C%20Form%20B%20%7C%20Form%20C%20.aseprite-orange)
@@ -14,7 +14,7 @@
 
 <p align="center">
   <a href="#how-pixelsmith-works">How It Works</a> •
-  <a href="#whats-new-in-v151">What's New in v1.5.1</a> •
+  <a href="#whats-new-in-v160">What's New in v1.6.0</a> •
   <a href="#examples">Examples</a> •
   <a href="#install">Install</a> •
   <a href="#quick-start">Quick Start</a> •
@@ -34,7 +34,14 @@
 
 ---
 
-## What's New in v1.5.1
+## What's New in v1.6.0
+
+- **Mode M Soft Mold (`mold.py`, `cage25d.py`, `pixelsmith mold`):** Adds pure-Python `pixelsmith-mold/1` (`mode: "master_cage25d"`) with 3-segment Bézier spine flexion, child-propagated directional squash/stretch, 2-bone IK limbs, 3D rigid weapon projection, vectorized contour-preserving MLS soft warp, cylinder-yaw UV shifting, swept-volume smear hulls, analytic Layer-2 normal synthesis, and `pixelsmith mold init|check|inspect|bake` (`rig draft --skin-master --mode soft-mold`).
+- **Dynamic Per-Frame Z-Order End-to-End:** Adds `FrameSpec.layer_z_override` across M2 compositing, depth-shielding predicates, `UNDERPAINT_REVEAL` provenance, Tier-1 QA, `--hide-layer` replay, `manifest.json` `"z_order"`, and `.aseprite` cel `z_index` round-trips (`0px` diff).
+- **Pass-3 2D Creative Polish DSL (`polish2d.py`):** Runs `limb_smear`, `sculpt_ribbon`, `sculpt_contour`, `relight_clusters`, `vfx_speed_lines`, `impact_flash`, and `pixel_craft_clean` through `FrameSpec.override_patch` with `polish:*` provenance and post-Pass-3 `--normal-maps` parity.
+- **Intent-Aware Frame-Role QA & Strict `deliver` Anti-Stiffness Gate:** Adds bounded M1/M2/`animlint` exemptions for declared `breakdown_smear` / `impact_squash` / `overshoot` frames, `excessive-deform-role-ratio` anti-gaming guard, and 6 Era-1/Era-2 checks (`part-missing`, `weapon-limb-length-drift`, `uncontrolled-calm-shimmer`, `rigid-spine-in-dynamic-motion`, `disconnected-attack-smear`, `weak-attack-anticipation-or-impact`) calibrated at `8/8` on frozen `evals/corpus/held_out_v16/` and enforced as Tier-2 FAIL on `gate --profile deliver` (`choreography.json` `part_roles["torso"]="quiet"` opts out stoic/mechanical rigs).
+
+### Previous: v1.5.1
 
 - **Dead Cells-Style Tangent-Space Normal Maps (`normal-map`, `--normal-maps`):** Synthesize pure-Python OpenGL `+Y`-up normal maps (`O(H*W)` distance transform + micro-relief + flat `(128,128,255)` VFX) with Unity 2D URP `_NormalMap` secondary-texture metadata, analytic `rig25d` caching, `export_{K}x/` scaled normals, and Tier-1 0px alpha-parity gating.
 - **High-Detail Surface Craft, Scale3x RotSprite & `--skin-master`:** Adds vectorized UV-locked `2×2` micro-detail clusters, depth AO, and stepped rim lighting in `rig25d`, Scale3x `method rotsprite` rotation with aliasing orphan despeckling (`rotate.py`), and `rig draft --skin-master` (`base: "f0"` single-resample Rigid & Split-Ready 2-bone IK rigs).
@@ -183,7 +190,7 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 |---|---|
 | `init`, `spec`, `brief`, `plan`, `palette`, `ref` | Initialize project style, compile prompts (`spec compile` / `resolve`), manage briefs, 9-domain `visual_plan.json`, palettes, and references |
 | `clean`, `to-grid`, `from-grid`, `patch`, `show`, `lint`, `diff` | Convert, clean, inspect, lint, and coordinate-patch `.pgrid` sprites |
-| `anim`, `motion`, `choreo`, `rig`, `normal-map`, `showcase` | Scaffold/draft/build/retime/lint `12+`f `.patch` animations (`--normal-maps`), bake procedural motion, manage choreography, init/check/draft `pixelsmith-rig25d/1` rigs (`--skin-master`), synthesize tangent-space normal maps, and assemble verified hero-Frame-0 showcase GIFs |
+| `anim`, `mold`, `motion`, `choreo`, `rig`, `normal-map`, `showcase` | Scaffold/draft/build/retime/lint `12+`f `.patch` animations (`--normal-maps`), author/inspect/bake `pixelsmith-mold/1` soft molds (`mold init/check/inspect/bake`), bake procedural motion, manage choreography, init/check/draft `pixelsmith-rig25d/1` rigs (`--skin-master --mode soft-mold`), synthesize tangent-space normal maps, and assemble verified hero-Frame-0 showcase GIFs |
 | `anatomy`, `layers` | Rig multi-part `anatomy.json` locks and verify `layers.json` underpainting & 5-panel previews |
 | `scene check / build`, `package verify`, `import-aseprite` | Build & verify `pixelsmith-scene/1` Form A/B/C `.aseprite` packages (with optional `--export-scale`) and import `.aseprite` files |
 | `qa`, `gate`, `trace`, `repair` | Unified 4-tier QA with `--evidence-dir` crops, read-only Definition-of-Done `gate`, pixel provenance tracing, and bounded repair checks |
@@ -193,7 +200,7 @@ For Unity spritesheet / layer import settings, see [`skills/pixelsmith/reference
 
 ## Notes & License
 
-- **Visual review stays essential:** Automated QA and synthetic offline benchmarks ([`evals/short_prompt_bench.py`](evals/short_prompt_bench.py), `evals/corpus/held_out_v15/`) check structure, coverage, and temporal stability, not artistic taste—Tier-4 stays `PENDING_HUMAN_REVIEW` until inspected via native 1x playback, review packs, and blind 9-axis human scoring ([`evals/blind_pack_9axis.py`](evals/blind_pack_9axis.py), [`evals/score_9axis.py`](evals/score_9axis.py) with `kind="scene"` support, and [`evals/blind_pack.py`](evals/README.md)).
+- **Visual review stays essential:** Automated QA and synthetic offline benchmarks ([`evals/short_prompt_bench.py`](evals/short_prompt_bench.py), `evals/corpus/held_out_v15/`, `evals/corpus/held_out_v16/`) check structure, coverage, expressiveness, and temporal stability, not artistic taste—Tier-4 stays `PENDING_HUMAN_REVIEW` until inspected via native 1x playback, review packs, and blind 9-axis human scoring ([`evals/blind_pack_9axis.py`](evals/blind_pack_9axis.py), [`evals/score_9axis.py`](evals/score_9axis.py) with `kind="scene"` support, and [`evals/blind_pack.py`](evals/README.md)).
 - **Platform & handoff:** Exports native 32-bit RGBA `.aseprite` directly (live `--aseprite-cli` 0px parity verification is optional). Verified locally on Windows (Python 3.14); CI targets `ubuntu-latest`, `windows-latest`, and `macos-latest` on Python 3.12.
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md) and [`prompts/`](prompts/README.md).
 - **License:** MIT
