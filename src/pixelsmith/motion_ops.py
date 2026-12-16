@@ -3249,39 +3249,83 @@ def evaluate_motion_pipeline(
                 )
 
     # ---------------- PASS 3: Strictly Isolated Post-Op fs.override_patch ----------------
-    for k, fs in enumerate(spec.frames):
-        ov_rel = getattr(fs, "override_patch", None)
-        if not ov_rel:
-            continue
-        ov_p = (spec.dir / ov_rel).resolve()
-        if not ov_p.exists():
-            raise MotionPlanError(f"frame {fs.id!r}: override_patch not found: {ov_rel}", code="missing-referenced-file")
-        ov_txt = ov_p.read_text(encoding="utf-8")
-        if mode == "m2":
-            m2r = apply_m2_patch(
-                states[k], ov_txt, spec.layers_spec, fs.id,
-                op_table=op_table, source_file=ov_rel, f0_state=states[0],
-            )
-            states[k] = m2r.state
-            changed_counts[k] += m2r.changed_pixels
-        elif mode == "m1":
-            anat = spec.anatomy_spec
-            m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
-            m1r = apply_m1_patch(
-                states[k], ov_txt, anat, by_id_m1, fs.id,
-                m0_masks=m0_masks, op_table=op_table, source_file=ov_rel,
-            )
-            states[k] = m1r.state
-            by_id_m1[fs.id] = m1r.state
-            changed_counts[k] += m1r.changed_pixels
-        else:
-            res = apply_patch(
-                states[k], ov_txt,
-                base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id, source_file=ov_rel,
-            )
-            states[k] = res.grid
-            flat_lins[k] = res.lineage
-            changed_counts[k] += res.changed_pixels
+    has_override_patches = any(getattr(fs, "override_patch", None) for fs in spec.frames)
+    if has_override_patches:
+        import json as _json
+        from .polish2d import apply_polish_patch
+
+        eff_vp = visual_plan
+        if eff_vp is None:
+            for base_d in (getattr(spec, "sprite_root", None), getattr(spec, "dir", None)):
+                if base_d is not None:
+                    vp_cand = Path(base_d) / "visual_plan.json"
+                    if vp_cand.is_file():
+                        try:
+                            eff_vp = _json.loads(vp_cand.read_text(encoding="utf-8"))
+                            break
+                        except (OSError, ValueError):
+                            pass
+
+        for k, fs in enumerate(spec.frames):
+            ov_rel = getattr(fs, "override_patch", None)
+            if not ov_rel:
+                continue
+            ov_p = (spec.dir / ov_rel).resolve()
+            if not ov_p.exists():
+                raise MotionPlanError(f"frame {fs.id!r}: override_patch not found: {ov_rel}", code="missing-referenced-file")
+            ov_txt = ov_p.read_text(encoding="utf-8")
+            if mode == "m2":
+                bp_k = mold_blueprints[k] if mold_blueprints is not None else None
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=bp_k,
+                    lspec=spec.layers_spec,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    hidden_layers=hidden_set,
+                )
+                states[k] = res_ov["state"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
+            elif mode == "m1":
+                anat = spec.anatomy_spec
+                m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=None,
+                    lspec=None,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    anat=anat,
+                    by_id_m1=by_id_m1,
+                    m0_masks=m0_masks,
+                )
+                states[k] = res_ov["state"]
+                by_id_m1[fs.id] = res_ov["state"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
+            else:
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=None,
+                    lspec=None,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    base_lineage=flat_lins[k],
+                )
+                states[k] = res_ov["grid"]
+                flat_lins[k] = res_ov["lineage"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
 
     # Wrap into ResolvedFrame objects
     out: List[Any] = []

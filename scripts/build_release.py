@@ -62,6 +62,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.output_package",
     "pixelsmith.palette",
     "pixelsmith.patch",
+    "pixelsmith.polish2d",
     "pixelsmith.profiles",
     "pixelsmith.provenance",
     "pixelsmith.qa",
