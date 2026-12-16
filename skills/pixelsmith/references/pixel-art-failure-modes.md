@@ -119,5 +119,5 @@ Every reported finding must record (where applicable): **defect identifier / cod
   - `excessive-deform-role-ratio`: `idle` clip declares any deform role (`breakdown_smear`, `impact_squash`, `overshoot`), or a `>=4f` clip declares deform roles on `>40%` of its frames.
 - **Era-2 Anti-Stiffness & Combat Readability (Tier-3 `DETECT`, elevated to Tier-2 `FAIL` in `pixelsmith gate SPEC --profile deliver`):**
   - `rigid-spine-in-dynamic-motion`: Dynamic action lacks coherent spine flexion; animate coherent spine bend (`references/mold-and-2d-polish.md`) or opt out stoic/mechanical rigs explicitly via `choreography.json` `part_roles["torso"] = "quiet"` or `"pinned_anchor"` (never bare `rigid_skeleton`).
-  - `disconnected-attack-smear`: Peak melee smear has pixels floating `>4px` away from the swept trajectory of strike limbs/weapons.
+  - `disconnected-attack-smear`: Peak melee smear has `>=60%` of its pixels floating `>4px` away from the swept trajectory of strike limbs/weapons.
   - `weak-attack-anticipation-or-impact`: `>=10f`, `>=48px` melee attack lacks pre-strike anticipation coil/windup or post-strike impact compression/lunge/hit-stop hold.

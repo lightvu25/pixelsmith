@@ -31,7 +31,7 @@ All Pass-3 Polish DSL commands run natively inside `FrameSpec.override_patch` (a
   - `limb_smear PART style serrated|streaked|solid [edge C] [colors C0,...] [--over]` — motion-hull smear anchored to swept `mold.json` motion.
   - `sculpt_ribbon X0,Y0|@L0 ctrl CX,CY|@LC to X1,Y1|@L1 width W0,W1 colors C0[,C1] [layer L] [part P] [--over]` — tapered Bézier energy/cloth ribbon.
   - `sculpt_contour PART push DX,DY radius R [at @LANDMARK|X,Y] [--over]` — local contour push/bulge.
-  - `relight_clusters PART strength R [light_dir ...] [ramp C0,C1,...]` — directional cluster relighting (`top-left`, `top-right`, `top`, `front`, or vector).
+  - `relight_clusters PART strength R [light_dir top-left|top-right|top|front] [ramp C0,C1,...]` — directional cluster relighting (`top-left`, `top-right`, `top`, `front`).
   - `pixel_craft_clean [PART|all] [jaggies] [orphans]` — targeted anti-jaggie/orphan cleanup honoring `intentional_1px`.
 
 ### Step 3 — Gate, Optional Bake & Delivery

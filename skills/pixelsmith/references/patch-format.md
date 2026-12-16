@@ -103,5 +103,5 @@ Pass-3 Polish DSL directives run natively inside `FrameSpec.override_patch` alon
 | `limb_smear PART style serrated\|streaked\|solid [edge C] [colors C0,...] [--over]` | Swept motion-hull smear along `mold.json` trajectory (requires `mold.json`). |
 | `sculpt_ribbon X0,Y0\|@L0 ctrl CX,CY\|@LC to X1,Y1\|@L1 width W0,W1 colors C0[,C1] [layer L] [part P] [--over]` | Tapered quadratic Bézier energy/cloth ribbon (`layer L` required in M2 when not scoped via active `layer`). |
 | `sculpt_contour PART push DX,DY radius R [at @LANDMARK\|X,Y] [--over]` | Local radial contour bulge/push anchored at `@LANDMARK` or `(X,Y)`. |
-| `relight_clusters PART strength R [light_dir ...] [ramp C0,C1,...]` | Directional cluster relighting (`light_dir`: `top-left`, `top-right`, `top`, `front`, or vector) within palette ramp. |
+| `relight_clusters PART strength R [light_dir top-left\|top-right\|top\|front] [ramp C0,C1,...]` | Directional cluster relighting (`light_dir`: `top-left`, `top-right`, `top`, `front`) within palette ramp. |
 | `pixel_craft_clean [PART\|all] [jaggies] [orphans]` | Targeted jaggie/orphan cleanup (honors `visual_plan.pixel_grammar.intentional_1px`). |
