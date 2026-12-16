@@ -1884,6 +1884,204 @@ def _solve_pose_ik_screen(
     return out
 
 
+def _assign_soft_mold_frame_roles(
+    action: str,
+    poses: Sequence[Dict[str, Any]],
+    strike_k: int,
+) -> List[str]:
+    """Map sampled rig25d poses to `pixelsmith-mold/1` frame roles while respecting <=40% deform budget."""
+    n = len(poses)
+    roles = ["neutral"] * n
+    low_a = action.lower().strip()
+    if low_a == "idle" or n < 2:
+        return roles
+
+    deform_budget = max(1, int(0.40 * n)) if n >= 3 else 0
+    used_deform = 0
+
+    def _try_deform(idx: int, role_name: str) -> None:
+        nonlocal used_deform
+        if 0 < idx < n and used_deform < deform_budget and roles[idx] not in ("breakdown_smear", "impact_squash", "overshoot"):
+            roles[idx] = role_name
+            used_deform += 1
+
+    if low_a in ("attack", "slash", "claw_swipe", "strike"):
+        ant_idxs = [k for k in range(1, max(1, strike_k)) if str(poses[k].get("phase", "")) == "anticipation"]
+        if not ant_idxs and strike_k >= 2:
+            ant_idxs = [max(1, strike_k // 2)]
+        for k in ant_idxs:
+            roles[k] = "anticipation"
+        if 0 < strike_k < n:
+            _try_deform(strike_k, "breakdown_smear")
+        if 0 < strike_k + 1 < n - 1:
+            _try_deform(strike_k + 1, "impact_squash")
+        if 0 < strike_k + 2 < n - 1:
+            _try_deform(strike_k + 2, "overshoot")
+        for k in range(strike_k + 3, n - 1):
+            if str(poses[k].get("phase", "")) == "follow_through":
+                roles[k] = "follow_through"
+        roles[n - 1] = "recovery"
+        return roles
+
+    for k in range(1, n):
+        ph = str(poses[k].get("phase", ""))
+        if ph in ("anticipation", "takeoff"):
+            roles[k] = "anticipation"
+        elif ph in ("down", "land"):
+            _try_deform(k, "impact_squash")
+        elif ph in ("apex", "peak"):
+            _try_deform(k, "overshoot")
+        elif ph == "passing":
+            _try_deform(k, "breakdown_smear")
+        elif ph == "follow_through":
+            roles[k] = "follow_through"
+        elif ph in ("recovery", "settle") and k == n - 1:
+            roles[k] = "recovery"
+    return roles
+
+
+def _build_soft_mold_keyframes(
+    mold_rig: Dict[str, Any],
+    *,
+    action: str,
+    poses: Sequence[Dict[str, Any]],
+    ik_by_frame: Sequence[Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]],
+    resolved_pm: Dict[str, Any],
+    durations: Sequence[int],
+    key_ts: set[float],
+    sx_scale: float,
+    sy_scale: float,
+    ro0_x: float,
+    ro0_y: float,
+    root_sub_mask: np.ndarray,
+    all_occ_f0: np.ndarray,
+    w_c: int,
+    h_c: int,
+    clamp_fn: Any,
+    is_attack: bool,
+    strike_k: int,
+) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    """Translate sampled rig25d poses into `pixelsmith-mold/1` keyframes and Mode M spec frames."""
+    num_frames = len(poses)
+    frame_roles = _assign_soft_mold_frame_roles(action, poses, strike_k)
+    bones_def = mold_rig.get("bones", {})
+    has_spine = "spine" in mold_rig
+
+    if all_occ_f0.any():
+        ys_a, xs_a = np.nonzero(all_occ_f0)
+        sq_anchor = [round(float(xs_a.mean()), 2), round(float(ys_a.max()), 2)]
+    elif has_spine:
+        sq_anchor = list(mold_rig["spine"]["pelvis_xy"])
+    else:
+        sq_anchor = [round(w_c * 0.5, 2), round(float(h_c - 1), 2)]
+
+    yaw0 = float(poses[0]["torso_yaw_deg"])
+    lean0 = float(poses[0]["torso_lean_deg"])
+    hyaw0 = float(poses[0].get("head_yaw_deg", 0.0))
+    sq0_x = max(1e-4, float(poses[0]["squash"][0]))
+    sq0_y = max(1e-4, float(poses[0]["squash"][1]))
+    head_bones = [bid for bid, bdef in bones_def.items() if bdef.get("kind") == "rigid" and any(t in bid.lower() for t in ("head", "skull", "jaw"))]
+    prop_bones = [bid for bid, bdef in bones_def.items() if bdef.get("kind") == "rigid_prop"]
+
+    keyframes: Dict[str, Dict[str, Any]] = {"f0": {"role": frame_roles[0]}}
+    frame_entries: List[Dict[str, Any]] = [
+        {
+            "id": "f0",
+            "base": "master",
+            "duration_ms": durations[0],
+            "kind": "key",
+            "role": frame_roles[0],
+            "events": [],
+        }
+    ]
+
+    for k in range(1, num_frames):
+        fid = f"f{k}"
+        role = frame_roles[k]
+        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+        root_dx, root_dy = clamp_fn(root_sub_mask, raw_dx, raw_dy)
+
+        d_yaw = float(poses[k]["torso_yaw_deg"]) - yaw0
+        d_lean = float(poses[k]["torso_lean_deg"]) - lean0
+        d_hyaw = float(poses[k].get("head_yaw_deg", 0.0)) - hyaw0
+        sqk_x = max(1e-4, float(poses[k]["squash"][0]))
+        sqk_y = max(1e-4, float(poses[k]["squash"][1]))
+        sq_factor = math.sqrt((sqk_y / sqk_x) / (sq0_y / sq0_x))
+
+        kf_entry: Dict[str, Any] = {"role": role}
+        if root_dx != 0 or root_dy != 0:
+            kf_entry["root_offset_xy"] = [float(root_dx), float(root_dy)]
+        if has_spine and (abs(d_lean) > 1e-3 or abs(d_yaw) > 1e-3):
+            kf_entry["spine"] = {
+                "pelvis_pitch_deg": round(-0.35 * d_lean, 3),
+                "chest_pitch_deg": round(0.85 * d_lean, 3),
+                "torso_yaw_deg": round(d_yaw, 3),
+            }
+        if abs(sq_factor - 1.0) > 1e-4:
+            kf_entry["squash"] = {
+                "axis_deg": 90.0,
+                "factor": round(float(sq_factor), 4),
+                "anchor_xy": list(sq_anchor),
+                "propagate_children": True,
+            }
+
+        kf_bones: Dict[str, Dict[str, Any]] = {}
+        for h_bid in head_bones:
+            eff_hy = 0.5 * d_yaw + d_hyaw
+            if abs(eff_hy) > 1e-3:
+                kf_bones[h_bid] = {"yaw_deg": round(eff_hy, 3)}
+
+        for cname, target_spec in resolved_pm.items():
+            s0, e0, t0 = ik_by_frame[0][cname]
+            sk, ek, tk = ik_by_frame[k][cname]
+            if isinstance(target_spec, str):
+                pid = target_spec
+                if pid in bones_def:
+                    ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
+                    angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
+                    delta = _wrap_deg(angk - ang0)
+                    if abs(delta) >= 0.25:
+                        kf_bones.setdefault(pid, {})["rot_deg"] = round(delta, 3)
+            else:
+                u_part, l_part = target_spec[0], target_spec[1]
+                ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+                ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
+                delta_u = _wrap_deg(ang_uk - ang_u0)
+                ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
+                ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
+                delta_elbow = _wrap_deg(_wrap_deg(ang_lk - ang_l0) - delta_u)
+                if u_part in bones_def and abs(delta_u) >= 0.25:
+                    kf_bones.setdefault(u_part, {})["rot_deg"] = round(delta_u, 3)
+                if l_part in bones_def and abs(delta_elbow) >= 0.25:
+                    kf_bones.setdefault(l_part, {})["rot_deg"] = round(delta_elbow, 3)
+
+        if abs(d_yaw) > 1e-3:
+            for p_bid in prop_bones:
+                kf_bones.setdefault(p_bid, {})["yaw_deg"] = round(d_yaw, 3)
+
+        if kf_bones:
+            kf_entry["bones"] = kf_bones
+        keyframes[fid] = kf_entry
+
+        is_key = (
+            k == num_frames - 1
+            or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
+            or role in ("anticipation", "breakdown_smear", "impact_squash", "overshoot", "recovery")
+        )
+        f_evs = ["hit"] if (is_attack and k == strike_k) else []
+        frame_entries.append({
+            "id": fid,
+            "base": "master",
+            "duration_ms": durations[k],
+            "kind": "key" if is_key else "inbetween",
+            "role": role,
+            "events": f_evs,
+        })
+
+    return keyframes, frame_entries
+
+
 def _draft_skin_master_animation(
     rig: Dict[str, Any],
     *,
@@ -1897,8 +2095,14 @@ def _draft_skin_master_animation(
     skin_anatomy: Optional[str | Path],
     skin_layers: Optional[str | Path],
     part_map: Optional[Dict[str, Any] | str | Path],
+    skin_mode: str = "rigid",
 ) -> Dict[str, Any]:
-    """Drive a hand-crafted 2D master (M1 or M2) from a rig25d IK motion curve with `base: 'f0'` + rotsprite."""
+    """Drive a hand-crafted 2D master (M1 or M2) from a rig25d IK motion curve (`rigid` or `soft-mold`)."""
+    if not isinstance(skin_mode, str) or skin_mode not in ("rigid", "soft-mold"):
+        raise Rig25DError(
+            f"invalid skin_mode {skin_mode!r}; expected 'rigid' or 'soft-mold'",
+            code="invalid-spec-field",
+        )
     w_root = _standalone_workspace_fallback(rp)
 
     sm_p = Path(skin_master)
@@ -1930,6 +2134,12 @@ def _draft_skin_master_animation(
             sl_p = cand_layers
         else:
             sl_p = None
+
+    if skin_mode == "soft-mold" and sl_p is None:
+        raise Rig25DError(
+            "mold-requires-layers: --mode soft-mold requires M2 layers.json",
+            code="mold-requires-layers",
+        )
 
     raw_pm: Optional[Dict[str, Any]] = None
     if part_map is not None:
@@ -2121,110 +2331,155 @@ def _draft_skin_master_animation(
     is_attack = action.lower() in ("attack", "slash", "claw_swipe", "strike")
     strike_k = _pick_strike_frame_idx(poses) if is_attack else -1
 
-    frame_entries: List[Dict[str, Any]] = [
-        {
-            "id": "f0",
-            "base": "master",
-            "duration_ms": durations[0],
-            "kind": "key",
-            "events": [],
-        }
-    ]
+    mold_p: Optional[Path] = None
     patch_paths: List[Path] = []
 
-    for k in range(1, num_frames):
-        fid = f"f{k}"
-        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
-        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
-        root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
+    if skin_mode == "soft-mold":
+        from .mold import MOLD_SCHEMA, _build_mold_rig_from_m2, validate_mold_spec
 
-        lines: List[str] = [f"# skin-master {arch}.{action} frame {fid} (base=f0, t={poses[k]['t']:.3f})"]
-        if root_dx != 0 or root_dy != 0:
-            root_flag = "--with-children" if out_anat.children_by_part.get(root_part) else "--self-only"
-            lines.append(f"move_part {root_part} by {root_dx},{root_dy} {root_flag} --over")
+        assert out_lspec is not None
+        part_pairs = [
+            (val[0], val[1])
+            for val in resolved_pm.values()
+            if isinstance(val, list) and len(val) == 2
+        ]
+        mold_rig = _build_mold_rig_from_m2(out_anat, out_lspec, preset=arch, part_pairs=part_pairs)
+        mold_kfs, frame_entries = _build_soft_mold_keyframes(
+            mold_rig,
+            action=action,
+            poses=poses,
+            ik_by_frame=ik_by_frame,
+            resolved_pm=resolved_pm,
+            durations=durations,
+            key_ts=key_ts,
+            sx_scale=sx_scale,
+            sy_scale=sy_scale,
+            ro0_x=ro0_x,
+            ro0_y=ro0_y,
+            root_sub_mask=root_sub_mask,
+            all_occ_f0=all_occ_f0,
+            w_c=w_c,
+            h_c=h_c,
+            clamp_fn=_clamp_delta,
+            is_attack=is_attack,
+            strike_k=strike_k,
+        )
+        mold_raw = {
+            "schema": MOLD_SCHEMA,
+            "mode": "master_cage25d",
+            "bounds_policy": "clip",
+            "interpolation": "ease_in_out",
+            "defaults": {"max_depth_px": 8.0, "mls_alpha": 1.5, "micro_normal_strength": 0.35},
+            "rig": mold_rig,
+            "keyframes": mold_kfs,
+        }
+        mold_norm = validate_mold_spec(mold_raw, anatomy_spec=out_anat, layers_spec=out_lspec)
+        mold_p = out_p / "mold.json"
+        mold_p.write_text(json.dumps(mold_norm, indent=2) + "\n", encoding="utf-8")
+    else:
+        frame_entries = [
+            {
+                "id": "f0",
+                "base": "master",
+                "duration_ms": durations[0],
+                "kind": "key",
+                "events": [],
+            }
+        ]
 
-        for cname, target_spec in resolved_pm.items():
-            s0, e0, t0 = ik_by_frame[0][cname]
-            sk, ek, tk = ik_by_frame[k][cname]
-            if isinstance(target_spec, str):
-                pid = target_spec
-                ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
-                angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
-                delta = _wrap_deg(angk - ang0)
-                if abs(delta) >= 0.25:
-                    px, py = piv0[pid][0] + root_dx, piv0[pid][1] + root_dy
-                    pflag = "--with-children" if out_anat.children_by_part.get(pid) else "--self-only"
-                    lines.append(
-                        f"rotate_part {pid} by {delta:.2f} around {px:.2f},{py:.2f} method rotsprite {pflag} --over"
-                    )
-            else:
-                u_part, l_part = target_spec[0], target_spec[1]
-                ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
-                ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
-                delta_u = _wrap_deg(ang_uk - ang_u0)
+        for k in range(1, num_frames):
+            fid = f"f{k}"
+            raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+            raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+            root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
 
-                ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
-                ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
-                delta_l_world = _wrap_deg(ang_lk - ang_l0)
+            lines: List[str] = [f"# skin-master {arch}.{action} frame {fid} (base=f0, t={poses[k]['t']:.3f})"]
+            if root_dx != 0 or root_dy != 0:
+                root_flag = "--with-children" if out_anat.children_by_part.get(root_part) else "--self-only"
+                lines.append(f"move_part {root_part} by {root_dx},{root_dy} {root_flag} --over")
 
-                sh_x, sh_y = piv0[u_part][0] + root_dx, piv0[u_part][1] + root_dy
-                el_x0, el_y0 = piv0[l_part][0] + root_dx, piv0[l_part][1] + root_dy
-                other_children = [c for c in out_anat.children_by_part.get(u_part, ()) if c != l_part]
-                low_flag = "--with-children" if out_anat.children_by_part.get(l_part) else "--self-only"
-
-                if not other_children:
-                    if abs(delta_u) >= 0.25:
+            for cname, target_spec in resolved_pm.items():
+                s0, e0, t0 = ik_by_frame[0][cname]
+                sk, ek, tk = ik_by_frame[k][cname]
+                if isinstance(target_spec, str):
+                    pid = target_spec
+                    ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
+                    angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
+                    delta = _wrap_deg(angk - ang0)
+                    if abs(delta) >= 0.25:
+                        px, py = piv0[pid][0] + root_dx, piv0[pid][1] + root_dy
+                        pflag = "--with-children" if out_anat.children_by_part.get(pid) else "--self-only"
                         lines.append(
-                            f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --self-only --over"
-                        )
-                    el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
-                    raw_edx = int(round(el_rx - el_x0))
-                    raw_edy = int(round(el_ry - el_y0))
-                    # Shift lower mask by root delta first to compute valid clamp
-                    low_sub_m = _subtree_mask_f0(l_part)
-                    if low_sub_m.any():
-                        lys, lxs = np.nonzero(low_sub_m)
-                        cur_min_x = int(lxs.min()) + root_dx
-                        cur_max_x = int(lxs.max()) + root_dx
-                        cur_min_y = int(lys.min()) + root_dy
-                        cur_max_y = int(lys.max()) + root_dy
-                        edx = max(-cur_min_x, min((w_c - 1) - cur_max_x, raw_edx))
-                        edy = max(-cur_min_y, min((h_c - 1) - cur_max_y, raw_edy))
-                    else:
-                        edx, edy = 0, 0
-                    if edx != 0 or edy != 0:
-                        lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
-                    if abs(delta_l_world) >= 0.25:
-                        lines.append(
-                            f"rotate_part {l_part} by {delta_l_world:.2f} around {el_x0 + edx:.2f},{el_y0 + edy:.2f} method rotsprite {low_flag} --over"
+                            f"rotate_part {pid} by {delta:.2f} around {px:.2f},{py:.2f} method rotsprite {pflag} --over"
                         )
                 else:
-                    if abs(delta_u) >= 0.25:
-                        lines.append(
-                            f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --with-children --over"
-                        )
-                    el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
-                    delta_elbow = _wrap_deg(delta_l_world - delta_u)
-                    if abs(delta_elbow) >= 0.25:
-                        lines.append(
-                            f"rotate_part {l_part} by {delta_elbow:.2f} around {el_rx:.2f},{el_ry:.2f} method rotsprite {low_flag} --over"
-                        )
+                    u_part, l_part = target_spec[0], target_spec[1]
+                    ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+                    ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
+                    delta_u = _wrap_deg(ang_uk - ang_u0)
 
-        patch_name = f"{fid}.patch"
-        patch_p = out_p / patch_name
-        patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
-        patch_paths.append(patch_p)
+                    ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
+                    ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
+                    delta_l_world = _wrap_deg(ang_lk - ang_l0)
 
-        is_key = k == num_frames - 1 or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
-        f_evs = ["hit"] if (is_attack and k == strike_k) else []
-        frame_entries.append({
-            "id": fid,
-            "base": "f0",
-            "patch": patch_name,
-            "duration_ms": durations[k],
-            "kind": "key" if is_key else "inbetween",
-            "events": f_evs,
-        })
+                    sh_x, sh_y = piv0[u_part][0] + root_dx, piv0[u_part][1] + root_dy
+                    el_x0, el_y0 = piv0[l_part][0] + root_dx, piv0[l_part][1] + root_dy
+                    other_children = [c for c in out_anat.children_by_part.get(u_part, ()) if c != l_part]
+                    low_flag = "--with-children" if out_anat.children_by_part.get(l_part) else "--self-only"
+
+                    if not other_children:
+                        if abs(delta_u) >= 0.25:
+                            lines.append(
+                                f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --self-only --over"
+                            )
+                        el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                        raw_edx = int(round(el_rx - el_x0))
+                        raw_edy = int(round(el_ry - el_y0))
+                        # Shift lower mask by root delta first to compute valid clamp
+                        low_sub_m = _subtree_mask_f0(l_part)
+                        if low_sub_m.any():
+                            lys, lxs = np.nonzero(low_sub_m)
+                            cur_min_x = int(lxs.min()) + root_dx
+                            cur_max_x = int(lxs.max()) + root_dx
+                            cur_min_y = int(lys.min()) + root_dy
+                            cur_max_y = int(lys.max()) + root_dy
+                            edx = max(-cur_min_x, min((w_c - 1) - cur_max_x, raw_edx))
+                            edy = max(-cur_min_y, min((h_c - 1) - cur_max_y, raw_edy))
+                        else:
+                            edx, edy = 0, 0
+                        if edx != 0 or edy != 0:
+                            lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
+                        if abs(delta_l_world) >= 0.25:
+                            lines.append(
+                                f"rotate_part {l_part} by {delta_l_world:.2f} around {el_x0 + edx:.2f},{el_y0 + edy:.2f} method rotsprite {low_flag} --over"
+                            )
+                    else:
+                        if abs(delta_u) >= 0.25:
+                            lines.append(
+                                f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --with-children --over"
+                            )
+                        el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                        delta_elbow = _wrap_deg(delta_l_world - delta_u)
+                        if abs(delta_elbow) >= 0.25:
+                            lines.append(
+                                f"rotate_part {l_part} by {delta_elbow:.2f} around {el_rx:.2f},{el_ry:.2f} method rotsprite {low_flag} --over"
+                            )
+
+            patch_name = f"{fid}.patch"
+            patch_p = out_p / patch_name
+            patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+            patch_paths.append(patch_p)
+
+            is_key = k == num_frames - 1 or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
+            f_evs = ["hit"] if (is_attack and k == strike_k) else []
+            frame_entries.append({
+                "id": fid,
+                "base": "f0",
+                "patch": patch_name,
+                "duration_ms": durations[k],
+                "kind": "key" if is_key else "inbetween",
+                "events": f_evs,
+            })
 
     spec_name = f"{arch}_{action}"
     need_root_motion = action in ("attack", "run", "jump", "death")
@@ -2246,6 +2501,8 @@ def _draft_skin_master_animation(
     }
     if layers_p is not None:
         spec_obj["layers"] = "layers.json"
+    if mold_p is not None:
+        spec_obj["mold"] = "mold.json"
     if action in ("walk", "run", "attack"):
         spec_obj["checks"] = {"baseline_tolerance": 3, "centroid_tolerance": 4.0}
     if normal_maps:
@@ -2374,11 +2631,19 @@ def _draft_skin_master_animation(
         str(anat_p),
         workspace_root=w_root,
         layers_path=str(layers_p) if layers_p is not None else None,
+        mold_rig_path=str(mold_p) if mold_p is not None else None,
     )
+
+    if mold_p is not None:
+        from .anim import load_spec, resolve_frames
+
+        loaded_sp = load_spec(str(spec_p), workspace_root=str(w_root))
+        resolve_frames(loaded_sp)
 
     out_rep: Dict[str, Any] = {
         "schema": RIG25D_SCHEMA,
         "skin_mode": True,
+        "skin_driver": skin_mode,
         "part_map": resolved_pm,
         "archetype": arch,
         "action": action,
@@ -2396,6 +2661,8 @@ def _draft_skin_master_animation(
     }
     if layers_p is not None:
         out_rep["layers"] = str(layers_p)
+    if mold_p is not None:
+        out_rep["mold"] = str(mold_p)
     return out_rep
 
 
@@ -2411,8 +2678,16 @@ def draft_rig25d_animation(
     skin_anatomy: Optional[str | Path] = None,
     skin_layers: Optional[str | Path] = None,
     part_map: Optional[Dict[str, Any] | str | Path] = None,
+    skin_mode: str = "rigid",
 ) -> Dict[str, Any]:
     """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project, or drive a 2D `--skin-master`."""
+    if not isinstance(skin_mode, str) or skin_mode not in ("rigid", "soft-mold"):
+        raise Rig25DError(
+            f"invalid skin_mode {skin_mode!r}; expected 'rigid' or 'soft-mold'",
+            code="invalid-spec-field",
+        )
+    if skin_master is None and skin_mode != "rigid":
+        raise Rig25DError("--mode soft-mold requires --skin-master", code="invalid-spec-field")
     norm_conv = normalize_y_convention(normal_y_convention)
     rp = Path(rig_path)
     _assert_safe_path_components(rp)
@@ -2461,6 +2736,7 @@ def draft_rig25d_animation(
             skin_anatomy=skin_anatomy,
             skin_layers=skin_layers,
             part_map=part_map,
+            skin_mode=skin_mode,
         )
 
     out_p.mkdir(parents=True, exist_ok=True)

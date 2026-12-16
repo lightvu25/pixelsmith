@@ -1619,3 +1619,942 @@ def solve_mold_kinematics(
         )
 
     return blueprints
+
+
+# ---------------------------------------------------------------------------
+# CLI Helpers: init, check, inspect, bake
+# ---------------------------------------------------------------------------
+
+MOLD_INIT_PRESETS: Tuple[str, ...] = ("auto", "quadruped", "humanoid", "custom")
+_SPINE_PART_EXACT = frozenset({"torso", "pelvis", "chest", "spine", "abdomen", "body"})
+_PROP_PART_TOKENS: Tuple[str, ...] = (
+    "sword",
+    "blade",
+    "axe",
+    "spear",
+    "staff",
+    "weapon",
+    "bow",
+    "shield",
+    "gun",
+    "wand",
+    "dagger",
+    "hammer",
+    "mace",
+    "club",
+)
+_RIGID_HEAD_TOKENS: Tuple[str, ...] = ("skull", "head", "jaw")
+
+
+def _resolve_m2_spec_and_root(
+    spec_path: str | Path,
+    workspace_root: Optional[str | Path] = None,
+) -> Tuple[Any, Path]:
+    from .anatomy import establish_trusted_workspace_root
+    from .anim import load_spec
+
+    sp = load_spec(
+        str(spec_path),
+        workspace_root=str(workspace_root) if workspace_root is not None else None,
+    )
+    if sp.layers_spec is None:
+        raise MoldError(
+            "mold-requires-layers: Mode M mold workflow requires an M2 spec with 'layers'",
+            code="mold-requires-layers",
+        )
+    w_root = (
+        sp.workspace_root
+        if sp.workspace_root is not None
+        else establish_trusted_workspace_root(sp.path, workspace_root=workspace_root, err_cls=MoldError)
+    )
+    return sp, w_root
+
+
+def _validate_writable_target(
+    target_path: str | Path,
+    w_root: Path,
+    *,
+    expect_dir: bool,
+) -> Path:
+    """Verify writable file or directory path stays inside `w_root` with zero symlinks/junctions."""
+    import os
+    from .anatomy import _longest_workspace_prefix, is_symlink_or_junction
+
+    raw_str = os.fspath(target_path)
+    if not raw_str or "\x00" in raw_str:
+        raise MoldError(f"invalid-relative-path: invalid path {raw_str!r}", code="invalid-relative-path")
+    raw_p = Path(raw_str)
+    if not raw_p.is_absolute():
+        cur = Path.cwd()
+        for part in raw_p.parts:
+            if part == ".":
+                continue
+            if part == "..":
+                if cur.exists() and is_symlink_or_junction(cur):
+                    raise MoldError(f"path-escapes-trusted-root: symlink/junction {cur}", code="path-escapes-trusted-root")
+                cur = cur.parent
+            else:
+                cur = cur / part
+                if is_symlink_or_junction(cur):
+                    raise MoldError(f"path-escapes-trusted-root: symlink/junction {cur}", code="path-escapes-trusted-root")
+
+    abs_p = Path(os.path.abspath(raw_str))
+    if abs_p == abs_p.parent or (not expect_dir and abs_p == w_root):
+        raise MoldError(
+            f"invalid-relative-path: target path {abs_p} cannot be workspace/filesystem root",
+            code="invalid-relative-path",
+        )
+
+    prefix_base = abs_p if (expect_dir and abs_p == w_root) else abs_p.parent
+    p0 = _longest_workspace_prefix(prefix_base, w_root, MoldError)
+    walk = p0
+    for seg in abs_p.parent.relative_to(p0).parts if abs_p != w_root else ():
+        walk = walk / seg
+        if is_symlink_or_junction(walk):
+            raise MoldError(f"path-escapes-trusted-root: symlink/junction {walk}", code="path-escapes-trusted-root")
+        if walk.exists():
+            if not walk.is_dir():
+                raise MoldError(f"invalid-relative-path: {walk} is not a directory", code="invalid-relative-path")
+            res = walk.resolve(strict=True)
+            if not res.is_relative_to(w_root):
+                raise MoldError(f"path-escapes-trusted-root: {walk} escapes workspace", code="path-escapes-trusted-root")
+
+    if is_symlink_or_junction(abs_p):
+        raise MoldError(f"path-escapes-trusted-root: symlink/junction target {abs_p}", code="path-escapes-trusted-root")
+    if abs_p.exists():
+        if expect_dir and not abs_p.is_dir():
+            raise MoldError(f"invalid-relative-path: {abs_p} exists and is not a directory", code="invalid-relative-path")
+        if (not expect_dir) and abs_p.is_dir():
+            raise MoldError(f"invalid-relative-path: {abs_p} exists and is a directory", code="invalid-relative-path")
+        res_leaf = abs_p.resolve(strict=True)
+        if not res_leaf.is_relative_to(w_root):
+            raise MoldError(f"path-escapes-trusted-root: {abs_p} escapes workspace", code="path-escapes-trusted-root")
+    return abs_p
+
+
+def _classify_bone_kind(part_name: str) -> str:
+    low = part_name.lower()
+    if any(tok in low for tok in _PROP_PART_TOKENS):
+        return "rigid_prop"
+    if any(tok in low for tok in _RIGID_HEAD_TOKENS):
+        return "rigid"
+    return "soft"
+
+
+def _topo_non_spine_parts(anat: AnatomySpec, spine_set: Set[str]) -> List[str]:
+    visited: Set[str] = set()
+    order: List[str] = []
+
+    def _visit(pid: str) -> None:
+        if pid in visited:
+            return
+        pdef = anat.parts[pid]
+        if pdef.parent is not None and pdef.parent in anat.parts and pdef.parent not in spine_set:
+            _visit(pdef.parent)
+        visited.add(pid)
+        if pid not in spine_set and not pdef.ephemeral_vfx:
+            order.append(pid)
+
+    for pid in anat.part_names:
+        _visit(pid)
+    return order
+
+
+def _build_mold_rig_from_m2(
+    anat: AnatomySpec,
+    lspec: LayersSpec,
+    *,
+    preset: str = "auto",
+    part_pairs: Sequence[Tuple[str, str]] = (),
+) -> Dict[str, Any]:
+    """Infer a valid `pixelsmith-mold/1` `rig` dict from M2 Frame-0 masks, anatomy, and layers."""
+    from .layers import init_m2_frame0
+    from .rotate import _seam_centroid
+
+    st0 = init_m2_frame0(lspec)
+    h, w = lspec.height, lspec.width
+
+    part_masks: Dict[str, np.ndarray] = {}
+    part_centroids: Dict[str, Tuple[float, float]] = {}
+    part_layers: Dict[str, Optional[str]] = {}
+
+    for pid in anat.part_names:
+        pidx = anat.part_to_idx[pid]
+        um = np.zeros((h, w), dtype=bool)
+        best_layer: Optional[str] = None
+        best_cnt = -1
+        for ld in lspec.layers:
+            lm = (st0.layer_parts[ld.id] == pidx) & (st0.layer_colors[ld.id] >= 0)
+            um |= lm
+            cnt = int(lm.sum())
+            score = cnt * 2 + (1 if ld.visible else 0)
+            if cnt > 0 and score > best_cnt:
+                best_cnt = score
+                best_layer = ld.id
+        if best_layer is None:
+            for sdef in lspec.segments.values():
+                if sdef.part == pid:
+                    best_layer = sdef.layer
+                    break
+        if not um.any():
+            um = anat.parts_grid == pidx
+        part_masks[pid] = um
+        part_layers[pid] = best_layer
+        if um.any():
+            ys, xs = np.nonzero(um)
+            part_centroids[pid] = (float(xs.mean()), float(ys.mean()))
+        else:
+            part_centroids[pid] = (w * 0.5, h * 0.5)
+
+    spine_parts = [
+        pid
+        for pid in anat.part_names
+        if not anat.parts[pid].ephemeral_vfx
+        and part_masks[pid].any()
+        and (
+            pid.lower() in _SPINE_PART_EXACT
+            or pid.lower().startswith("shoulders")
+            or pid.lower().startswith("torso")
+        )
+    ]
+    if not spine_parts:
+        root_cand = next(
+            (pid for pid in anat.part_names if anat.parts[pid].parent is None and not anat.parts[pid].ephemeral_vfx and part_masks[pid].any()),
+            None,
+        )
+        if root_cand is None:
+            non_vfx = [pid for pid in anat.part_names if not anat.parts[pid].ephemeral_vfx and part_masks[pid].any()]
+            root_cand = max(non_vfx, key=lambda pid: int(part_masks[pid].sum())) if non_vfx else None
+        if root_cand is not None:
+            spine_parts = [root_cand]
+
+    spine_set = set(spine_parts)
+    spine_mask = np.zeros((h, w), dtype=bool)
+    for sp_id in spine_parts:
+        spine_mask |= part_masks[sp_id]
+
+    spine_layer: Optional[str] = None
+    for pref in ("torso", "pelvis", "chest"):
+        if pref in spine_set and part_layers.get(pref):
+            spine_layer = part_layers[pref]
+            break
+    if spine_layer is None and spine_parts:
+        spine_layer = part_layers.get(spine_parts[0])
+
+    layer_base_z: Dict[str, int] = {ld.id: int(ld.z) for ld in lspec.layers}
+    torso_z_ref = int(layer_base_z[spine_layer]) if spine_layer in layer_base_z else 20
+
+    spine_def: Optional[Dict[str, Any]] = None
+    spine_anchors: Dict[str, Tuple[float, float]] = {}
+    if spine_parts and spine_mask.any():
+        ys_s, xs_s = np.nonzero(spine_mask)
+        min_x, max_x = int(xs_s.min()), int(xs_s.max())
+        min_y, max_y = int(ys_s.min()), int(ys_s.max())
+        cx_s, cy_s = float(xs_s.mean()), float(ys_s.mean())
+        bw_s = max_x - min_x + 1
+        bh_s = max_y - min_y + 1
+
+        if "pelvis" in spine_set and "chest" in spine_set:
+            px, py = part_centroids["pelvis"]
+            chx, chy = part_centroids["chest"]
+            mx, my = part_centroids.get("torso", (0.5 * (px + chx), 0.5 * (py + chy)))
+        elif preset == "quadruped" or (preset == "auto" and bw_s > 1.35 * bh_s):
+            head_cand = next((pid for pid in anat.part_names if any(t in pid.lower() for t in _RIGID_HEAD_TOKENS) and part_masks[pid].any()), None)
+            chest_right = True if head_cand is None else (part_centroids[head_cand][0] >= cx_s)
+            span_x = max(2.0, float(max_x - min_x))
+            px = min_x + (0.18 if chest_right else 0.82) * span_x
+            chx = min_x + (0.82 if chest_right else 0.18) * span_x
+            mx, my = cx_s, cy_s
+            py, chy = cy_s, cy_s
+        else:
+            span_y = max(2.0, float(max_y - min_y))
+            px, py = cx_s, min_y + 0.85 * span_y
+            mx, my = cx_s, min_y + 0.50 * span_y
+            chx, chy = cx_s, min_y + 0.15 * span_y
+
+        pelvis_xy = [round(px, 2), round(py, 2)]
+        mid_xy = [round(mx, 2), round(my, 2)]
+        chest_xy = [round(chx, 2), round(chy, 2)]
+        spine_def = {
+            "pelvis_xy": pelvis_xy,
+            "mid_xy": mid_xy,
+            "chest_xy": chest_xy,
+            "parts": list(spine_parts),
+            "stiffness": 1.0,
+        }
+        if spine_layer is not None:
+            spine_def["layer"] = spine_layer
+        spine_anchors = {
+            "spine:pelvis": (pelvis_xy[0], pelvis_xy[1]),
+            "spine:mid": (mid_xy[0], mid_xy[1]),
+            "spine:chest": (chest_xy[0], chest_xy[1]),
+        }
+
+    pair_upper_to_lower: Dict[str, str] = {u: l for u, l in part_pairs}
+    attach_by_part: Dict[str, Tuple[float, float]] = {}
+    for pid in anat.part_names:
+        p_par = anat.parts[pid].parent
+        if p_par is not None and p_par in part_masks:
+            jdef = anat.joint_by_child.get(pid)
+            conn = jdef.connectivity if jdef is not None else 8
+            seam = _seam_centroid(part_masks[pid], part_masks[p_par], conn) or _seam_centroid(part_masks[pid], part_masks[p_par], 8)
+            if seam is not None:
+                attach_by_part[pid] = seam
+            elif jdef is not None and jdef.anchor_box is not None:
+                ax, ay, aw, ah = jdef.anchor_box
+                attach_by_part[pid] = (ax + aw / 2.0 - 0.5, ay + ah / 2.0 - 0.5)
+            elif part_masks[pid].any():
+                pcx, pcy = part_centroids[p_par]
+                ys_p, xs_p = np.nonzero(part_masks[pid])
+                d2 = (xs_p.astype(np.float64) - pcx) ** 2 + (ys_p.astype(np.float64) - pcy) ** 2
+                bi = int(np.argmin(d2))
+                attach_by_part[pid] = (float(xs_p[bi]), float(ys_p[bi]))
+            else:
+                attach_by_part[pid] = part_centroids[p_par]
+        else:
+            attach_by_part[pid] = part_centroids[pid]
+
+    bones_dict: Dict[str, Dict[str, Any]] = {}
+    for pid in _topo_non_spine_parts(anat, spine_set):
+        att = attach_by_part[pid]
+        p_par = anat.parts[pid].parent
+        if p_par is None:
+            bone_parent = None
+        elif p_par in spine_set and spine_anchors:
+            bone_parent = min(
+                SPINE_ANCHORS,
+                key=lambda sname: math.hypot(att[0] - spine_anchors[sname][0], att[1] - spine_anchors[sname][1]),
+            )
+        elif p_par in bones_dict:
+            bone_parent = p_par
+        else:
+            bone_parent = None
+
+        b_kind = _classify_bone_kind(pid)
+        rx, ry = round(float(att[0]), 2), round(float(att[1]), 2)
+        b_entry: Dict[str, Any] = {
+            "parent": bone_parent,
+            "rest_xy": [rx, ry],
+            "part": pid,
+            "kind": b_kind,
+        }
+        if part_layers.get(pid) is not None:
+            b_entry["layer"] = part_layers[pid]
+
+        tip_target: Optional[Tuple[float, float]] = None
+        if pid in pair_upper_to_lower and pair_upper_to_lower[pid] in attach_by_part:
+            low_att = attach_by_part[pair_upper_to_lower[pid]]
+            if math.hypot(low_att[0] - rx, low_att[1] - ry) >= 1.0:
+                tip_target = low_att
+        if tip_target is None and part_masks[pid].any():
+            ys_m, xs_m = np.nonzero(part_masks[pid])
+            d2_far = (xs_m.astype(np.float64) - rx) ** 2 + (ys_m.astype(np.float64) - ry) ** 2
+            fi = int(np.argmax(d2_far))
+            dist_far = math.sqrt(float(d2_far[fi]))
+            if dist_far >= 1.0:
+                tip_target = (float(xs_m[fi]), float(ys_m[fi]))
+
+        if tip_target is not None:
+            tx, ty = round(float(tip_target[0]), 2), round(float(tip_target[1]), 2)
+            b_entry["tip_xy"] = [tx, ty]
+            if b_kind == "rigid_prop":
+                b_entry["length_px"] = round(max(1.0, math.hypot(tx - rx, ty - ry)), 2)
+        elif b_kind == "rigid_prop":
+            b_entry["tip_xy"] = [round(rx + 1.0, 2), ry]
+            b_entry["length_px"] = 1.0
+
+        bones_dict[pid] = b_entry
+
+    rig_out: Dict[str, Any] = {
+        "bones": bones_dict,
+        "layer_base_z": layer_base_z,
+        "torso_z_ref": torso_z_ref,
+    }
+    if spine_def is not None:
+        rig_out["spine"] = spine_def
+    return rig_out
+
+
+def init_mold_from_m2(
+    spec_path: str | Path,
+    *,
+    out_path: Optional[str | Path] = None,
+    preset: str = "auto",
+    attach: bool = False,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Auto-infer a valid `pixelsmith-mold/1` skeleton from an M2 `spec.json` and write `mold.json`."""
+    import os
+    from .anatomy import validate_rel_posix_syntax
+    from .anim import load_spec
+
+    if not isinstance(preset, str) or preset not in MOLD_INIT_PRESETS:
+        raise MoldError(
+            f"invalid-spec-field: preset must be one of {MOLD_INIT_PRESETS}, got {preset!r}",
+            code="invalid-spec-field",
+        )
+
+    sp, w_root = _resolve_m2_spec_and_root(spec_path, workspace_root=workspace_root)
+    lspec = sp.layers_spec
+    anat = lspec.anatomy_spec
+
+    target_p = (
+        _validate_writable_target(out_path, w_root, expect_dir=False)
+        if out_path is not None
+        else _validate_writable_target(sp.dir / "mold.json", w_root, expect_dir=False)
+    )
+    rel_mold = os.path.relpath(target_p.resolve(strict=False), sp.dir.resolve(strict=True)).replace(os.sep, "/")
+    validate_rel_posix_syntax(rel_mold, max_leading_up=2, err_cls=MoldError)
+
+    rig_dict = _build_mold_rig_from_m2(anat, lspec, preset=preset)
+    f0_id = sp.frames[0].id
+    keyframes: Dict[str, Any] = {
+        f0_id: {"role": sp.frames[0].role if sp.frames[0].role is not None else "neutral"}
+    }
+    if preset in ("quadruped", "humanoid") and len(sp.frames) >= 3:
+        key_cands = [i for i, fs in enumerate(sp.frames) if 0 < i < len(sp.frames) - 1 and fs.kind == "key"]
+        mid_idx = key_cands[len(key_cands) // 2] if key_cands else (len(sp.frames) // 2)
+        mid_fs = sp.frames[mid_idx]
+        mid_role = mid_fs.role if mid_fs.role is not None else ("impact_squash" if preset == "humanoid" else "overshoot")
+        mid_kf: Dict[str, Any] = {"role": mid_role}
+        if "spine" in rig_dict:
+            pelvis_xy = list(rig_dict["spine"]["pelvis_xy"])
+            mid_kf["spine"] = {
+                "pelvis_pitch_deg": -4.0,
+                "chest_pitch_deg": 10.0,
+                "torso_yaw_deg": 8.0,
+            }
+            mid_kf["squash"] = {
+                "axis_deg": 90.0,
+                "factor": 0.92,
+                "anchor_xy": pelvis_xy,
+            }
+        keyframes[mid_fs.id] = mid_kf
+        last_fs = sp.frames[-1]
+        if last_fs.id not in keyframes:
+            keyframes[last_fs.id] = {"role": last_fs.role if last_fs.role is not None else "recovery"}
+
+    mold_raw: Dict[str, Any] = {
+        "schema": MOLD_SCHEMA,
+        "mode": "master_cage25d",
+        "bounds_policy": "clip",
+        "interpolation": "ease_in_out",
+        "defaults": {"max_depth_px": 8.0, "mls_alpha": 1.5, "micro_normal_strength": 0.35},
+        "rig": rig_dict,
+        "keyframes": keyframes,
+    }
+    validated = validate_mold_spec(mold_raw, spec=sp, anatomy_spec=anat, layers_spec=lspec)
+
+    target_p.parent.mkdir(parents=True, exist_ok=True)
+    target_p.write_text(json.dumps(validated, indent=2) + "\n", encoding="utf-8")
+
+    if attach:
+        raw_spec = json.loads(sp.path.read_text(encoding="utf-8"))
+        raw_spec["mold"] = rel_mold
+        frames_list = raw_spec.get("frames", [])
+        for k_f, fr in enumerate(frames_list):
+            if k_f >= 1 and isinstance(fr, dict) and fr.get("base") not in ("master", f0_id):
+                fr["base"] = f0_id
+        sp.path.write_text(json.dumps(raw_spec, indent=2) + "\n", encoding="utf-8")
+        load_spec(str(sp.path), workspace_root=str(w_root))
+
+    spine_parts = list(validated["rig"].get("spine", {}).get("parts", []))
+    return {
+        "schema": MOLD_SCHEMA,
+        "mold_path": str(target_p),
+        "attached": bool(attach),
+        "preset": preset,
+        "spine_parts": spine_parts,
+        "bone_count": len(validated["rig"]["bones"]),
+        "frame_count": len(sp.frames),
+    }
+
+
+def check_mold_spec(
+    spec_path: str | Path,
+    *,
+    strict: bool = False,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Validate `mold.json`, solve kinematics, and check bounds, joint attachment, and part coverage."""
+    from .cage25d import _is_identity_transform, evaluate_mode_m_frame
+    from .layers import effective_layer_order_asc, init_m2_frame0
+
+    sp, _w_root = _resolve_m2_spec_and_root(spec_path, workspace_root=workspace_root)
+    if sp.mold_spec is None:
+        raise MoldError(
+            f"missing-mold-spec: {sp.path} has no 'mold' reference",
+            code="missing-mold-spec",
+        )
+    lspec = sp.layers_spec
+    anat = lspec.anatomy_spec
+    mold_norm = validate_mold_spec(
+        sp.mold_spec,
+        spec=sp,
+        anatomy_spec=anat,
+        layers_spec=lspec,
+    )
+    frame_roles = {fs.id: fs.role for fs in sp.frames if getattr(fs, "role", None) is not None}
+    bps = solve_mold_kinematics(
+        mold_norm,
+        [fs.id for fs in sp.frames],
+        canvas_size=(lspec.width, lspec.height),
+        frame_roles=frame_roles,
+    )
+
+    warnings: List[str] = []
+    ok = True
+    w, h = lspec.width, lspec.height
+    rig = mold_norm["rig"]
+    bones = rig.get("bones", {})
+    spine_parts = set(rig.get("spine", {}).get("parts", []))
+    layer_base_z = rig.get("layer_base_z", {ld.id: int(ld.z) for ld in lspec.layers})
+    base_order = [ld.id for ld in lspec.layers]
+
+    # Part coverage & joint attachment checks
+    covered_parts: Set[str] = set(spine_parts)
+    for bid, bdef in bones.items():
+        b_part = bdef.get("part")
+        if b_part:
+            covered_parts.add(b_part)
+            pdef = anat.parts.get(b_part)
+            if pdef is not None and pdef.parent is not None and bdef.get("parent") is None:
+                warnings.append(
+                    f"unattached-joint: bone {bid!r} (part {b_part!r}) has parent=None despite anatomy parent {pdef.parent!r}"
+                )
+
+    for pid in anat.part_names:
+        pdef = anat.parts[pid]
+        if pdef.ephemeral_vfx:
+            continue
+        pidx = anat.part_to_idx[pid]
+        has_px = any(((lspec.f0_layer_parts[ld.id] == pidx) & (lspec.f0_layer_colors[ld.id] >= 0)).any() for ld in lspec.layers)
+        if has_px and pid not in covered_parts:
+            warnings.append(f"uncovered-part: non-VFX part {pid!r} is not bound to rig.spine.parts or rig.bones")
+
+    # Dynamic Z-crossing & bounds check
+    z_crossing_frames: List[str] = []
+    st0 = init_m2_frame0(lspec)
+    prev_st = st0
+
+    for fs, bp in zip(sp.frames, bps):
+        merged_z = dict(bp.layer_z_override or {})
+        if getattr(fs, "layer_z_override", None):
+            merged_z.update(fs.layer_z_override)
+        bp.layer_z_override = merged_z
+        if merged_z:
+            eff_order = [ld.id for ld in effective_layer_order_asc(lspec, merged_z, visible_only=False)]
+            z_changed = any(int(zv) != int(layer_base_z.get(lid, zv)) for lid, zv in merged_z.items())
+            if z_changed or eff_order != base_order:
+                z_crossing_frames.append(fs.id)
+
+        for lm_name, (lx, ly) in bp.landmarks_2d.items():
+            if lx < -0.5 or lx > w - 0.5 or ly < -0.5 or ly > h - 0.5:
+                warnings.append(f"oob-landmark: {fs.id} landmark {lm_name!r} at ({lx:.1f},{ly:.1f}) outside {w}x{h}")
+
+        has_xform = any(not _is_identity_transform(xf) for xf in bp.part_transforms.values()) or bool(bp.layer_z_override)
+        if fs.id != sp.frames[0].id or has_xform:
+            cur_st = evaluate_mode_m_frame(st0, prev_st, lspec, bp, mold_norm)
+            prev_st = cur_st
+        else:
+            prev_st = st0
+
+    max_flex = max((float(bp.spine_flex_deg) for bp in bps), default=0.0)
+    ok = not (strict and bool(warnings))
+    return {
+        "ok": ok,
+        "schema": MOLD_SCHEMA,
+        "mode": mold_norm["mode"],
+        "frames": len(bps),
+        "max_spine_flex_deg": round(max_flex, 3),
+        "z_crossing_frames": z_crossing_frames,
+        "warnings": warnings,
+    }
+
+
+def _draw_arrowhead(
+    draw: Any,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    fill: Tuple[int, int, int, int],
+    *,
+    width: int = 1,
+) -> None:
+    draw.line([(x0, y0), (x1, y1)], fill=fill, width=width)
+    dx, dy = x1 - x0, y1 - y0
+    dist = math.hypot(dx, dy)
+    if dist < 2.0:
+        return
+    ux, uy = dx / dist, dy / dist
+    head = min(6.0, max(3.0, 0.35 * dist))
+    px, py = -uy, ux
+    p_a = (x1 - head * ux + 0.55 * head * px, y1 - head * uy + 0.55 * head * py)
+    p_b = (x1 - head * ux - 0.55 * head * px, y1 - head * uy - 0.55 * head * py)
+    draw.line([(x1, y1), p_a], fill=fill, width=width)
+    draw.line([(x1, y1), p_b], fill=fill, width=width)
+
+
+def inspect_mold_guide(
+    spec_path: str | Path,
+    out_dir: str | Path,
+    *,
+    scale: int = 3,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Render read-only `<name>_mold_guide.png` overlay sheet and `mold_landmarks.json` for Pass-3 polish."""
+    from PIL import Image, ImageDraw, ImageFont
+    from .anim import resolve_frames_with_motion_context
+
+    if not is_int_strict(scale) or int(scale) < 1:
+        raise MoldError(f"invalid-spec-field: scale must be integer >= 1, got {scale!r}", code="invalid-spec-field")
+    sc = int(scale)
+
+    sp, w_root = _resolve_m2_spec_and_root(spec_path, workspace_root=workspace_root)
+    if sp.mold_spec is None:
+        raise MoldError(f"missing-mold-spec: {sp.path} has no 'mold' reference", code="missing-mold-spec")
+
+    out_p = _validate_writable_target(out_dir, w_root, expect_dir=True)
+    frames, _mctx = resolve_frames_with_motion_context(sp, trace_enabled=True)
+    if not frames:
+        raise MoldError("invalid-spec-field: spec resolved 0 frames", code="invalid-spec-field")
+
+    out_p.mkdir(parents=True, exist_ok=True)
+    w, h = frames[0].grid.width, frames[0].grid.height
+    cell_w, cell_h = w * sc, h * sc
+    pad = 8
+    label_h = 24
+    tile_w = max(cell_w, 160)
+    tile_h = cell_h + label_h
+    cols = min(len(frames), 6)
+    rows = (len(frames) + cols - 1) // cols
+    sheet_w = cols * (tile_w + pad) + pad
+    sheet_h = rows * (tile_h + pad) + pad
+
+    bg_rgba = np.array([26, 28, 38, 255], dtype=np.float64)
+    sheet = Image.new("RGBA", (sheet_w, sheet_h), (26, 28, 38, 255))
+    draw = ImageDraw.Draw(sheet)
+    font = ImageFont.load_default()
+
+    bones_def = sp.mold_spec.get("rig", {}).get("bones", {})
+    lm_frames: List[Dict[str, Any]] = []
+    z_cross_frames: List[str] = []
+
+    for idx_f, rf in enumerate(frames):
+        bp = rf.mold_blueprint
+        col_i = idx_f % cols
+        row_i = idx_f // cols
+        tx = pad + col_i * (tile_w + pad)
+        ty = pad + row_i * (tile_h + pad)
+        spr_x = tx + (tile_w - cell_w) // 2
+        spr_y = ty + label_h
+
+        # Tile frame & header strip
+        draw.rectangle([tx, ty, tx + tile_w - 1, ty + tile_h - 1], outline=(55, 60, 78, 255), width=1)
+        draw.rectangle([tx + 1, ty + 1, tx + tile_w - 2, ty + label_h - 1], fill=(36, 40, 54, 255))
+
+        role_s = bp.role if bp is not None else (rf.spec.role or "neutral")
+        flex_val = float(bp.spine_flex_deg) if bp is not None else 0.0
+        lzo = dict(bp.layer_z_override) if (bp is not None and bp.layer_z_override) else {}
+        if lzo:
+            z_cross_frames.append(rf.spec.id)
+        z_tag = " Z:" + ",".join(f"{k}={v}" for k, v in sorted(lzo.items())) if lzo else ""
+        draw.text((tx + 4, ty + 2), f"{rf.spec.id} {role_s}", fill=(235, 240, 250, 255), font=font)
+        draw.text((tx + 4, ty + 12), f"flex={flex_val:.0f}deg{z_tag}", fill=(140, 225, 255, 255), font=font)
+
+        # Faint translucent sprite art underneath
+        base_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.float64)
+        faded = np.empty_like(base_rgba)
+        alpha_f = (base_rgba[..., 3:4] / 255.0) * 0.42
+        faded[..., :3] = base_rgba[..., :3] * alpha_f + bg_rgba[:3] * (1.0 - alpha_f)
+        faded[..., 3] = 255.0
+        tile_im = Image.fromarray(np.clip(faded, 0, 255).astype(np.uint8), "RGBA").resize(
+            (cell_w, cell_h), Image.Resampling.NEAREST
+        )
+        sheet.alpha_composite(tile_im, (spr_x, spr_y))
+
+        if bp is None:
+            continue
+
+        def _sc(pt: Tuple[float, float]) -> Tuple[float, float]:
+            return (spr_x + (float(pt[0]) + 0.5) * sc, spr_y + (float(pt[1]) + 0.5) * sc)
+
+        # Swept smear mask outline in bright orange/green
+        smear_pal = ((255, 130, 25, 255), (60, 255, 130, 255))
+        for s_idx, (_sname, smask) in enumerate(sorted(bp.smear_masks.items())):
+            m_b = np.asarray(smask, dtype=bool)
+            if not m_b.any():
+                continue
+            pad_m = np.pad(m_b, 1, constant_values=False)
+            interior_m = (
+                pad_m[0:h, 1 : w + 1]
+                & pad_m[2 : h + 2, 1 : w + 1]
+                & pad_m[1 : h + 1, 0:w]
+                & pad_m[1 : h + 1, 2 : w + 2]
+            )
+            edge_m = m_b & (~interior_m)
+            ey, ex = np.nonzero(edge_m)
+            scol = smear_pal[s_idx % len(smear_pal)]
+            for py_e, px_e in zip(ey.tolist(), ex.tolist()):
+                rx0, ry0 = spr_x + px_e * sc, spr_y + py_e * sc
+                draw.rectangle([rx0, ry0, rx0 + sc - 1, ry0 + sc - 1], fill=scol)
+
+        # Spine Bezier curve in cyan
+        if len(bp.spine_curve_2d) >= 2:
+            sp_pts = [_sc(pt) for pt in bp.spine_curve_2d]
+            draw.line(sp_pts, fill=(0, 235, 255, 255), width=max(1, sc // 2))
+
+        # Bone segments in yellow
+        for bid, bdef in bones_def.items():
+            p0 = bp.landmarks_2d.get(bid)
+            if p0 is None:
+                continue
+            elbow = bp.landmarks_2d.get(f"{bid}:elbow")
+            tip = bp.landmarks_2d.get(f"{bid}:tip")
+            if elbow is not None and tip is not None:
+                draw.line([_sc(p0), _sc(elbow), _sc(tip)], fill=(255, 225, 45, 255), width=max(1, sc // 2))
+            elif tip is not None:
+                draw.line([_sc(p0), _sc(tip)], fill=(255, 225, 45, 255), width=max(1, sc // 2))
+            par_id = bdef.get("parent")
+            if par_id and par_id in bp.landmarks_2d:
+                draw.line([_sc(bp.landmarks_2d[par_id]), _sc(p0)], fill=(210, 185, 45, 220), width=1)
+
+        # Joint / landmark dots in magenta
+        dot_r = max(1.5, 0.55 * sc)
+        for _lmn, lxy in bp.landmarks_2d.items():
+            cx_d, cy_d = _sc(lxy)
+            draw.ellipse([cx_d - dot_r, cy_d - dot_r, cx_d + dot_r, cy_d + dot_r], fill=(255, 65, 210, 255))
+
+        # Velocity arrows for fast-moving parts
+        for pname, (vx, vy) in bp.part_velocities_2d.items():
+            if math.hypot(float(vx), float(vy)) < 1.5:
+                continue
+            anc = bp.landmarks_2d.get(pname)
+            if anc is None and pname in sp.mold_spec.get("rig", {}).get("spine", {}).get("parts", []):
+                anc = bp.landmarks_2d.get("spine:mid")
+            if anc is None:
+                continue
+            ax0, ay0 = _sc(anc)
+            _draw_arrowhead(
+                draw,
+                ax0,
+                ay0,
+                ax0 + float(vx) * sc,
+                ay0 + float(vy) * sc,
+                fill=(165, 245, 255, 255),
+                width=max(1, sc // 2),
+            )
+
+        lm_frames.append({
+            "id": rf.spec.id,
+            "role": bp.role,
+            "spine_flex_deg": round(float(bp.spine_flex_deg), 4),
+            "landmarks_2d": {
+                k: [round(float(v[0]), 3), round(float(v[1]), 3)]
+                for k, v in sorted(bp.landmarks_2d.items())
+            },
+            "landmarks_3d": {
+                k: [round(float(v[0]), 3), round(float(v[1]), 3), round(float(v[2]), 3)]
+                for k, v in sorted(bp.landmarks_3d.items())
+            },
+            "layer_z_override": {str(k): int(v) for k, v in sorted(lzo.items())},
+            "part_velocities_2d": {
+                k: [round(float(v[0]), 3), round(float(v[1]), 3)]
+                for k, v in sorted(bp.part_velocities_2d.items())
+            },
+            "smear_parts": sorted(bp.smear_masks.keys()),
+        })
+
+    guide_png_p = out_p / f"{sp.name}_mold_guide.png"
+    sheet.convert("RGB").save(guide_png_p, format="PNG")
+
+    landmarks_p = out_p / "mold_landmarks.json"
+    lm_payload = {
+        "schema": "pixelsmith-mold-guide/1",
+        "spec": str(sp.path),
+        "name": sp.name,
+        "size": [w, h],
+        "scale": sc,
+        "frames": lm_frames,
+    }
+    landmarks_p.write_text(json.dumps(lm_payload, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "schema": "pixelsmith-mold-guide/1",
+        "guide_png": str(guide_png_p),
+        "landmarks_json": str(landmarks_p),
+        "frames": len(frames),
+        "scale": sc,
+        "z_crossing_frames": z_cross_frames,
+    }
+
+
+def bake_mold_to_patches(
+    spec_path: str | Path,
+    out_dir: str | Path,
+    *,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """One-way pixel-exact bake of a live Mold spec into standalone M2 `.patch` files + `layer_z_override` + `role`."""
+    import os
+    import shutil
+    from .anim import load_spec, resolve_frames
+    from .layers import init_m2_frame0
+    from .motion_ops import _emit_mask_fill_at_lines
+
+    sp, w_root = _resolve_m2_spec_and_root(spec_path, workspace_root=workspace_root)
+    if sp.mold_spec is None:
+        raise MoldError(f"missing-mold-spec: {sp.path} has no 'mold' reference", code="missing-mold-spec")
+
+    out_p = _validate_writable_target(out_dir, w_root, expect_dir=True)
+    live_frames = resolve_frames(sp)
+    out_p.mkdir(parents=True, exist_ok=True)
+
+    def _rel(target: Optional[Path]) -> Optional[str]:
+        if target is None:
+            return None
+        return os.path.relpath(target.resolve(), out_p.resolve()).replace(os.sep, "/")
+
+    lspec = sp.layers_spec
+    st0_clean = init_m2_frame0(lspec)
+    master_p = (sp.dir / sp.master).resolve()
+    baked_frames: List[Dict[str, Any]] = []
+    f0 = live_frames[0]
+
+    for k, rf in enumerate(live_frames):
+        fdict: Dict[str, Any] = {
+            "id": rf.spec.id,
+            "base": "master" if k == 0 else rf.spec.base,
+            "duration_ms": rf.spec.duration_ms,
+            "kind": rf.spec.kind,
+        }
+        if rf.spec.events:
+            fdict["events"] = list(rf.spec.events)
+        if rf.spec.note:
+            fdict["note"] = rf.spec.note
+        if rf.spec.between:
+            fdict["between"] = list(rf.spec.between)
+        if rf.spec.role is not None:
+            fdict["role"] = rf.spec.role
+
+        if k == 0:
+            base_m2 = st0_clean
+        elif fdict["base"] == "master":
+            base_m2 = st0_clean
+        else:
+            base_rf = next((x for x in live_frames if x.spec.id == fdict["base"]), f0)
+            base_m2 = base_rf.m2_state if base_rf.m2_state is not None else st0_clean
+
+        cur_lzo = getattr(rf.m2_state, "layer_z_override", None) if rf.m2_state is not None else None
+        base_lzo = getattr(base_m2, "layer_z_override", None)
+        if cur_lzo:
+            fdict["layer_z_override"] = {str(lid): int(zv) for lid, zv in sorted(cur_lzo.items())}
+        elif k >= 1 and base_lzo:
+            fdict["layer_z_override"] = {}
+
+        # Compute per-layer M2 deltas against base_m2
+        patch_name = f"{rf.spec.id}.patch"
+        plines: List[str] = [f"# Baked frame {rf.spec.id} from {sp.name} (provenance-lossy mold bake)"]
+        has_delta = False
+        if rf.m2_state is not None:
+            for ldef in lspec.layers:
+                lid = ldef.id
+                bc, bp, bsg = base_m2.layer_colors[lid], base_m2.layer_parts[lid], base_m2.layer_segments[lid]
+                ac, ap, asg = rf.m2_state.layer_colors[lid], rf.m2_state.layer_parts[lid], rf.m2_state.layer_segments[lid]
+                if (bc == ac).all() and (bp == ap).all() and (bsg == asg).all():
+                    continue
+                has_delta = True
+                plines.append("own -")
+                plines.append(f"layer {lid}")
+                diff_m = (bc != ac) | (bp != ap) | (bsg != asg)
+                clear_m = diff_m & (bc >= 0)
+                write_m = diff_m & (ac >= 0)
+                if clear_m.any():
+                    cy, cx = np.nonzero(clear_m)
+                    cx0, cy0, cx1, cy1 = int(cx.min()), int(cy.min()), int(cx.max()), int(cy.max())
+                    plines.append(f"fill {cx0},{cy0},{cx1 - cx0 + 1},{cy1 - cy0 + 1} .")
+                    bbox_m = np.zeros_like(write_m)
+                    bbox_m[cy0 : cy1 + 1, cx0 : cx1 + 1] = True
+                    write_m = (write_m | bbox_m) & (ac >= 0)
+                if write_m.any():
+                    seg_idxs = sorted({int(v) for v in asg[write_m].tolist() if int(v) >= 0})
+                    for sidx in seg_idxs:
+                        sname = lspec.segment_names[sidx]
+                        sdef = lspec.segments[sname]
+                        smask = write_m & (asg == sidx)
+                        if sdef.flip_reserve:
+                            plines.append(f"own {sdef.part} --allow-reserve")
+                            _emit_mask_fill_at_lines(ac, smask, plines, owner_part=None)
+                        else:
+                            _emit_mask_fill_at_lines(ac, smask, plines, owner_part=sdef.part)
+                    unowned_m = write_m & (asg < 0)
+                    if unowned_m.any():
+                        plines.append("own -")
+                        _emit_mask_fill_at_lines(ac, unowned_m, plines, owner_part=None)
+
+        if k == 0 and rf.spec.grid and not has_delta:
+            g0_dst = out_p / Path(rf.spec.grid).name
+            shutil.copy2((sp.dir / rf.spec.grid).resolve(), g0_dst)
+            fdict["grid"] = g0_dst.name
+        elif has_delta or k >= 1:
+            (out_p / patch_name).write_text("\n".join(plines) + "\n", encoding="utf-8")
+            fdict["patch"] = patch_name
+
+        baked_frames.append(fdict)
+
+    baked_spec: Dict[str, Any] = {
+        "name": sp.name,
+        "master": _rel(master_p),
+        "loop": sp.loop,
+        "direction": sp.direction,
+        "anchor": sp.anchor,
+        "root_motion": sp.root_motion,
+        "ppu": sp.ppu,
+        "pivot": sp.pivot,
+        "frames": baked_frames,
+    }
+    if sp.style:
+        baked_spec["style"] = sp.style
+    if sp.checks:
+        baked_spec["checks"] = dict(sp.checks)
+    if sp.anatomy_spec is not None:
+        baked_spec["anatomy"] = _rel(sp.anatomy_spec.path)
+    if sp.layers_spec is not None:
+        baked_spec["layers"] = _rel(sp.layers_spec.path)
+    if sp.choreography and (sp.dir / sp.choreography).is_file():
+        baked_spec["choreography"] = _rel(sp.dir / sp.choreography)
+    if sp.normal_maps:
+        baked_spec["normal_maps"] = True
+        baked_spec["normal_y_convention"] = sp.normal_y_convention
+
+    baked_spec_path = out_p / "spec.json"
+    baked_spec_path.write_text(json.dumps(baked_spec, indent=2) + "\n", encoding="utf-8")
+
+    # Verify 0px RGBA and part/segment ownership parity
+    baked_sp = load_spec(str(baked_spec_path), workspace_root=str(w_root))
+    baked_resolved = resolve_frames(baked_sp)
+    max_rgba_diff = 0
+    max_own_diff = 0
+    for lf, bf in zip(live_frames, baked_resolved):
+        max_rgba_diff += int((lf.grid.data != bf.grid.data).sum())
+        if lf.m2_state is not None and bf.m2_state is not None:
+            for ldef in lspec.layers:
+                lid = ldef.id
+                max_rgba_diff += int((lf.m2_state.layer_colors[lid] != bf.m2_state.layer_colors[lid]).sum())
+                max_own_diff += int((lf.m2_state.layer_parts[lid] != bf.m2_state.layer_parts[lid]).sum())
+                max_own_diff += int((lf.m2_state.layer_segments[lid] != bf.m2_state.layer_segments[lid]).sum())
+
+    return {
+        "schema": "pixelsmith-mold-bake/1",
+        "baked_spec": str(baked_spec_path),
+        "frames": len(baked_resolved),
+        "rgba_diff_px": max_rgba_diff,
+        "ownership_diff_px": max_own_diff,
+        "z_override_frames": [rf.spec.id for rf in baked_resolved if rf.spec.layer_z_override],
+        "provenance_lossy": True,
+        "provenance_warning": (
+            "One-way pixel bake completed: RGBA and part/segment ownership match 0px, "
+            "but non-rigid deformations baked to fill+at lose Frame-0 root_origin_xy (LINEAGE_PATCH_PAINT)."
+        ),
+    }

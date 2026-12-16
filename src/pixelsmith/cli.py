@@ -35,6 +35,13 @@ from .anim import (
     resolve_frames_with_trace,
     spec_uses_layered_pipeline,
 )
+from .mold import (
+    MOLD_INIT_PRESETS,
+    bake_mold_to_patches,
+    check_mold_spec,
+    init_mold_from_m2,
+    inspect_mold_guide,
+)
 from .motion_ops import bake_motion_to_patches
 from .motion_plan import MotionPlanError, load_motion_plan, validate_motion_plan
 from .animlint import format_anim_report, lint_animation, lint_png_frames, read_json_durations
@@ -1611,6 +1618,78 @@ def cmd_motion_bake(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mold_init(a: argparse.Namespace) -> int:
+    rep = init_mold_from_m2(
+        a.spec,
+        out_path=a.out,
+        preset=a.preset,
+        attach=bool(a.attach),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"mold init -> {rep['mold_path']} (preset={rep['preset']}, "
+            f"spine={len(rep['spine_parts'])}, bones={rep['bone_count']}, "
+            f"frames={rep['frame_count']}, attached={rep['attached']})"
+        )
+    return 0
+
+
+def cmd_mold_check(a: argparse.Namespace) -> int:
+    rep = check_mold_spec(
+        a.spec,
+        strict=bool(a.strict),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        zc = ",".join(rep["z_crossing_frames"]) if rep["z_crossing_frames"] else "none"
+        _print(
+            f"mold check ({rep['mode']}): ok={rep['ok']} frames={rep['frames']} "
+            f"max_flex={rep['max_spine_flex_deg']:.1f}deg z_cross={zc}"
+        )
+        for w in rep["warnings"]:
+            _print(f"WARN {w}")
+    if not rep["ok"]:
+        return 1
+    if a.strict and rep["warnings"]:
+        return 1
+    return 0
+
+
+def cmd_mold_inspect(a: argparse.Namespace) -> int:
+    rep = inspect_mold_guide(
+        a.spec,
+        a.out_dir,
+        scale=int(a.scale),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"mold inspect -> {rep['guide_png']} ({rep['frames']}f, {rep['scale']}x, "
+            f"landmarks={rep['landmarks_json']})"
+        )
+    return 0
+
+
+def cmd_mold_bake(a: argparse.Namespace) -> int:
+    res = bake_mold_to_patches(a.spec, a.out_dir, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(
+            f"mold bake -> {res['baked_spec']} ({res['frames']}f, "
+            f"rgba_diff={res['rgba_diff_px']}px, own_diff={res['ownership_diff_px']}px)"
+        )
+        _print(f"WARNING: {res['provenance_warning']}")
+    return 0
+
+
 def cmd_scene_build(a: argparse.Namespace) -> int:
     if getattr(a, "evidence_dir", None) and not getattr(a, "qa", False):
         raise SpecError("--evidence-dir requires --qa on scene build", code="invalid-spec-field")
@@ -1942,11 +2021,16 @@ def cmd_rig_draft(a: argparse.Namespace) -> int:
         skin_anatomy=a.anatomy,
         skin_layers=a.layers,
         part_map=a.part_map,
+        skin_mode=a.mode,
     )
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
-        mode = " skin-master" if rep.get("skin_mode") else ""
+        if rep.get("skin_mode"):
+            drv = rep.get("skin_driver", "rigid")
+            mode = f" skin-master/{drv}" if drv != "rigid" else " skin-master"
+        else:
+            mode = ""
         _print(
             f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}{mode}, "
             f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
@@ -2502,6 +2586,39 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_motion_bake)
 
+    s = sub.add_parser("mold", help="Mode M Soft Mold (pixelsmith-mold/1): init, check, inspect, and bake")
+    mds = s.add_subparsers(dest="mdcmd", required=True)
+    x = mds.add_parser("init", help="auto-infer pixelsmith-mold/1 skeleton from M2 spec.json")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out", help="output mold.json path (default: sibling mold.json)")
+    x.add_argument("--preset", choices=list(MOLD_INIT_PRESETS), default="auto", help="skeleton preset (default: auto)")
+    x.add_argument("--attach", action="store_true", help="attach mold path inside spec.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_init)
+
+    x = mds.add_parser("check", help="validate mold.json, kinematics, bounds, joints, and part coverage")
+    x.add_argument("spec")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--strict", action="store_true", help="exit non-zero on coverage/joint/bounds warnings")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_check)
+
+    x = mds.add_parser("inspect", help="render read-only *_mold_guide.png and mold_landmarks.json")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out-dir", "--out", dest="out_dir", required=True, help="output directory for guide PNG and landmarks JSON")
+    x.add_argument("--scale", type=int, default=3, help="nearest-neighbor upscale factor (default: 3)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_inspect)
+
+    x = mds.add_parser("bake", help="one-way pixel-exact bake to standalone M2 .patch files + layer_z_override + role")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out-dir", "--out", dest="out_dir", required=True, help="output directory for baked spec.json & .patch files")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_bake)
+
     s = sub.add_parser("scene", help="Declarative multi-layer scenes (pixelsmith-scene/1) and 3-form export")
     scs = s.add_subparsers(dest="scmd", required=True)
     x = scs.add_parser("build", help="render scene.json -> verified 3-form output package (composite + layers + .aseprite)")
@@ -2610,7 +2727,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
     x.add_argument("--normal-maps", action="store_true", help="emit analytic 3D normal cache and enable normal_maps in spec.json")
     x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default="opengl", help="normal map green-channel convention (default opengl)")
-    x.add_argument("--skin-master", help="hand-crafted master .pgrid to animate via base=f0 rotsprite patches")
+    x.add_argument("--skin-master", help="hand-crafted master .pgrid to animate via base=f0 rotsprite patches or soft-mold")
+    x.add_argument("--mode", choices=("rigid", "soft-mold"), default="rigid", help="skin-master driver: rigid (default) or soft-mold")
     x.add_argument("--anatomy", help="anatomy.json for --skin-master (default: sibling anatomy.json)")
     x.add_argument("--layers", help="layers.json for --skin-master (default: sibling layers.json if present)")
     x.add_argument("--part-map", help="JSON file path or inline JSON mapping IK chain -> part or [upper, lower]")
