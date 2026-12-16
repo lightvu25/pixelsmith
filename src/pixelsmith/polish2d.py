@@ -224,6 +224,21 @@ def _mark_m2_rot_dirty(st: M2FrameState, lspec: LayersSpec, anat: AnatomySpec, p
                 st.rotations[skey].canonical_base_dirty = True
 
 
+def _touched_part_names(
+    mask: np.ndarray,
+    p_arr: Optional[np.ndarray],
+    anat: Optional[AnatomySpec],
+) -> Set[str]:
+    if p_arr is None or anat is None or not mask.any():
+        return set()
+    out: Set[str] = set()
+    for pv in np.unique(p_arr[mask]).tolist():
+        pi = int(pv)
+        if 0 <= pi < len(anat.part_names):
+            out.add(anat.part_names[pi])
+    return out
+
+
 def _material_allowed_for_part(
     visual_plan: Optional[Dict[str, Any]],
     palette: Sequence[Tuple[int, int, int]],
@@ -365,8 +380,9 @@ def _stamp_warped_lineage(
     pidx: int,
     layer_idx: int,
     lineage_code: int,
+    p_pre: Optional[np.ndarray] = None,
 ) -> None:
-    """Update `PixelLineageLayer` for warped pixels while enforcing `root_origin_part == pidx`."""
+    """Update `PixelLineageLayer` for warped pixels while enforcing valid `root_origin_part`."""
     oid_u = np.uint32(oid)
     if lifted_mask.any():
         lin.op_id_grid[lifted_mask] = oid_u
@@ -384,7 +400,14 @@ def _stamp_warped_lineage(
     lin.op_id_grid[dys, dxs] = oid_u
     lin.lineage_class[dys, dxs] = np.uint8(lineage_code)
     lin.revealed_by_op_id[dys, dxs] = 0
-    lin.root_origin_part[dys, dxs] = np.int16(pidx)
+    if pidx >= 0:
+        lin.root_origin_part[dys, dxs] = np.int16(pidx)
+    elif p_pre is not None:
+        src_p = p_pre[sys, sxs]
+        pre_rp = src_lin.root_origin_part[sys, sxs]
+        lin.root_origin_part[dys, dxs] = np.where(src_p >= 0, src_p, pre_rp).astype(np.int16)
+    else:
+        lin.root_origin_part[dys, dxs] = np.int16(PART_NONE)
     if layer_idx >= 0:
         lin.root_origin_layer[dys, dxs] = np.int16(layer_idx)
     rox = src_lin.root_origin_xy[sys, sxs, 0]
@@ -523,7 +546,7 @@ def _apply_part_warp_m2(
     op_kind: str,
     canonical_cmd: str,
     hidden_layers: Set[str],
-) -> int:
+) -> Tuple[int, Set[str]]:
     anat = lspec.anatomy_spec
     palette = anat.master_grid.palette
     h, w = st.height, st.width
@@ -556,6 +579,8 @@ def _apply_part_warp_m2(
             lifted_mask |= (p_l == ch_idx) & (c_l >= 0)
         if not lifted_mask.any():
             continue
+        if pidx is None:
+            affected_parts_all.update(_touched_part_names(lifted_mask, p_l, anat))
 
         non_lifted_occ = (c_l >= 0) & (~lifted_mask)
         # Destination data per target part index: (dst_mask, dst_src_xy, dst_colors/segs/orig)
@@ -570,13 +595,17 @@ def _apply_part_warp_m2(
             if hit.any():
                 bys, bxs = np.nonzero(hit)
                 dys, dxs = bys + dy0, bxs + dx0
-                if not over and bool(non_lifted_occ[dys, dxs].any()):
-                    bad_i = int(np.nonzero(non_lifted_occ[dys, dxs])[0][0])
-                    raise _perr(
-                        lineno,
-                        f"{op_kind} collides with stationary pixel at ({int(dxs[bad_i])},{int(dys[bad_i])}) on layer {lid!r}; pass --over",
-                        code="move-part-collision",
-                    )
+                if non_lifted_occ[dys, dxs].any():
+                    if not over:
+                        bad_i = int(np.nonzero(non_lifted_occ[dys, dxs])[0][0])
+                        raise _perr(
+                            lineno,
+                            f"{op_kind} collides with stationary pixel at ({int(dxs[bad_i])},{int(dys[bad_i])}) on layer {lid!r}; pass --over",
+                            code="move-part-collision",
+                        )
+                    overwritten = np.zeros((h, w), dtype=bool)
+                    overwritten[dys, dxs] = non_lifted_occ[dys, dxs]
+                    affected_parts_all.update(_touched_part_names(overwritten, p_l, anat))
                 dst_m[dys, dxs] = True
                 dst_src[dys, dxs, 0] = sx_pick[bys, bxs]
                 dst_src[dys, dxs, 1] = sy_pick[bys, bxs]
@@ -599,13 +628,17 @@ def _apply_part_warp_m2(
             if in_b.any():
                 vy, vx = nys_c[in_b], nxs_c[in_b]
                 sy_v, sx_v = ys_c[in_b], xs_c[in_b]
-                if not over and bool(non_lifted_occ[vy, vx].any()):
-                    bad_i = int(np.nonzero(non_lifted_occ[vy, vx])[0][0])
-                    raise _perr(
-                        lineno,
-                        f"{op_kind} child {ch_name!r} collides at ({int(vx[bad_i])},{int(vy[bad_i])}) on layer {lid!r}; pass --over",
-                        code="move-part-collision",
-                    )
+                if non_lifted_occ[vy, vx].any():
+                    if not over:
+                        bad_i = int(np.nonzero(non_lifted_occ[vy, vx])[0][0])
+                        raise _perr(
+                            lineno,
+                            f"{op_kind} child {ch_name!r} collides at ({int(vx[bad_i])},{int(vy[bad_i])}) on layer {lid!r}; pass --over",
+                            code="move-part-collision",
+                        )
+                    overwritten_c = np.zeros((h, w), dtype=bool)
+                    overwritten_c[vy, vx] = non_lifted_occ[vy, vx]
+                    affected_parts_all.update(_touched_part_names(overwritten_c, p_l, anat))
                 dst_m[vy, vx] = True
                 dst_src[vy, vx, 0] = sx_v
                 dst_src[vy, vx, 1] = sy_v
@@ -678,10 +711,11 @@ def _apply_part_warp_m2(
                     pidx=wpidx,
                     layer_idx=l_idx,
                     lineage_code=LINEAGE_LOCAL_DEFORM,
+                    p_pre=p_pre,
                 )
 
     for ap in affected_parts_all:
-        if ap in child_shifts and ap != part_name:
+        if pidx is not None and ap in child_shifts and ap != part_name:
             cdx, cdy = child_shifts[ap]
             if ap in st.transforms:
                 st.transforms[ap] = st.transforms[ap].translate(cdx, cdy)
@@ -702,7 +736,7 @@ def _apply_part_warp_m2(
         else:
             st.rigid[ap] = False
             _mark_m2_rot_dirty(st, lspec, anat, ap)
-    return oid
+    return oid, affected_parts_all
 
 
 def _apply_part_warp_m1_or_flat(
@@ -727,7 +761,7 @@ def _apply_part_warp_m1_or_flat(
     lineno: int,
     op_kind: str,
     canonical_cmd: str,
-) -> int:
+) -> Tuple[int, Set[str]]:
     h, w = c_arr.shape
     lifted_mask = np.zeros((h, w), dtype=bool)
     if p_arr is not None and pidx is not None:
@@ -737,13 +771,19 @@ def _apply_part_warp_m1_or_flat(
     if anat is not None and p_arr is not None:
         for ch_name in child_shifts:
             lifted_mask |= (p_arr == anat.part_to_idx[ch_name]) & (c_arr >= 0)
+    touched_parts: Set[str] = _touched_part_names(lifted_mask, p_arr, anat)
+    if part_name:
+        touched_parts.add(part_name)
+    touched_parts.update(child_shifts.keys())
+
     if not lifted_mask.any():
         if op_table is not None:
-            return op_table.record(
+            oid_0 = op_table.record(
                 frame_id=frame_id, source_file=source_file, line_no=lineno,
                 op_kind=op_kind, canonical_cmd=canonical_cmd, part=part_name, affected_px=0,
             )
-        return 0
+            return oid_0, set()
+        return 0, set()
 
     non_lifted_occ = (c_arr >= 0) & (~lifted_mask)
     main_mask = ((p_arr == pidx) & (c_arr >= 0)) if (p_arr is not None and pidx is not None) else (c_arr >= 0)
@@ -757,13 +797,17 @@ def _apply_part_warp_m1_or_flat(
         if hit.any():
             bys, bxs = np.nonzero(hit)
             dys, dxs = bys + dy0, bxs + dx0
-            if not over and bool(non_lifted_occ[dys, dxs].any()):
-                bad_i = int(np.nonzero(non_lifted_occ[dys, dxs])[0][0])
-                raise _perr(
-                    lineno,
-                    f"{op_kind} collides at ({int(dxs[bad_i])},{int(dys[bad_i])}); pass --over",
-                    code="move-part-collision",
-                )
+            if non_lifted_occ[dys, dxs].any():
+                if not over:
+                    bad_i = int(np.nonzero(non_lifted_occ[dys, dxs])[0][0])
+                    raise _perr(
+                        lineno,
+                        f"{op_kind} collides at ({int(dxs[bad_i])},{int(dys[bad_i])}); pass --over",
+                        code="move-part-collision",
+                    )
+                overwritten = np.zeros((h, w), dtype=bool)
+                overwritten[dys, dxs] = non_lifted_occ[dys, dxs]
+                touched_parts.update(_touched_part_names(overwritten, p_arr, anat))
             dst_m[dys, dxs] = True
             dst_src[dys, dxs, 0] = sx_pick[bys, bxs]
             dst_src[dys, dxs, 1] = sy_pick[bys, bxs]
@@ -783,13 +827,17 @@ def _apply_part_warp_m1_or_flat(
             dst_src = np.full((h, w, 2), -1, dtype=np.int32)
             if in_b.any():
                 vy, vx = nys_c[in_b], nxs_c[in_b]
-                if not over and bool(non_lifted_occ[vy, vx].any()):
-                    bad_i = int(np.nonzero(non_lifted_occ[vy, vx])[0][0])
-                    raise _perr(
-                        lineno,
-                        f"{op_kind} child {ch_name!r} collides at ({int(vx[bad_i])},{int(vy[bad_i])}); pass --over",
-                        code="move-part-collision",
-                    )
+                if non_lifted_occ[vy, vx].any():
+                    if not over:
+                        bad_i = int(np.nonzero(non_lifted_occ[vy, vx])[0][0])
+                        raise _perr(
+                            lineno,
+                            f"{op_kind} child {ch_name!r} collides at ({int(vx[bad_i])},{int(vy[bad_i])}); pass --over",
+                            code="move-part-collision",
+                        )
+                    overwritten_c = np.zeros((h, w), dtype=bool)
+                    overwritten_c[vy, vx] = non_lifted_occ[vy, vx]
+                    touched_parts.update(_touched_part_names(overwritten_c, p_arr, anat))
                 dst_m[vy, vx] = True
                 dst_src[vy, vx, 0] = xs_c[in_b]
                 dst_src[vy, vx, 1] = ys_c[in_b]
@@ -846,9 +894,9 @@ def _apply_part_warp_m1_or_flat(
         if lin is not None and src_lin is not None:
             _stamp_warped_lineage(
                 lin, src_lin, np.zeros((h, w), dtype=bool), dst_m, dst_src,
-                oid=oid, pidx=wpidx, layer_idx=-1, lineage_code=LINEAGE_LOCAL_DEFORM,
+                oid=oid, pidx=wpidx, layer_idx=-1, lineage_code=LINEAGE_LOCAL_DEFORM, p_pre=p_pre,
             )
-    return oid
+    return oid, touched_parts
 
 
 def _bresenham_pts(x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int]]:
@@ -1289,7 +1337,8 @@ def apply_polish_patch(
     commands = 0
     op_ids: List[int] = []
     affected_parts: Set[str] = set()
-    geom_mutated_for_normals = False
+    composite_dirty = False
+    normals_dirty = False
 
     def _validate_m2_seg(part_name: str, lid: str, allow_reserve: bool, lineno: int) -> Any:
         assert lspec is not None
@@ -1306,7 +1355,7 @@ def apply_polish_patch(
         return sdef
 
     def _flush_standard_chunk(chunk_items: List[Tuple[int, str]]) -> None:
-        nonlocal st, flat_lin, commands, geom_mutated_for_normals
+        nonlocal st, flat_lin, commands, composite_dirty, normals_dirty
         if not chunk_items:
             return
         cursor_lines: List[str] = []
@@ -1368,8 +1417,10 @@ def apply_polish_patch(
                         unwritten = ll_cur.op_id_grid == pre_oid[lid]
                         if unwritten.any():
                             ll_cur.hop_count[unwritten] = pre_hop[lid][unwritten]
+                    if bool((st.layer_colors[lid] != pre_c[lid]).any()):
+                        composite_dirty = True
                     if bool(((st.layer_colors[lid] >= 0) != (pre_c[lid] >= 0)).any()):
-                        geom_mutated_for_normals = True
+                        normals_dirty = True
             elif is_m1:
                 assert anat is not None
                 pre_c1 = st.grid.data.copy()
@@ -1423,7 +1474,7 @@ def apply_polish_patch(
                 op_ids.append(rec.op_id)
 
     def _run_ground_squash(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 6:
             raise _perr(lineno, "ground_squash syntax: ground_squash PART factor S anchor_y Y [children] [--over]")
         part_tok = toks[1]
@@ -1486,7 +1537,7 @@ def apply_polish_patch(
                 if (do_children and pidx is not None)
                 else {}
             )
-            oid = _apply_part_warp_m2(
+            oid, touched_gs = _apply_part_warp_m2(
                 st, lspec, (part_tok if pidx is not None else None), pidx,
                 mat, inv_mat, anchor_xy, over=over, child_shifts=ch_shifts,
                 op_table=op_table, frame_id=frame_id, source_file=source_file,
@@ -1494,10 +1545,9 @@ def apply_polish_patch(
             )
             if oid:
                 op_ids.append(oid)
-            if pidx is not None:
-                affected_parts.add(part_tok)
-            affected_parts.update(ch_shifts.keys())
-            geom_mutated_for_normals = True
+            affected_parts.update(touched_gs)
+            composite_dirty = True
+            normals_dirty = True
         elif is_m1:
             assert anat is not None
             part_masks_1 = {pn: (st.part_grid == pi) & (st.grid.data >= 0) for pn, pi in anat.part_to_idx.items()}
@@ -1510,7 +1560,7 @@ def apply_polish_patch(
                     if (do_children and pidx is not None)
                     else {}
                 )
-                oid = _apply_part_warp_m1_or_flat(
+                oid, touched_gs = _apply_part_warp_m1_or_flat(
                     st.grid.data, st.part_grid, st.prov, st.origin_coord, st.lineage, palette,
                     (part_tok if pidx is not None else None), pidx, mat, inv_mat, anchor_xy,
                     over=over, child_shifts=ch_shifts, anat=anat, op_table=op_table,
@@ -1519,18 +1569,15 @@ def apply_polish_patch(
                 )
                 if oid:
                     op_ids.append(oid)
-                if pidx is not None:
-                    st.rigid[part_tok] = False
-                    affected_parts.add(part_tok)
-                for ch_n in ch_shifts:
-                    st.rigid[ch_n] = False
-                    affected_parts.add(ch_n)
+                for tp in touched_gs:
+                    st.rigid[tp] = False
+                    affected_parts.add(tp)
         else:
             root_mask = st.data >= 0
             if root_mask.any():
                 _, rxs = np.nonzero(root_mask)
                 anchor_xy = (0.5 * float(int(rxs.min()) + int(rxs.max())), anchor_y_val)
-                oid = _apply_part_warp_m1_or_flat(
+                oid, _ = _apply_part_warp_m1_or_flat(
                     st.data, None, None, None, flat_lin, palette,
                     None, None, mat, inv_mat, anchor_xy,
                     over=over, child_shifts={}, anat=None, op_table=op_table,
@@ -1541,7 +1588,7 @@ def apply_polish_patch(
                     op_ids.append(oid)
 
     def _run_exaggerate_part(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 6:
             raise _perr(lineno, "exaggerate_part syntax: exaggerate_part PART toward @LANDMARK|DX,DY stretch S [--over]")
         part_tok = toks[1]
@@ -1634,7 +1681,7 @@ def apply_polish_patch(
 
         if is_m2:
             assert lspec is not None
-            oid = _apply_part_warp_m2(
+            oid, touched_ex = _apply_part_warp_m2(
                 st, lspec, (part_tok if pidx is not None else None), pidx,
                 mat, inv_mat, anchor_xy, over=over, child_shifts={},
                 op_table=op_table, frame_id=frame_id, source_file=source_file,
@@ -1642,11 +1689,11 @@ def apply_polish_patch(
             )
             if oid:
                 op_ids.append(oid)
-            if pidx is not None:
-                affected_parts.add(part_tok)
-            geom_mutated_for_normals = True
+            affected_parts.update(touched_ex)
+            composite_dirty = True
+            normals_dirty = True
         elif is_m1:
-            oid = _apply_part_warp_m1_or_flat(
+            oid, touched_ex = _apply_part_warp_m1_or_flat(
                 st.grid.data, st.part_grid, st.prov, st.origin_coord, st.lineage, palette,
                 (part_tok if pidx is not None else None), pidx, mat, inv_mat, anchor_xy,
                 over=over, child_shifts={}, anat=anat, op_table=op_table,
@@ -1655,11 +1702,11 @@ def apply_polish_patch(
             )
             if oid:
                 op_ids.append(oid)
-            if pidx is not None:
-                st.rigid[part_tok] = False
-                affected_parts.add(part_tok)
+            for tp in touched_ex:
+                st.rigid[tp] = False
+                affected_parts.add(tp)
         else:
-            oid = _apply_part_warp_m1_or_flat(
+            oid, _ = _apply_part_warp_m1_or_flat(
                 st.data, None, None, None, flat_lin, palette,
                 None, None, mat, inv_mat, anchor_xy,
                 over=over, child_shifts={}, anat=None, op_table=op_table,
@@ -1670,7 +1717,7 @@ def apply_polish_patch(
                 op_ids.append(oid)
 
     def _run_limb_smear(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 4:
             raise _perr(lineno, "limb_smear syntax: limb_smear PART style serrated|streaked|solid [edge C] [colors C0,...] [--over]")
         part_tok = toks[1]
@@ -1901,10 +1948,12 @@ def apply_polish_patch(
             for op_n in affected_other_parts:
                 st.rigid[op_n] = False
         affected_parts.add(part_tok)
-        geom_mutated_for_normals = True
+        affected_parts.update(affected_other_parts)
+        composite_dirty = True
+        normals_dirty = True
 
     def _run_sculpt_ribbon(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 10:
             raise _perr(
                 lineno,
@@ -2095,10 +2144,13 @@ def apply_polish_patch(
         for op_n in other_parts:
             st.rigid[op_n] = False
             _mark_m2_rot_dirty(st, lspec, anat, op_n)
-        geom_mutated_for_normals = True
+            affected_parts.add(op_n)
+        if len(rys):
+            composite_dirty = True
+            normals_dirty = True
 
     def _run_sculpt_contour(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 6:
             raise _perr(lineno, "sculpt_contour syntax: sculpt_contour PART push DX,DY radius R [at @LANDMARK|X,Y] [--over]")
         part_tok = toks[1]
@@ -2157,10 +2209,11 @@ def apply_polish_patch(
             ll_arr: Optional[PixelLineageLayer],
             layer_idx_val: int,
             oid_val: int,
-        ) -> int:
+        ) -> Tuple[int, Set[str]]:
             src_m = ((p_arr == pidx) & (c_arr >= 0)) if (p_arr is not None and pidx is not None) else (c_arr >= 0)
             if not src_m.any():
-                return 0
+                return 0, set()
+            touched_c: Set[str] = _touched_part_names(src_m, p_arr, anat)
             center = _resolve_at_for_mask(src_m)
             hit, sx_pick, sy_pick, dx0, dy0 = _apply_sculpt_contour_arrays(
                 c_arr, src_m, palette, push_vec, rad_val, center
@@ -2171,13 +2224,17 @@ def apply_polish_patch(
             if hit.any():
                 bys, bxs = np.nonzero(hit)
                 dys, dxs = bys + dy0, bxs + dx0
-                if not over and bool(non_lifted[dys, dxs].any()):
-                    bad_i = int(np.nonzero(non_lifted[dys, dxs])[0][0])
-                    raise _perr(
-                        lineno,
-                        f"sculpt_contour collides at ({int(dxs[bad_i])},{int(dys[bad_i])}); pass --over",
-                        code="move-part-collision",
-                    )
+                if non_lifted[dys, dxs].any():
+                    if not over:
+                        bad_i = int(np.nonzero(non_lifted[dys, dxs])[0][0])
+                        raise _perr(
+                            lineno,
+                            f"sculpt_contour collides at ({int(dxs[bad_i])},{int(dys[bad_i])}); pass --over",
+                            code="move-part-collision",
+                        )
+                    overwritten_c = np.zeros((h, w), dtype=bool)
+                    overwritten_c[dys, dxs] = non_lifted[dys, dxs]
+                    touched_c.update(_touched_part_names(overwritten_c, p_arr, anat))
                 dst_m[dys, dxs] = True
                 dst_src[dys, dxs, 0] = sx_pick[bys, bxs]
                 dst_src[dys, dxs, 1] = sy_pick[bys, bxs]
@@ -2219,9 +2276,9 @@ def apply_polish_patch(
                 _stamp_warped_lineage(
                     ll_arr, src_ll, src_m, dst_m, dst_src,
                     oid=oid_val, pidx=(pidx if pidx is not None else PART_NONE),
-                    layer_idx=layer_idx_val, lineage_code=LINEAGE_LOCAL_DEFORM,
+                    layer_idx=layer_idx_val, lineage_code=LINEAGE_LOCAL_DEFORM, p_pre=p_pre,
                 )
-            return int(len(dys))
+            return int(len(dys)), touched_c
 
         if is_m2:
             assert lspec is not None and anat is not None
@@ -2230,49 +2287,56 @@ def apply_polish_patch(
                 op_kind="polish:sculpt_contour", canonical_cmd=cmd_str, part=(part_tok if pidx is not None else None), affected_px=0,
             ) if op_table is not None else 0
             tot_w = 0
+            touched_sc: Set[str] = {part_tok} if pidx is not None else set()
             for l_idx, ldef in enumerate(lspec.layers):
                 lid = ldef.id
                 if lid in hidden_set:
                     continue
-                tot_w += _apply_contour_on_arrays(
+                cnt_sc, tc_l = _apply_contour_on_arrays(
                     st.layer_colors[lid], st.layer_parts[lid], st.layer_segments[lid],
                     st.layer_prov[lid], st.layer_origin[lid],
                     (st.layer_lineage[lid] if st.layer_lineage is not None else None),
                     l_idx, oid,
                 )
+                tot_w += cnt_sc
+                touched_sc.update(tc_l)
             if op_table is not None:
                 op_table.get(oid).affected_px = tot_w  # type: ignore[union-attr]
                 op_ids.append(oid)
-            if pidx is not None:
-                st.rigid[part_tok] = False
-                _mark_m2_rot_dirty(st, lspec, anat, part_tok)
-                affected_parts.add(part_tok)
-            geom_mutated_for_normals = True
+            for tp in touched_sc:
+                st.rigid[tp] = False
+                _mark_m2_rot_dirty(st, lspec, anat, tp)
+                affected_parts.add(tp)
+            composite_dirty = True
+            normals_dirty = True
         elif is_m1:
             oid = op_table.record(
                 frame_id=frame_id, source_file=source_file, line_no=lineno,
                 op_kind="polish:sculpt_contour", canonical_cmd=cmd_str, part=(part_tok if pidx is not None else None), affected_px=0,
             ) if op_table is not None else 0
-            tot_w = _apply_contour_on_arrays(
+            tot_w, touched_sc = _apply_contour_on_arrays(
                 st.grid.data, st.part_grid, None, st.prov, st.origin_coord, st.lineage, -1, oid
             )
+            if pidx is not None:
+                touched_sc.add(part_tok)
             if op_table is not None:
                 op_table.get(oid).affected_px = tot_w  # type: ignore[union-attr]
                 op_ids.append(oid)
-            if pidx is not None:
-                st.rigid[part_tok] = False
-                affected_parts.add(part_tok)
+            for tp in touched_sc:
+                st.rigid[tp] = False
+                affected_parts.add(tp)
         else:
             oid = op_table.record(
                 frame_id=frame_id, source_file=source_file, line_no=lineno,
                 op_kind="polish:sculpt_contour", canonical_cmd=cmd_str, affected_px=0,
             ) if op_table is not None else 0
-            tot_w = _apply_contour_on_arrays(st.data, None, None, None, None, flat_lin, -1, oid)
+            tot_w, _ = _apply_contour_on_arrays(st.data, None, None, None, None, flat_lin, -1, oid)
             if op_table is not None:
                 op_table.get(oid).affected_px = tot_w  # type: ignore[union-attr]
                 op_ids.append(oid)
 
     def _run_relight_clusters(toks: List[str], cmd_str: str, lineno: int) -> None:
+        nonlocal composite_dirty, normals_dirty
         if len(toks) < 4:
             raise _perr(lineno, "relight_clusters syntax: relight_clusters PART strength R [light_dir ...] [ramp C0,C1,...]")
         part_tok = toks[1]
@@ -2310,6 +2374,15 @@ def apply_polish_patch(
             raise _perr(lineno, f"invalid light_dir {light_dir_val!r}; expected {tuple(_LIGHT_DIRS)}")
         light_vec = _LIGHT_DIRS[light_dir_val]
 
+        if is_m2:
+            assert lspec is not None
+            if composite_dirty:
+                st.recompute_composite(lspec)
+                composite_dirty = False
+            if normals_dirty and bp is not None and bp.analytic_normals is not None:
+                bp.analytic_normals = synthesize_mold_normals(st, lspec, bp)
+                normals_dirty = False
+
         pal_lum = _palette_luminance(palette)
         norms = bp.analytic_normals if bp is not None else None
 
@@ -2318,10 +2391,10 @@ def apply_polish_patch(
             p_arr: Optional[np.ndarray],
             ll_arr: Optional[PixelLineageLayer],
             oid_val: int,
-        ) -> int:
+        ) -> Tuple[int, Set[str]]:
             pm = ((p_arr == pidx) & (c_arr >= 0)) if (p_arr is not None and pidx is not None) else (c_arr >= 0)
             if not pm.any():
-                return 0
+                return 0, set()
             if ramp_cols is not None:
                 eff_ramp = sorted(ramp_cols, key=lambda idx_c: (float(pal_lum[idx_c]), idx_c))
             else:
@@ -2333,7 +2406,8 @@ def apply_polish_patch(
             )
             diff_m = new_c != c_arr
             if not diff_m.any():
-                return 0
+                return 0, set()
+            touched_rel = _touched_part_names(diff_m, p_arr, anat)
             c_arr[diff_m] = new_c[diff_m]
             if ll_arr is not None:
                 dys, dxs = np.nonzero(diff_m)
@@ -2341,7 +2415,7 @@ def apply_polish_patch(
                 ll_arr.lineage_class[dys, dxs] = np.uint8(LINEAGE_PATCH_RECOLOR)
                 if p_arr is not None:
                     ll_arr.root_origin_part[dys, dxs] = p_arr[dys, dxs]
-            return int(diff_m.sum())
+            return int(diff_m.sum()), touched_rel
 
         oid = op_table.record(
             frame_id=frame_id, source_file=source_file, line_no=lineno,
@@ -2350,31 +2424,37 @@ def apply_polish_patch(
         ) if op_table is not None else 0
 
         tot_c = 0
+        relit_parts: Set[str] = {part_tok} if pidx is not None else set()
         if is_m2:
             assert lspec is not None and anat is not None
             for ldef in lspec.layers:
                 lid = ldef.id
                 if lid in hidden_set:
                     continue
-                tot_c += _relight_layer(
+                cnt_r, tp_r = _relight_layer(
                     st.layer_colors[lid], st.layer_parts[lid],
                     (st.layer_lineage[lid] if st.layer_lineage is not None else None), oid,
                 )
-            if tot_c > 0 and pidx is not None:
-                _mark_m2_rot_dirty(st, lspec, anat, part_tok)
+                tot_c += cnt_r
+                relit_parts.update(tp_r)
+            if tot_c > 0:
+                composite_dirty = True
+                for tp in relit_parts:
+                    _mark_m2_rot_dirty(st, lspec, anat, tp)
         elif is_m1:
-            tot_c = _relight_layer(st.grid.data, st.part_grid, st.lineage, oid)
+            tot_c, tp_r = _relight_layer(st.grid.data, st.part_grid, st.lineage, oid)
+            relit_parts.update(tp_r)
         else:
-            tot_c = _relight_layer(st.data, None, flat_lin, oid)
+            tot_c, _ = _relight_layer(st.data, None, flat_lin, oid)
 
         if op_table is not None:
             op_table.get(oid).affected_px = tot_c  # type: ignore[union-attr]
             op_ids.append(oid)
-        if pidx is not None:
-            affected_parts.add(part_tok)
+        if tot_c > 0 or pidx is not None:
+            affected_parts.update(relit_parts)
 
     def _run_pixel_craft_clean(toks: List[str], cmd_str: str, lineno: int) -> None:
-        nonlocal geom_mutated_for_normals
+        nonlocal composite_dirty, normals_dirty
         rest = toks[1:]
         target_part = "all"
         if rest and rest[0] not in ("jaggies", "orphans"):
@@ -2394,6 +2474,11 @@ def apply_polish_patch(
         if not do_jaggies and not do_orphans:
             do_jaggies = True
             do_orphans = True
+
+        if is_m2 and composite_dirty:
+            assert lspec is not None
+            st.recompute_composite(lspec)
+            composite_dirty = False
 
         exempt_1px = _intentional_1px_set(
             visual_plan,
@@ -2416,19 +2501,24 @@ def apply_polish_patch(
             orig_arr: Optional[np.ndarray],
             ll_arr: Optional[PixelLineageLayer],
             l_idx: int,
-        ) -> Tuple[int, bool]:
+        ) -> Tuple[int, bool, Set[str]]:
             tmask = ((p_arr == pidx) & (c_arr >= 0)) if (p_arr is not None and pidx is not None) else (c_arr >= 0)
             if not tmask.any():
-                return 0, False
+                return 0, False, set()
             new_c, writes = _clean_craft_arrays(
                 c_arr, p_arr, tmask, clean_orphans=do_orphans, clean_jaggies=do_jaggies,
                 exempt_1px=exempt_1px, lin=ll_arr,
             )
             if not writes:
-                return 0, False
+                return 0, False, set()
             c_arr[...] = new_c
             erased_any = False
+            mod_parts: Set[str] = set()
             for px, py, col in writes:
+                if p_arr is not None and anat is not None:
+                    old_p = int(p_arr[py, px])
+                    if 0 <= old_p < len(anat.part_names):
+                        mod_parts.add(anat.part_names[old_p])
                 if col == TRANSPARENT:
                     erased_any = True
                     if p_arr is not None:
@@ -2454,41 +2544,48 @@ def apply_polish_patch(
                             ll_arr.root_origin_part[py, px] = p_arr[py, px]
                         if l_idx >= 0:
                             ll_arr.root_origin_layer[py, px] = np.int16(l_idx)
-            return len(writes), erased_any
+            return len(writes), erased_any, mod_parts
 
         tot_clean = 0
+        touched_clean: Set[str] = {target_part} if pidx is not None else set()
         if is_m2:
             assert lspec is not None and anat is not None
             for l_idx, ldef in enumerate(lspec.layers):
                 lid = ldef.id
                 if lid in hidden_set:
                     continue
-                cnt_l, erased_l = _clean_layer(
+                cnt_l, erased_l, mp_l = _clean_layer(
                     st.layer_colors[lid], st.layer_parts[lid], st.layer_segments[lid],
                     st.layer_prov[lid], st.layer_origin[lid],
                     (st.layer_lineage[lid] if st.layer_lineage is not None else None), l_idx,
                 )
                 tot_clean += cnt_l
+                if cnt_l > 0:
+                    composite_dirty = True
+                    mod_targets = mp_l if pidx is None else ({target_part} | mp_l)
+                    touched_clean.update(mod_targets)
+                    for tp in mod_targets:
+                        st.rigid[tp] = False
+                        _mark_m2_rot_dirty(st, lspec, anat, tp)
                 if erased_l:
-                    geom_mutated_for_normals = True
-                    if pidx is not None:
-                        st.rigid[target_part] = False
-                if cnt_l > 0 and pidx is not None:
-                    _mark_m2_rot_dirty(st, lspec, anat, target_part)
+                    normals_dirty = True
         elif is_m1:
-            tot_clean, erased_m1 = _clean_layer(
+            tot_clean, _erased_m1, mp_m1 = _clean_layer(
                 st.grid.data, st.part_grid, None, st.prov, st.origin_coord, st.lineage, -1
             )
-            if erased_m1 and pidx is not None:
-                st.rigid[target_part] = False
+            if tot_clean > 0:
+                mod_targets = mp_m1 if pidx is None else ({target_part} | mp_m1)
+                touched_clean.update(mod_targets)
+                for tp in mod_targets:
+                    st.rigid[tp] = False
         else:
-            tot_clean, _ = _clean_layer(st.data, None, None, None, None, flat_lin, -1)
+            tot_clean, _, _ = _clean_layer(st.data, None, None, None, None, flat_lin, -1)
 
         if op_table is not None:
             op_table.get(oid).affected_px = tot_clean  # type: ignore[union-attr]
             op_ids.append(oid)
-        if pidx is not None:
-            affected_parts.add(target_part)
+        if tot_clean > 0 or pidx is not None:
+            affected_parts.update(touched_clean)
 
     _DISPATCH = {
         "ground_squash": _run_ground_squash,
@@ -2611,7 +2708,7 @@ def apply_polish_patch(
                 z_override=st.layer_z_override,
                 ref_z_override=(f0_state.layer_z_override if f0_state is not None else state_or_grid.layer_z_override),
             )
-        if bp is not None and bp.analytic_normals is not None and geom_mutated_for_normals:
+        if bp is not None and bp.analytic_normals is not None and normals_dirty:
             bp.analytic_normals = synthesize_mold_normals(st, lspec, bp)
         out_grid = st.grid
         out_lin = st.lineage

@@ -850,3 +850,131 @@ def test_override_patch_polish_dsl_works_in_m1_and_flat_modes(tmp_path: Path):
     assert any(rec.op_kind == "polish:sculpt_ribbon" and rec.line_no == 2 for rec in ops_flat.ops)
     assert any(rec.op_kind == "set" and rec.line_no == 3 for rec in ops_flat.ops)
 
+
+def test_polish_all_part_preserves_root_origin_part_and_updates_rigid_state(tmp_path: Path):
+    from pixelsmith.anatomy import init_m1_frame0
+
+    info = _make_64x64_polish_ws(tmp_path / "ws_all_part", with_head=True, with_sword=False, with_vfx=False)
+    ws = info["root"]
+    lspec = load_layers(str(ws / "layers.json"), workspace_root=ws)
+    anat = lspec.anatomy_spec
+    torso_idx = anat.part_to_idx["torso"]
+    head_idx = anat.part_to_idx["head"]
+    op_table = BuildOpTable("all_part_test")
+    st0 = init_m2_frame0(lspec, op_table=op_table)
+    assert st0.rigid["torso"] is True and st0.rigid["head"] is True
+
+    # 1. ground_squash all on M2 preserves root_origin_part == p_grid and sets rigid=False for both parts
+    res_gs = apply_polish_patch(
+        st0, "ground_squash all factor 0.80 anchor_y 58", lspec=lspec, visual_plan=info["vp"], op_table=op_table, f0_state=st0
+    )
+    st_gs = res_gs["state"]
+    assert st_gs.rigid["torso"] is False
+    assert st_gs.rigid["head"] is False
+    p_gs = st_gs.stack.comp_part
+    lin_gs = st_gs.lineage
+    assert lin_gs is not None
+    owned_gs = (st_gs.grid.data >= 0) & (p_gs >= 0)
+    assert owned_gs.any()
+    assert bool((lin_gs.root_origin_part[owned_gs] == p_gs[owned_gs]).all())
+    assert bool((lin_gs.lineage_class[owned_gs] == LINEAGE_LOCAL_DEFORM).any())
+
+    # 2. exaggerate_part all and sculpt_contour all on M2 also preserve root_origin_part and rigid=False
+    res_ex = apply_polish_patch(
+        st0, "exaggerate_part all toward 1,0 stretch 1.25", lspec=lspec, visual_plan=info["vp"], op_table=op_table, f0_state=st0
+    )
+    st_ex = res_ex["state"]
+    assert st_ex.rigid["torso"] is False and st_ex.rigid["head"] is False
+    owned_ex = (st_ex.grid.data >= 0) & (st_ex.stack.comp_part >= 0)
+    assert bool((st_ex.lineage.root_origin_part[owned_ex] == st_ex.stack.comp_part[owned_ex]).all())
+
+    res_sc = apply_polish_patch(
+        st0, "sculpt_contour all push 2,0 radius 8 at 37,48", lspec=lspec, visual_plan=info["vp"], op_table=op_table, f0_state=st0
+    )
+    st_sc = res_sc["state"]
+    assert st_sc.rigid["torso"] is False and st_sc.rigid["head"] is False
+    owned_sc = (st_sc.grid.data >= 0) & (st_sc.stack.comp_part >= 0)
+    assert bool((st_sc.lineage.root_origin_part[owned_sc] == st_sc.stack.comp_part[owned_sc]).all())
+
+    # 3. pixel_craft_clean all erases orphan on head -> marks rigid["head"] = False
+    st_orb = init_m2_frame0(lspec, op_table=op_table)
+    st_orb.layer_colors["body"][10, 10] = 4
+    st_orb.layer_parts["body"][10, 10] = head_idx
+    st_orb.layer_segments["body"][10, 10] = 1
+    st_orb.recompute_composite(lspec)
+    res_cl = apply_polish_patch(
+        st_orb, "pixel_craft_clean all", lspec=lspec, visual_plan=info["vp"], op_table=op_table
+    )
+    st_cl = res_cl["state"]
+    assert int(st_cl.layer_colors["body"][10, 10]) == TRANSPARENT
+    assert st_cl.rigid["head"] is False
+
+    # 4. ground_squash all on M1 preserves root_origin_part == part_grid and rigid=False
+    st_m1_0 = init_m1_frame0(anat, trace_enabled=True)
+    res_m1_gs = apply_polish_patch(
+        st_m1_0, "ground_squash all factor 0.80 anchor_y 58", anat=anat, visual_plan=info["vp"], op_table=op_table, f0_state=st_m1_0
+    )
+    st_m1 = res_m1_gs["state"]
+    assert st_m1.rigid["torso"] is False and st_m1.rigid["head"] is False
+    owned_m1 = (st_m1.grid.data >= 0) & (st_m1.part_grid >= 0)
+    assert bool((st_m1.lineage.root_origin_part[owned_m1] == st_m1.part_grid[owned_m1]).all())
+    assert int(torso_idx) != int(head_idx)
+
+
+def test_intra_patch_ground_squash_refreshes_normals_and_composite_before_relight_and_clean(tmp_path: Path):
+    from pixelsmith.cage25d import synthesize_mold_normals
+
+    info = _make_64x64_polish_ws(tmp_path / "ws_intra_seam", with_head=True, with_sword=False, with_vfx=False)
+    ws = info["root"]
+    lspec = load_layers(str(ws / "layers.json"), workspace_root=ws)
+    mold_spec = load_mold_spec(ws / "mold.json", anatomy_spec=lspec.anatomy_spec, layers_spec=lspec)
+    bps = solve_mold_kinematics(mold_spec, ["f0"], canvas_size=(64, 64))
+    op_table = BuildOpTable("intra_seam")
+
+    st0 = init_m2_frame0(lspec, op_table=op_table)
+    # Uniformly shade torso interior with mid-tone '3' so relighting reflects active normals clearly
+    st0.layer_colors["body"][40:57, 24:41] = 3
+    st0.recompute_composite(lspec)
+    bp_two = type(bps[0])(**{**bps[0].__dict__, "analytic_normals": synthesize_mold_normals(st0, lspec, bps[0])})
+    bp_one = type(bps[0])(**{**bps[0].__dict__, "analytic_normals": bp_two.analytic_normals.copy()})
+
+    # Compare two-step (squash -> recompute normals -> relight) vs single intra-patch (squash + relight)
+    r_step1 = apply_polish_patch(
+        st0, "ground_squash torso factor 0.65 anchor_y 58", bp=bp_two, lspec=lspec, visual_plan=info["vp"], op_table=op_table, f0_state=st0
+    )
+    r_step2 = apply_polish_patch(
+        r_step1["state"], "relight_clusters torso strength 0.90 light_dir top ramp 2,3,4", bp=bp_two, lspec=lspec, visual_plan=info["vp"], op_table=op_table, f0_state=st0
+    )
+    r_single = apply_polish_patch(
+        st0,
+        "ground_squash torso factor 0.65 anchor_y 58\nrelight_clusters torso strength 0.90 light_dir top ramp 2,3,4",
+        bp=bp_one,
+        lspec=lspec,
+        visual_plan=info["vp"],
+        op_table=op_table,
+        f0_state=st0,
+    )
+    assert np.array_equal(r_single["state"].grid.data, r_step2["state"].grid.data)
+    assert bp_one.analytic_normals is not None
+    assert np.allclose(bp_one.analytic_normals, bp_two.analytic_normals)
+
+    # Verify intra-patch pixel_craft_clean after ground_squash sees post-squash comp_part (via intentional_clusters part exemption)
+    vp_part_exempt = json.loads(json.dumps(info["vp"]))
+    vp_part_exempt["pixel_grammar"]["intentional_clusters"] = [{"part": "head", "kind": "positive_feature"}]
+    st_p = init_m2_frame0(lspec, op_table=op_table)
+    st_p.layer_colors["body"][10, 10] = 7
+    st_p.layer_parts["body"][10, 10] = lspec.anatomy_spec.part_to_idx["head"]
+    st_p.layer_segments["body"][10, 10] = 1
+    st_p.recompute_composite(lspec)
+    res_pc_single = apply_polish_patch(
+        st_p,
+        "ground_squash torso factor 0.80 anchor_y 58 children\npixel_craft_clean all",
+        lspec=lspec,
+        visual_plan=vp_part_exempt,
+        op_table=op_table,
+        f0_state=st_p,
+    )
+    head_idx = lspec.anatomy_spec.part_to_idx["head"]
+    # The shifted head glint dot moved down from y=10; its shifted location must still be preserved by refreshed part=="head" exemption!
+    assert int((res_pc_single["state"].layer_parts["body"][11:18, 10] == head_idx).sum()) == 1
+
