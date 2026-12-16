@@ -657,3 +657,106 @@ def test_load_mold_spec_file_and_cross_validation(tmp_path: Path):
     with pytest.raises(MoldError) as exc_f:
         validate_mold_spec(bad_frame, spec=spec)
     assert exc_f.value.code == "unknown-reference-id"
+
+
+def test_ik_limb_non_horizontal_rest_delta_rotation_for_child_prop():
+    raw = {
+        "schema": MOLD_SCHEMA,
+        "mode": "master_cage25d",
+        "rig": {
+            "bones": {
+                "arm_r": {
+                    "rest_xy": [64.0, 72.0],
+                    "tip_xy": [64.0, 92.0],  # hanging downward (+90 deg)
+                    "kind": "ik_limb",
+                    "upper_length": 12.0,
+                    "lower_length": 8.0,
+                    "bend_sign": 1,
+                },
+                "sword": {
+                    "parent": "arm_r",
+                    "rest_xy": [64.0, 92.0],
+                    "kind": "rigid_prop",
+                    "length_px": 20.0,
+                },
+            }
+        },
+        "keyframes": {
+            "f0": {"role": "neutral"},
+            # Exact rest pose with explicit ik_target_xy: must produce 0 deg delta on child sword
+            "f1": {"bones": {"arm_r": {"ik_target_xy": [64.0, 92.0]}}},
+            # Swing arm forward horizontally (+X, 0 deg world = -90 deg delta from +90 deg rest)
+            "f2": {"bones": {"arm_r": {"ik_target_xy": [84.0, 72.0]}}},
+        },
+    }
+    bp0, bp1, bp2 = solve_mold_kinematics(validate_mold_spec(raw), ["f0", "f1", "f2"], canvas_size=(128, 128))
+
+    # f0 (no ik_target_xy) and f1 (ik_target_xy at exact rest pose) must match cleanly
+    assert bp0.landmarks_2d["sword"] == pytest.approx((64.0, 92.0), abs=1e-5)
+    assert bp0.landmarks_2d["sword:tip"] == pytest.approx((84.0, 92.0), abs=1e-5)
+    assert bp1.landmarks_2d["sword"] == pytest.approx((64.0, 92.0), abs=1e-5)
+    assert bp1.landmarks_2d["sword:tip"] == pytest.approx((84.0, 92.0), abs=1e-5)
+    assert bp1.part_transforms["sword"]["rot_deg"] == pytest.approx(0.0, abs=1e-5)
+
+    # f2 swings -90 deg in screen coords (+X -> -Y)
+    assert bp2.landmarks_2d["sword"] == pytest.approx((84.0, 72.0), abs=1e-5)
+    assert bp2.landmarks_2d["sword:tip"] == pytest.approx((84.0, 52.0), abs=1e-5)
+    assert bp2.part_transforms["sword"]["rot_deg"] == pytest.approx(-90.0, abs=1e-5)
+
+
+def test_ik_limb_omitted_tip_xy_uses_total_reach_asymmetric_src_pts_and_tip_anchor():
+    raw = {
+        "schema": MOLD_SCHEMA,
+        "mode": "master_cage25d",
+        "rig": {
+            "bones": {
+                "arm_no_tip": {
+                    "rest_xy": [64.0, 72.0],
+                    "kind": "ik_limb",
+                    "upper_length": 12.0,
+                    "lower_length": 8.0,
+                    "bend_sign": 1,
+                },
+                "shield": {
+                    "parent": "arm_no_tip",
+                    "rest_xy": [84.0, 72.0],  # 64 + (12 + 8) -> attached at implicit rest tip
+                    "kind": "rigid_prop",
+                    "length_px": 10.0,
+                },
+                "arm_asym_tip": {
+                    "rest_xy": [64.0, 72.0],
+                    "tip_xy": [82.0, 72.0],
+                    "kind": "ik_limb",
+                    "upper_length": 12.0,
+                    "lower_length": 10.0,
+                    "bend_sign": 1,
+                },
+            }
+        },
+        "keyframes": {
+            "f0": {
+                "bones": {
+                    "arm_no_tip": {"ik_target_xy": [64.0, 92.0]},
+                    "arm_asym_tip": {"ik_target_xy": [78.0, 80.0]},
+                }
+            }
+        },
+    }
+    [bp0] = solve_mold_kinematics(validate_mold_spec(raw), ["f0"], canvas_size=(128, 128))
+
+    # Omitted tip_xy defaults rest_tip to (64 + 12 + 8, 72) = (84, 72) and elbow frac l1/(l1+l2)=0.6 -> (76, 72)
+    src_no_tip = bp0.part_transforms["arm_no_tip"]["src_pts"]
+    assert src_no_tip[0] == pytest.approx([64.0, 72.0], abs=1e-5)
+    assert src_no_tip[1] == pytest.approx([76.0, 72.0], abs=1e-5)
+    assert src_no_tip[2] == pytest.approx([84.0, 72.0], abs=1e-5)
+
+    # Child attached at implicit total-reach tip follows solved wrist + +90 deg delta
+    assert bp0.part_transforms["shield"]["parent_attach_xy"] == pytest.approx([64.0, 92.0], abs=1e-5)
+    assert bp0.landmarks_2d["shield"] == pytest.approx((64.0, 92.0), abs=1e-5)
+    assert bp0.landmarks_2d["shield:tip"] == pytest.approx((64.0, 102.0), abs=1e-5)
+
+    # Explicit asymmetric tip_xy=[82, 72] uses l1/(l1+l2)=12/22, not midpoint 0.5
+    src_asym = bp0.part_transforms["arm_asym_tip"]["src_pts"]
+    expected_elbow_x = 64.0 + (12.0 / 22.0) * (82.0 - 64.0)
+    assert src_asym[1] == pytest.approx([expected_elbow_x, 72.0], abs=1e-5)
+    assert src_asym[2] == pytest.approx([82.0, 72.0], abs=1e-5)

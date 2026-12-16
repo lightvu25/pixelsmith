@@ -1239,6 +1239,11 @@ def _solve_bone_frame(
         l1 = float(bdef["upper_length"])
         l2 = float(bdef["lower_length"])
         bsign = int(bdef.get("bend_sign", 1))
+        if rest_tip_xy is None:
+            rest_tip_xy = (r_xy[0] + l1 + l2, r_xy[1])
+        v_rest_limb = (rest_tip_xy[0] - r_xy[0], rest_tip_xy[1] - r_xy[1])
+        if rest_length_px is None:
+            rest_length_px = math.hypot(v_rest_limb[0], v_rest_limb[1])
         ik_target = bpose.get("ik_target_xy")
         if ik_target is not None:
             ik_res = solve_two_bone_2d(
@@ -1253,16 +1258,16 @@ def _solve_bone_frame(
             elbow_xy = ik_res["elbow_xy"]
             final_tip_xy = ik_res["solved_target"]
             if elbow_xy is not None and final_tip_xy is not None:
-                tip_rot_deg = math.degrees(math.atan2(final_tip_xy[1] - elbow_xy[1], final_tip_xy[0] - elbow_xy[0]))
+                forearm_ang = math.degrees(math.atan2(final_tip_xy[1] - elbow_xy[1], final_tip_xy[0] - elbow_xy[0]))
+                rest_ang = (
+                    math.degrees(math.atan2(v_rest_limb[1], v_rest_limb[0]))
+                    if math.hypot(v_rest_limb[0], v_rest_limb[1]) > 1e-9
+                    else 0.0
+                )
+                tip_rot_deg = _wrap_deg(forearm_ang - rest_ang)
                 span_2d_px = math.hypot(final_tip_xy[0] - pivot_final[0], final_tip_xy[1] - pivot_final[1])
         else:
-            if rest_tip_xy is not None:
-                v_tip = (rest_tip_xy[0] - r_xy[0], rest_tip_xy[1] - r_xy[1])
-                rest_length_px = math.hypot(v_tip[0], v_tip[1])
-            else:
-                v_tip = (l1 + l2, 0.0)
-                rest_length_px = l1 + l2
-            v_rot = _rotate_vec_2d((v_tip[0] * b_sx, v_tip[1] * b_sy), total_in_plane_deg)
+            v_rot = _rotate_vec_2d((v_rest_limb[0] * b_sx, v_rest_limb[1] * b_sy), total_in_plane_deg)
             v_eff = _apply_linear_2x2(eff_m, v_rot) if propagate_children else v_rot
             final_tip_xy = (pivot_final[0] + v_eff[0], pivot_final[1] + v_eff[1])
             span_2d_px = math.hypot(final_tip_xy[0] - pivot_final[0], final_tip_xy[1] - pivot_final[1])
@@ -1312,10 +1317,16 @@ def _solve_bone_frame(
     src_pts_b: List[List[float]] = [[r_xy[0], r_xy[1]]]
     dst_pts_b: List[List[float]] = [[pivot_final[0], pivot_final[1]]]
     if elbow_xy is not None and final_tip_xy is not None:
-        r_mid = rest_tip_xy if rest_tip_xy is not None else (r_xy[0] + float(bdef["upper_length"]), r_xy[1])
-        src_pts_b.append([0.5 * (r_xy[0] + r_mid[0]), 0.5 * (r_xy[1] + r_mid[1])])
+        l1_src = float(bdef["upper_length"])
+        l2_src = float(bdef["lower_length"])
+        r_tip = rest_tip_xy if rest_tip_xy is not None else (r_xy[0] + l1_src + l2_src, r_xy[1])
+        elbow_frac = l1_src / (l1_src + l2_src)
+        src_pts_b.append([
+            r_xy[0] + elbow_frac * (r_tip[0] - r_xy[0]),
+            r_xy[1] + elbow_frac * (r_tip[1] - r_xy[1]),
+        ])
         dst_pts_b.append([elbow_xy[0], elbow_xy[1]])
-        src_pts_b.append([r_mid[0], r_mid[1]])
+        src_pts_b.append([r_tip[0], r_tip[1]])
         dst_pts_b.append([final_tip_xy[0], final_tip_xy[1]])
     elif final_tip_xy is not None and rest_tip_xy is not None:
         src_pts_b.append([rest_tip_xy[0], rest_tip_xy[1]])
