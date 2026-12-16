@@ -1022,8 +1022,20 @@ def blocked_between(
     lspec: LayersSpec,
     *,
     z_override: Optional[Mapping[str, int]] = None,
+    idx1: Optional[int] = None,
+    idx2: Optional[int] = None,
 ) -> bool:
-    """R55-F2: True iff some visible layer L_m with min(z1,z2) < z_m < max(z1,z2) has opaque P_m != u_idx at (x,y)."""
+    """R55-F2: True iff some visible layer L_m strictly between (z1,idx1) and (z2,idx2) has opaque P_m != u_idx at (x,y)."""
+    if idx1 is not None and idx2 is not None:
+        k1 = (z1, idx1)
+        k2 = (z2, idx2)
+        klo, khi = (k1, k2) if k1 < k2 else (k2, k1)
+        for lm in lspec.vis_layers_desc:
+            km = (_eff_z(lspec, lm.id, z_override), lm.index)
+            if klo < km < khi:
+                if int(layer_colors[lm.id][y, x]) >= 0 and int(layer_parts[lm.id][y, x]) != u_idx:
+                    return True
+        return False
     zlo, zhi = (z1, z2) if z1 < z2 else (z2, z1)
     for lm in lspec.vis_layers_desc:
         zm = _eff_z(lspec, lm.id, z_override)
@@ -1045,8 +1057,21 @@ def foreign_between(
     lspec: LayersSpec,
     *,
     z_override: Optional[Mapping[str, int]] = None,
+    idx_lo: Optional[int] = None,
+    idx_hi: Optional[int] = None,
 ) -> bool:
-    """Amendment 1 Finding C: True iff some visible layer L_m with z_lo < z_m < z_hi has opaque P_m not in {u_idx, p_idx} at (x,y)."""
+    """Amendment 1 Finding C: True iff some visible layer L_m strictly between (z_lo,idx_lo) and (z_hi,idx_hi) has opaque P_m not in {u_idx, p_idx} at (x,y)."""
+    if idx_lo is not None and idx_hi is not None:
+        klo = (z_lo, idx_lo)
+        khi = (z_hi, idx_hi)
+        for lm in lspec.vis_layers_desc:
+            km = (_eff_z(lspec, lm.id, z_override), lm.index)
+            if klo < km < khi:
+                if int(layer_colors[lm.id][y, x]) >= 0:
+                    pv = int(layer_parts[lm.id][y, x])
+                    if pv != u_idx and pv != p_idx:
+                        return True
+        return False
     for lm in lspec.vis_layers_desc:
         zm = _eff_z(lspec, lm.id, z_override)
         if z_lo < zm < z_hi:
@@ -1093,11 +1118,24 @@ def pair_contact_unshielded(
     if (zu, lu_def.index) < (zp, lp_def.index):
         q_lo = qu
         z_lo, z_hi = zu, zp
+        idx_lo, idx_hi = lu_def.index, lp_def.index
     else:
         q_lo = qp
         z_lo, z_hi = zp, zu
+        idx_lo, idx_hi = lp_def.index, lu_def.index
     return not foreign_between(
-        q_lo[0], q_lo[1], z_lo, z_hi, u_idx, p_idx, layer_colors, layer_parts, lspec, z_override=z_override
+        q_lo[0],
+        q_lo[1],
+        z_lo,
+        z_hi,
+        u_idx,
+        p_idx,
+        layer_colors,
+        layer_parts,
+        lspec,
+        z_override=z_override,
+        idx_lo=idx_lo,
+        idx_hi=idx_hi,
     )
 
 
@@ -1124,11 +1162,11 @@ def components_g_k(
     visited: Set[Tuple[str, int, int]] = set()
     comps: List[List[Tuple[str, int, int]]] = []
 
-    def _is_blocked(qx: int, qy: int, z1: int, z2: int) -> bool:
-        zlo, zhi = (z1, z2) if z1 < z2 else (z2, z1)
+    def _is_blocked(qx: int, qy: int, k1: Tuple[int, int], k2: Tuple[int, int]) -> bool:
+        klo, khi = (k1, k2) if k1 < k2 else (k2, k1)
         for lm in lspec.vis_layers_desc:
-            zm = _eff_z(lspec, lm.id, z_override)
-            if zlo < zm < zhi:
+            km = (_eff_z(lspec, lm.id, z_override), lm.index)
+            if klo < km < khi:
                 if int(layer_colors[lm.id][qy, qx]) >= 0:
                     pv = int(layer_parts[lm.id][qy, qx])
                     if pv != u_idx:
@@ -1150,7 +1188,7 @@ def components_g_k(
         while q:
             lid, x, y = q.popleft()
             comp.append((lid, x, y))
-            z1 = _eff_z(lspec, lid, z_override)
+            k1 = (_eff_z(lspec, lid, z_override), lspec.layers_by_id[lid].index)
             # Same-layer edges
             same_pts = by_layer[lid]
             for dx, dy in nbrs:
@@ -1162,11 +1200,11 @@ def components_g_k(
             for lid2 in vis_lids:
                 if lid2 == lid:
                     continue
-                z2 = _eff_z(lspec, lid2, z_override)
+                k2 = (_eff_z(lspec, lid2, z_override), lspec.layers_by_id[lid2].index)
                 pts2 = by_layer[lid2]
                 b_p1: Optional[bool] = None
                 if (x, y) in pts2 and (lid2, x, y) not in visited:
-                    b_p1 = _is_blocked(x, y, z1, z2)
+                    b_p1 = _is_blocked(x, y, k1, k2)
                     if not b_p1:
                         visited.add((lid2, x, y))
                         q.append((lid2, x, y))
@@ -1174,8 +1212,8 @@ def components_g_k(
                     nx, ny = x + dx, y + dy
                     if (nx, ny) in pts2 and (lid2, nx, ny) not in visited:
                         if b_p1 is None:
-                            b_p1 = _is_blocked(x, y, z1, z2)
-                        if not b_p1 or not _is_blocked(nx, ny, z1, z2):
+                            b_p1 = _is_blocked(x, y, k1, k2)
+                        if not b_p1 or not _is_blocked(nx, ny, k1, k2):
                             visited.add((lid2, nx, ny))
                             q.append((lid2, nx, ny))
         comps.append(comp)
@@ -1198,6 +1236,8 @@ def _has_direct_g_k_seam(
     z_ovr = st.layer_z_override
     za = _eff_z(lspec, sa.layer, z_ovr)
     zb = _eff_z(lspec, sb.layer, z_ovr)
+    idx_a = lspec.layers_by_id[sa.layer].index
+    idx_b = lspec.layers_by_id[sb.layer].index
     ma = st.layer_segments[sa.layer] == sa.index
     mb = st.layer_segments[sb.layer] == sb.index
     if not ma.any() or not mb.any():
@@ -1206,13 +1246,13 @@ def _has_direct_g_k_seam(
     b_set = {(int(x), int(y)) for y, x in zip(*np.nonzero(mb))}
     nbrs = _nbr_offsets(conn)
     for py, px in zip(ay.tolist(), ax.tolist()):
-        if (px, py) in b_set and not blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr):
+        if (px, py) in b_set and not blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr, idx1=idx_a, idx2=idx_b):
             return True
-        b1 = blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr)
+        b1 = blocked_between(px, py, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr, idx1=idx_a, idx2=idx_b)
         for dx, dy in nbrs:
             nx, ny = px + dx, py + dy
             if (nx, ny) in b_set:
-                if not b1 or not blocked_between(nx, ny, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr):
+                if not b1 or not blocked_between(nx, ny, za, zb, u_idx, st.layer_colors, st.layer_parts, lspec, z_override=z_ovr, idx1=idx_a, idx2=idx_b):
                     return True
     return False
 
@@ -1234,6 +1274,7 @@ def _g_k_neighbors(
         if not lspec.layers_by_id[lid1].visible:
             continue
         z1 = _eff_z(lspec, lid1, z_override)
+        idx1 = lspec.layers_by_id[lid1].index
         for dx, dy in nbrs:
             if (lid1, x1 + dx, y1 + dy) in comp_b:
                 return True
@@ -1242,17 +1283,18 @@ def _g_k_neighbors(
             if lid2 == lid1:
                 continue
             z2 = _eff_z(lspec, lid2, z_override)
+            idx2 = lspec.layers_by_id[lid2].index
             if (lid2, x1, y1) in comp_b:
                 if lid2 not in b1_cache:
-                    b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override)
+                    b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override, idx1=idx1, idx2=idx2)
                 if not b1_cache[lid2]:
                     return True
             for dx, dy in nbrs:
                 nx, ny = x1 + dx, y1 + dy
                 if (lid2, nx, ny) in comp_b:
                     if lid2 not in b1_cache:
-                        b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override)
-                    if not b1_cache[lid2] or not blocked_between(nx, ny, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override):
+                        b1_cache[lid2] = blocked_between(x1, y1, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override, idx1=idx1, idx2=idx2)
+                    if not b1_cache[lid2] or not blocked_between(nx, ny, z1, z2, u_idx, layer_colors, layer_parts, lspec, z_override=z_override, idx1=idx1, idx2=idx2):
                         return True
     return False
 
@@ -4404,7 +4446,7 @@ def verify_isolated_layer_replay(
             else:
                 st_iso = inherit_m2_state(base_st, fs.base or "master", lspec)
         if getattr(fs, "layer_z_override", None) is not None:
-            st_iso.layer_z_override = dict(fs.layer_z_override)
+            st_iso.layer_z_override = dict(fs.layer_z_override) or None
             st_iso.recompute_composite(lspec)
         iso_by_id[fs.id] = st_iso
         iso_states.append(st_iso)

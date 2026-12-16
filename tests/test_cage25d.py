@@ -23,7 +23,7 @@ from pixelsmith.cage25d import (
 )
 from pixelsmith.grid import TRANSPARENT, Grid
 from pixelsmith.layers import SEG_NONE, init_m2_frame0, load_layers, save_segments_grid
-from pixelsmith.mold import MOLD_SCHEMA, MoldError, solve_mold_kinematics, validate_mold_spec
+from pixelsmith.mold import MOLD_SCHEMA, MoldError, MoldFrameBlueprint, solve_mold_kinematics, validate_mold_spec
 from pixelsmith.normal_map import _bounded_edt_2d, encode_normal_rgba, verify_normal_map_parity
 from pixelsmith.provenance import (
     LINEAGE_LOCAL_DEFORM,
@@ -638,3 +638,178 @@ def test_mode_m_128x128_12frame_performance_under_100ms_per_frame(tmp_path: Path
     assert bool((st_hidden.layer_segments["fg_weapon"] == SEG_NONE).all())
     assert bool((st_hidden.layer_prov["fg_weapon"] == PROV_EMPTY).all())
     assert bool((st_hidden.layer_origin["fg_weapon"] == -1).all())
+
+
+def test_multilayer_rigid_prop_translation_does_not_compound_affine_per_layer(tmp_path: Path):
+    """Issue #6: a rigid_prop spanning 2 layers translated by (3, -2) yields tx==3, ty==-2 (not 6, -4)."""
+    h, w = 24, 24
+    c = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    p = np.full((h, w), PART_NONE, dtype=np.int16)
+    s = np.full((h, w), SEG_NONE, dtype=np.int16)
+
+    # Layer 0 (bg_hilt): hilt pixels of sword (part 1) at (6..8, 10..12)
+    # Layer 1 (fg_blade): blade pixels of sword (part 1) at (9..14, 10..12)
+    # Master combines both (plus torso part 0 at (2..5, 8..16))
+    c[8:16, 2:6] = 2
+    p[8:16, 2:6] = 0
+    s[8:16, 2:6] = 0
+    c[10:13, 6:9] = 1
+    p[10:13, 6:9] = 1
+    s[10:13, 6:9] = 1
+    c[10:13, 9:15] = 4
+    p[10:13, 9:15] = 1
+    s[10:13, 9:15] = 2
+
+    ws = tmp_path / "ws_multilayer_prop"
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()
+    Grid(c, PALETTE).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["torso", "sword"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_torso", "seg_hilt", "seg_blade"])
+    (ws / "anatomy.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-anatomy/1",
+            "master": "master.pgrid",
+            "parts_grid": "master.parts",
+            "handedness": "character",
+            "parts": {
+                "torso": {"parent": None, "topology": "single", "connectivity": 8},
+                "sword": {"parent": "torso", "topology": "single", "connectivity": 8},
+            },
+            "joints": {"j_sw": {"child": "sword", "connectivity": 4, "min_contact_edges": 1}},
+        }),
+        encoding="utf-8",
+    )
+    (ws / "layers.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-layers/1",
+            "anatomy": "anatomy.json",
+            "flip_x_policy": "forbidden",
+            "segments_grid": "master.segments",
+            "layers": [
+                {"id": "bg_hilt", "name": "Hilt", "z": 10, "visible": True, "opacity": 255},
+                {"id": "body", "name": "Body", "z": 20, "visible": True, "opacity": 255},
+                {"id": "fg_blade", "name": "Blade", "z": 30, "visible": True, "opacity": 255},
+            ],
+            "segments": {
+                "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+                "seg_hilt": {"part": "sword", "layer": "bg_hilt", "mirror_segment": None},
+                "seg_blade": {"part": "sword", "layer": "fg_blade", "mirror_segment": None},
+            },
+        }),
+        encoding="utf-8",
+    )
+    anat = load_anatomy(str(ws / "anatomy.json"), workspace_root=ws)
+    lspec = load_layers(str(ws / "layers.json"), workspace_root=ws, anatomy_spec=anat)
+    mold_spec = validate_mold_spec(
+        {
+            "schema": MOLD_SCHEMA,
+            "mode": "master_cage25d",
+            "rig": {
+                "bones": {
+                    "sword": {
+                        "rest_xy": [6.0, 11.0],
+                        "length_px": 9.0,
+                        "part": "sword",
+                        "layer": "fg_blade",
+                        "kind": "rigid_prop",
+                    }
+                }
+            },
+            "keyframes": {
+                "f0": {"role": "neutral"},
+                "f1": {"bones": {"sword": {"dx": 3.0, "dy": -2.0}}},
+            },
+        },
+        anatomy_spec=anat,
+        layers_spec=lspec,
+    )
+    bps = solve_mold_kinematics(mold_spec, ["f0", "f1"], canvas_size=(24, 24))
+    st0 = init_m2_frame0(lspec)
+    st1 = evaluate_mode_m_frame(st0, st0, lspec, bps[1], mold_spec)
+    assert st1.transforms["sword"].tx == 3
+    assert st1.transforms["sword"].ty == -2
+    assert st1.rigid["sword"] is True
+
+
+def test_synthesize_mold_normals_excludes_vfx_segments_from_part_dome_mask(tmp_path: Path):
+    """Minor #5: ephemeral VFX segment pixels on a non-VFX part layer do not distort part dome normals."""
+    h, w = 24, 24
+    c = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    p = np.full((h, w), PART_NONE, dtype=np.int16)
+    s = np.full((h, w), SEG_NONE, dtype=np.int16)
+    c[8:16, 8:16] = 2
+    p[8:16, 8:16] = 0
+    s[8:16, 8:16] = 0
+    c[20, 20] = 3
+    p[20, 20] = 1
+    s[20, 20] = 1
+
+    ws = tmp_path / "ws_vfx_norm"
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()
+    Grid(c, PALETTE).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["torso", "vfx"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_torso", "seg_vfx"])
+    (ws / "anatomy.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-anatomy/1",
+            "master": "master.pgrid",
+            "parts_grid": "master.parts",
+            "handedness": "character",
+            "parts": {
+                "torso": {"parent": None, "topology": "single", "connectivity": 8},
+                "vfx": {"parent": None, "topology": "single", "connectivity": 8, "ephemeral_vfx": True},
+            },
+            "joints": {},
+        }),
+        encoding="utf-8",
+    )
+    (ws / "layers.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-layers/1",
+            "anatomy": "anatomy.json",
+            "flip_x_policy": "forbidden",
+            "segments_grid": "master.segments",
+            "layers": [
+                {"id": "body", "name": "Body", "z": 20, "visible": True, "opacity": 255},
+                {"id": "vfx_fx", "name": "VFX", "z": 30, "visible": True, "opacity": 255},
+            ],
+            "segments": {
+                "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+                "seg_vfx": {"part": "vfx", "layer": "vfx_fx", "mirror_segment": None, "ephemeral_vfx": True},
+            },
+        }),
+        encoding="utf-8",
+    )
+    anat = load_anatomy(str(ws / "anatomy.json"), workspace_root=ws)
+    lspec = load_layers(str(ws / "layers.json"), workspace_root=ws, anatomy_spec=anat)
+    st = init_m2_frame0(lspec)
+    # Stamp an ephemeral VFX segment smear onto layer 'body' tagged to part 0 adjacent to torso
+    st.layer_colors["body"][8:16, 16:20] = 3
+    st.layer_parts["body"][8:16, 16:20] = 0
+    st.layer_segments["body"][8:16, 16:20] = lspec.segments["seg_vfx"].index
+    st.recompute_composite(lspec)
+    bp = MoldFrameBlueprint(
+        frame_id="f0",
+        role="neutral",
+        landmarks_2d={},
+        landmarks_3d={},
+        spine_curve_2d=[],
+        spine_flex_deg=0.0,
+        layer_z_override={},
+        part_transforms={},
+        part_velocities_2d={},
+        smear_masks={},
+        analytic_normals=None,
+    )
+    n_with_vfx = synthesize_mold_normals(st, lspec, bp)
+    # Remove VFX pixels and synthesize again; non-VFX torso normals must match identically
+    st_clean = init_m2_frame0(lspec)
+    st_clean.layer_colors["body"][8:16, 16:20] = TRANSPARENT
+    st_clean.layer_parts["body"][8:16, 16:20] = PART_NONE
+    st_clean.layer_segments["body"][8:16, 16:20] = SEG_NONE
+    st_clean.recompute_composite(lspec)
+    n_clean = synthesize_mold_normals(st_clean, lspec, bp)
+    np.testing.assert_allclose(n_with_vfx[8:16, 8:16], n_clean[8:16, 8:16], atol=1e-5)
+    assert bool((n_with_vfx[8:16, 16:20] == (0.0, 0.0, 1.0)).all())

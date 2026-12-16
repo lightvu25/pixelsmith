@@ -27,6 +27,7 @@ from .anatomy import (
     connected_components_mask,
     inherit_m1_state,
     init_m1_frame0,
+    is_symlink_or_junction,
     load_parts_grid,
 )
 from .grid import TRANSPARENT, Grid, load_grid
@@ -2017,10 +2018,14 @@ def evaluate_motion_pipeline(
                             code="invalid-spec-field",
                         )
                 bp = mold_blueprints[idx_f]
-                if getattr(fs, "layer_z_override", None) is not None:
-                    merged_bp_z = dict(bp.layer_z_override or {})
-                    merged_bp_z.update(fs.layer_z_override)
-                    bp.layer_z_override = merged_bp_z
+                fs_lzo_bp = getattr(fs, "layer_z_override", None)
+                if fs_lzo_bp is not None:
+                    if fs_lzo_bp:
+                        merged_bp_z = dict(bp.layer_z_override or {})
+                        merged_bp_z.update(fs_lzo_bp)
+                        bp.layer_z_override = merged_bp_z
+                    else:
+                        bp.layer_z_override = {}
                 if idx_f == 0:
                     has_f0_mold = any(
                         not _is_identity_transform(xf) for xf in bp.part_transforms.values()
@@ -2110,10 +2115,14 @@ def evaluate_motion_pipeline(
                     }
                     changed += m2r.changed_pixels
                     empty = m2r.commands == 0
-            if getattr(fs, "layer_z_override", None) is not None:
-                merged_z = dict(cur_st.layer_z_override or {})
-                merged_z.update(fs.layer_z_override)
-                cur_st.layer_z_override = merged_z
+            fs_lzo = getattr(fs, "layer_z_override", None)
+            if fs_lzo is not None:
+                if mold_blueprints is None or not fs_lzo:
+                    cur_st.layer_z_override = dict(fs_lzo) or None
+                else:
+                    merged_z = dict(cur_st.layer_z_override or {})
+                    merged_z.update(fs_lzo)
+                    cur_st.layer_z_override = merged_z or None
                 cur_st.recompute_composite(lspec)
                 if cur_st.layer_lineage is not None:
                     cur_st.lineage = compute_m2_composite_lineage(
@@ -3259,7 +3268,7 @@ def evaluate_motion_pipeline(
             for base_d in (getattr(spec, "sprite_root", None), getattr(spec, "dir", None)):
                 if base_d is not None:
                     vp_cand = Path(base_d) / "visual_plan.json"
-                    if vp_cand.is_file():
+                    if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
                         try:
                             eff_vp = _json.loads(vp_cand.read_text(encoding="utf-8"))
                             break

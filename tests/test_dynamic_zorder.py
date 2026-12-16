@@ -981,3 +981,269 @@ def test_static_z_order_omits_z_order_field_backward_compatible(tmp_path: Path):
     for fi, rf in enumerate(frames):
         assert _rgba_diff_arr(doc_rgba.composite_rgba[fi], rf.grid.to_image(1)) == 0
         np.testing.assert_array_equal(doc_idx.composite_grids[fi].data, rf.grid.data)
+
+
+# ---------------------------------------------------------------------------
+# 6. Regression Tests: Empty {} Reset, UNDERPAINT_REVEAL Ref-Z, Equal-Z Ties
+# ---------------------------------------------------------------------------
+
+
+def test_empty_layer_z_override_resets_inherited_override_across_all_pipelines(tmp_path: Path):
+    """Important #1 & Issue #2: f1 override -> f2 base='f1' with {} clears back to None across M2, motion_ops, and replay."""
+    # A. Non-motion M2 pipeline (_resolve_frames_m2 + verify_isolated_layer_replay + build/manifest/aseprite)
+    ws = _copy_player_rigged_ws(tmp_path, "reset_m2")
+    anim_dir = ws / "anims" / "zreset"
+    anim_dir.mkdir(parents=True)
+    (anim_dir / "f1.patch").write_text("move_part scarf by 16,0 --self-only\n", encoding="utf-8")
+    spec_obj = {
+        "name": "zreset",
+        "master": "../../master.pgrid",
+        "anatomy": "../../anatomy.json",
+        "layers": "../../layers.json",
+        "loop": False,
+        "anchor": "bottom",
+        "ppu": 32,
+        "pivot": "bottom",
+        "style": "sketch",
+        "frames": [
+            {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+            {
+                "id": "f1",
+                "base": "f0",
+                "patch": "f1.patch",
+                "layer_z_override": {"bg_scarf_arm": 50},
+                "duration_ms": 100,
+                "kind": "key",
+            },
+            {
+                "id": "f2",
+                "base": "f1",
+                "layer_z_override": {},
+                "duration_ms": 100,
+                "kind": "key",
+            },
+        ],
+    }
+    sp_p = anim_dir / "spec.json"
+    sp_p.write_text(json.dumps(spec_obj, indent=2), encoding="utf-8")
+
+    out_dir = ws / "out_zreset"
+    summary, spec, frames, _ = anim_mod.build_with_resolved(
+        str(sp_p),
+        out_dir=str(out_dir),
+        workspace_root=str(ws),
+        trace_enabled=True,
+        aseprite=True,
+    )
+    rf0, rf1, rf2 = frames
+    lspec = spec.layers_spec
+    assert lspec is not None
+    assert rf1.m2_state.layer_z_override == {"bg_scarf_arm": 50}
+    assert rf2.m2_state.layer_z_override is None
+
+    # f2 composite matches static Z (higher base Z body/fg_weapon_arm win on overlap)
+    expected_static_f2 = compute_composite_stack(
+        rf2.m2_state.layer_colors, rf2.m2_state.layer_parts, lspec, z_override=None
+    )
+    np.testing.assert_array_equal(rf2.grid.data, expected_static_f2.comp_color)
+    assert not np.array_equal(rf2.grid.data, rf1.grid.data)
+
+    # Tier-1 QA passes with 0 layer-composite-mismatch and manifest/aseprite stay static on f2
+    vp = json.loads((ws / "visual_plan.json").read_text(encoding="utf-8"))
+    _, op_table = anim_mod.resolve_frames_with_trace(spec)
+    qa_rep = evaluate_anim_qa(spec, frames, op_table=op_table, visual_plan=vp)
+    assert qa_rep["tier1_invariants"]["state"] == "PASS"
+    assert not any(f.get("code") == "layer-composite-mismatch" for f in qa_rep["findings"])
+
+    manifest = json.loads(Path(summary["files"]["manifest"]).read_text(encoding="utf-8"))
+    assert "z_order" not in manifest["frames"][0]
+    assert manifest["frames"][1]["z_order"] == ["body", "fg_weapon_arm", "bg_scarf_arm"]
+    assert "z_order" not in manifest["frames"][2]
+
+    cel_zs = _extract_cel_z_indices(Path(summary["files"]["aseprite"]).read_bytes())
+    assert all(cz == 0 for _li, cz in cel_zs[2])
+
+    # Non-motion --hide-layer replay clears f2 override back to None and matches static composite
+    iso_states, replay_findings = verify_isolated_layer_replay(spec, frames, hide_layers=["fg_weapon_arm"])
+    assert replay_findings == []
+    assert iso_states[1].layer_z_override == {"bg_scarf_arm": 50}
+    assert iso_states[2].layer_z_override is None
+    expected_iso2 = compute_composite_stack(
+        iso_states[2].layer_colors, iso_states[2].layer_parts, lspec, z_override=None
+    )
+    np.testing.assert_array_equal(iso_states[2].grid.data, expected_iso2.comp_color)
+
+    # B. Motion pipeline (evaluate_motion_pipeline + override_patch): {} resets AND non-empty replaces when mold_spec is None
+    ws_mo = _copy_player_rigged_ws(tmp_path, "reset_motion_ops")
+    ad_mo = ws_mo / "anims" / "mo_reset"
+    ad_mo.mkdir(parents=True)
+    (ad_mo / "f1.patch").write_text("move_part scarf by 16,0 --self-only\n", encoding="utf-8")
+    (ad_mo / "ov.patch").write_text("# empty pass-3 override\n", encoding="utf-8")
+    sp_mo_p = ad_mo / "spec.json"
+    sp_mo_p.write_text(
+        json.dumps(
+            {
+                "name": "mo_reset",
+                "master": "../../master.pgrid",
+                "anatomy": "../../anatomy.json",
+                "layers": "../../layers.json",
+                "loop": False,
+                "frames": [
+                    {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+                    {
+                        "id": "f1",
+                        "base": "f0",
+                        "patch": "f1.patch",
+                        "override_patch": "ov.patch",
+                        "layer_z_override": {"bg_scarf_arm": 50},
+                        "duration_ms": 100,
+                        "kind": "key",
+                    },
+                    {
+                        "id": "f2",
+                        "base": "f1",
+                        "layer_z_override": {"body": 45},
+                        "duration_ms": 100,
+                        "kind": "key",
+                    },
+                    {
+                        "id": "f3",
+                        "base": "f2",
+                        "override_patch": "ov.patch",
+                        "layer_z_override": {},
+                        "duration_ms": 100,
+                        "kind": "key",
+                    },
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    sp_mo = anim_mod.load_spec(str(sp_mo_p), workspace_root=str(ws_mo))
+    fr_mo, ops_mo = anim_mod.resolve_frames_with_trace(sp_mo)
+    assert fr_mo[1].m2_state.layer_z_override == {"bg_scarf_arm": 50}
+    # When mold_spec is None, f2 replaces inherited override rather than merging stale bg_scarf_arm
+    assert fr_mo[2].m2_state.layer_z_override == {"body": 45}
+    # f3 with {} clears back to None and recomputes static composite
+    assert fr_mo[3].m2_state.layer_z_override is None
+    exp_mo3 = compute_composite_stack(
+        fr_mo[3].m2_state.layer_colors, fr_mo[3].m2_state.layer_parts, sp_mo.layers_spec, z_override=None
+    )
+    np.testing.assert_array_equal(fr_mo[3].grid.data, exp_mo3.comp_color)
+    qa_mo = evaluate_anim_qa(sp_mo, fr_mo, op_table=ops_mo)
+    assert qa_mo["tier1_invariants"]["state"] == "PASS"
+    assert not any(f.get("code") == "layer-composite-mismatch" for f in qa_mo["findings"])
+
+    iso_mo, rep_mo = verify_isolated_layer_replay(sp_mo, fr_mo, hide_layers=["fg_weapon_arm"])
+    assert rep_mo == []
+    assert iso_mo[2].layer_z_override == {"body": 45}
+    assert iso_mo[3].layer_z_override is None
+
+
+def test_compute_m2_composite_lineage_dynamic_z_reference_frame_comparison(tmp_path: Path):
+    """Issue #1: UNDERPAINT_REVEAL compares cur_li vs ref_li in reference frame Z, not cur_z_by_idx[cur_li]."""
+    from pixelsmith.provenance import PixelLineageLayer
+
+    _ws, lspec = _make_micro_z_shield_ws(tmp_path, "refz_ws")
+    # (a) limbs_back (z=10) behind body_l (z=20) on f0; both shift upward on cur (35 < 40) while body_l vacates (2, 2)
+    f0_st = init_m2_frame0(lspec)
+    f0_st.layer_colors["limbs_back"][2, 2] = 1
+    f0_st.layer_parts["limbs_back"][2, 2] = 1
+    f0_st.layer_segments["limbs_back"][2, 2] = lspec.segments["seg_back"].index
+    f0_st.recompute_composite(lspec)
+
+    cur_a = inherit_m2_state(f0_st, "f0", lspec)
+    cur_a.layer_colors["body_l"][2, 2] = TRANSPARENT
+    cur_a.layer_parts["body_l"][2, 2] = -1
+    cur_a.layer_segments["body_l"][2, 2] = -1
+    cur_a.layer_z_override = {"limbs_back": 35, "body_l": 40}
+    cur_a.recompute_composite(lspec)
+
+    llin_a = {
+        ld.id: PixelLineageLayer.init_master(f0_st.layer_colors[ld.id], part_grid=f0_st.layer_parts[ld.id], layer_idx=ld.index)
+        for ld in lspec.layers
+    }
+    llin_a["body_l"].op_id_grid[2, 2] = np.uint32(7)
+    comp_a = compute_m2_composite_lineage(
+        llin_a,
+        cur_a.stack,
+        lspec,
+        f0_stack=f0_st.stack,
+        z_override=cur_a.layer_z_override,
+        ref_z_override=None,
+    )
+    assert int(comp_a.lineage_class[2, 2]) == LINEAGE_UNDERPAINT_REVEAL
+
+    # (b) limbs_back starts IN FRONT of limbs_front on f0 (40 > 30, offset at (2, 1)), then moves onto (2, 2) at z=10 < 30
+    f0_b = init_m2_frame0(lspec)
+    f0_b.layer_colors["limbs_front"][2, 2] = 2
+    f0_b.layer_parts["limbs_front"][2, 2] = 2
+    f0_b.layer_segments["limbs_front"][2, 2] = lspec.segments["seg_front"].index
+    f0_b.layer_colors["limbs_back"][2, 1] = 1
+    f0_b.layer_parts["limbs_back"][2, 1] = 1
+    f0_b.layer_segments["limbs_back"][2, 1] = lspec.segments["seg_back"].index
+    f0_b.layer_z_override = {"limbs_back": 40}
+    f0_b.recompute_composite(lspec)
+
+    cur_b = inherit_m2_state(f0_b, "f0", lspec)
+    # Clear body_l and limbs_front at (2, 2), displace limbs_back from (1, 2) onto (2, 2) at z=10
+    for lid in ("body_l", "limbs_front"):
+        cur_b.layer_colors[lid][2, 2] = TRANSPARENT
+        cur_b.layer_parts[lid][2, 2] = -1
+        cur_b.layer_segments[lid][2, 2] = -1
+    cur_b.layer_colors["limbs_back"][2, 1] = TRANSPARENT
+    cur_b.layer_parts["limbs_back"][2, 1] = -1
+    cur_b.layer_colors["limbs_back"][2, 2] = 1
+    cur_b.layer_parts["limbs_back"][2, 2] = 1
+    cur_b.layer_z_override = {"limbs_back": 10}
+    cur_b.recompute_composite(lspec)
+
+    llin_b = {
+        ld.id: PixelLineageLayer.init_master(f0_b.layer_colors[ld.id], part_grid=f0_b.layer_parts[ld.id], layer_idx=ld.index)
+        for ld in lspec.layers
+    }
+    llin_b["limbs_back"].apply_move_cells([(1, 2)], 1, 0, op_id=8)
+    comp_b = compute_m2_composite_lineage(
+        llin_b,
+        cur_b.stack,
+        lspec,
+        f0_stack=f0_b.stack,
+        z_override=cur_b.layer_z_override,
+        ref_z_override=f0_b.layer_z_override,
+    )
+    assert int(comp_b.lineage_class[2, 2]) != LINEAGE_UNDERPAINT_REVEAL
+
+
+def test_shielding_predicates_equal_z_tie_breaking_matches_composite_stack(tmp_path: Path):
+    """Issue #10: blocked_between, foreign_between, pair_contact_unshielded, and components_g_k tie-break by (_eff_z, index)."""
+    _ws, lspec = _make_micro_z_shield_ws(tmp_path, "tie_shield")
+    st = init_m2_frame0(lspec)
+    # Place limbs_back (idx=0, base z=10) and limbs_front (idx=2, base z=30) overlapping body_l (idx=1, base z=20) at (2, 2)
+    st.layer_colors["limbs_back"][2, 2] = 1
+    st.layer_parts["limbs_back"][2, 2] = 1
+    st.layer_segments["limbs_back"][2, 2] = lspec.segments["seg_back"].index
+    st.layer_colors["limbs_front"][2, 2] = 2
+    st.layer_parts["limbs_front"][2, 2] = 2
+    st.layer_segments["limbs_front"][2, 2] = lspec.segments["seg_front"].index
+
+    # Override limbs_back to tie body_l at z=20: (20, 0) < (20, 1) < (30, 2) -> body_l STILL sits strictly between!
+    z_tie = {"limbs_back": 20}
+    assert blocked_between(2, 2, 20, 30, 1, st.layer_colors, st.layer_parts, lspec, z_override=z_tie, idx1=0, idx2=2) is True
+    assert foreign_between(2, 2, 20, 30, 1, 2, st.layer_colors, st.layer_parts, lspec, z_override=z_tie, idx_lo=0, idx_hi=2) is True
+    assert pair_contact_unshielded("limbs_back", (2, 2), "limbs_front", (2, 2), 1, 2, 4, st.layer_colors, st.layer_parts, lspec, z_override=z_tie) is False
+    comps_tie = components_g_k(
+        [("limbs_back", 2, 2), ("limbs_front", 2, 2)],
+        1,
+        4,
+        st.layer_colors,
+        st.layer_parts,
+        lspec,
+        z_override=z_tie,
+    )
+    assert len(comps_tie) == 2
+
+    # All three tied at z=20: (20, 0) < (20, 1) < (20, 2) -> body_l STILL sits strictly between!
+    z_all20 = {"limbs_back": 20, "limbs_front": 20}
+    assert pair_contact_unshielded("limbs_back", (2, 2), "limbs_front", (2, 2), 1, 2, 4, st.layer_colors, st.layer_parts, lspec, z_override=z_all20) is False
+    assert len(components_g_k([("limbs_back", 2, 2), ("limbs_front", 2, 2)], 1, 4, st.layer_colors, st.layer_parts, lspec, z_override=z_all20)) == 2

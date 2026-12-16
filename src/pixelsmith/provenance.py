@@ -589,7 +589,7 @@ def compute_m2_composite_lineage(
         for py, px in zip(ys.tolist(), xs.tolist()):
             cur_li = int(top_idx[py, px])
             ref_li = int(ref_stack.top_layer_idx[py, px])
-            if (int(cur_z_by_idx[cur_li]), cur_li) < (int(ref_z_by_idx[ref_li]), ref_li) and (
+            if (int(ref_z_by_idx[cur_li]), cur_li) < (int(ref_z_by_idx[ref_li]), ref_li) and (
                 int(cur_z_by_idx[cur_li]),
                 cur_li,
             ) < (int(cur_z_by_idx[ref_li]), ref_li):

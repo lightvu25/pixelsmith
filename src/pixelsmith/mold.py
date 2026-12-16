@@ -249,7 +249,7 @@ def _validate_bones_rig(
     for bid, b_raw in raw_bones.items():
         if not isinstance(bid, str) or not bid.strip():
             raise MoldError(f"invalid-field-type: bone id {bid!r} must be a non-empty string", code="invalid-field-type")
-        if bid in SPINE_ANCHORS:
+        if bid == "spine" or bid in SPINE_ANCHORS:
             raise MoldError(f"invalid-spec-field: bone id {bid!r} collides with reserved spine anchor", code="invalid-spec-field")
         ctx = f"rig.bones.{bid}"
         bobj = check_closed_keys(b_raw, set(), _BONE_OPT, ctx, err_cls=MoldError)
@@ -936,8 +936,11 @@ def _resolve_layer_z_overrides(
     """Compute non-colliding per-frame layer Z overrides from 3D bone depth and explicit keyframe overrides."""
     out: Dict[str, int] = {}
     used_zs: Dict[str, int] = {lid: int(z) for lid, z in layer_base_z.items()}
+    used_zs.update({str(lid): int(zval) for lid, zval in explicit_z_overrides.items()})
 
     for lid, samples in layer_z_candidates.items():
+        if lid in explicit_z_overrides:
+            continue
         # Filter to bones whose effective Z crossed or moved significantly from rest_z
         active = [
             (z_eff, rest_z)
@@ -1230,6 +1233,7 @@ def _solve_bone_frame(
     final_tip_xy: Optional[Tuple[float, float]] = None
     tip_z = pivot_z
     tip_rot_deg = total_in_plane_deg
+    upper_rot_deg = total_in_plane_deg
     elbow_xy: Optional[Tuple[float, float]] = None
     ik_result: Optional[Dict[str, Any]] = None
     span_2d_px: Optional[float] = None
@@ -1259,12 +1263,14 @@ def _solve_bone_frame(
             final_tip_xy = ik_res["solved_target"]
             if elbow_xy is not None and final_tip_xy is not None:
                 forearm_ang = math.degrees(math.atan2(final_tip_xy[1] - elbow_xy[1], final_tip_xy[0] - elbow_xy[0]))
+                upper_ang = math.degrees(math.atan2(elbow_xy[1] - pivot_final[1], elbow_xy[0] - pivot_final[0]))
                 rest_ang = (
                     math.degrees(math.atan2(v_rest_limb[1], v_rest_limb[0]))
                     if math.hypot(v_rest_limb[0], v_rest_limb[1]) > 1e-9
                     else 0.0
                 )
                 tip_rot_deg = _wrap_deg(forearm_ang - rest_ang)
+                upper_rot_deg = _wrap_deg(upper_ang - rest_ang)
                 span_2d_px = math.hypot(final_tip_xy[0] - pivot_final[0], final_tip_xy[1] - pivot_final[1])
         else:
             v_rot = _rotate_vec_2d((v_rest_limb[0] * b_sx, v_rest_limb[1] * b_sy), total_in_plane_deg)
@@ -1376,8 +1382,10 @@ def _solve_bone_frame(
         "pivot_z": pivot_z,
         "rest_tip_xy": rest_tip_xy,
         "final_tip_xy": final_tip_xy,
+        "elbow_xy": elbow_xy,
         "tip_z": tip_z,
         "total_rot_deg": total_in_plane_deg,
+        "upper_rot_deg": upper_rot_deg,
         "tip_rot_deg": tip_rot_deg,
         "yaw_deg": b_yaw,
         "pitch_deg": b_pitch,
@@ -1430,9 +1438,9 @@ def _transform_named_landmarks(
             lm_z = s_st["z"] + lz
         else:
             bst = bone_states[bref]
-            rel_x = (lxy[0] - bst["rest_xy"][0]) * bst["scale_x"]
-            rel_y = (lxy[1] - bst["rest_xy"][1]) * bst["scale_y"]
             if bst["kind"] == "rigid_prop":
+                rel_x = (lxy[0] - bst["rest_xy"][0]) * bst["scale_x"]
+                rel_y = (lxy[1] - bst["rest_xy"][1]) * bst["scale_y"]
                 vx, vy, vz = _rotate_vec_3d(
                     (rel_x, rel_y, lz),
                     yaw_deg=bst["yaw_deg"],
@@ -1442,10 +1450,31 @@ def _transform_named_landmarks(
                 lm_final = (bst["final_xy"][0] + vx, bst["final_xy"][1] + vy)
                 lm_z = bst["pivot_z"] + vz
             else:
-                rx, ry = _rotate_vec_2d((rel_x, rel_y), bst["total_rot_deg"])
+                b_rest = bst["rest_xy"]
+                b_tip_rest = bst.get("rest_tip_xy")
+                use_tip_anchor = (
+                    b_tip_rest is not None
+                    and bst.get("final_tip_xy") is not None
+                    and math.hypot(lxy[0] - b_tip_rest[0], lxy[1] - b_tip_rest[1])
+                    <= math.hypot(lxy[0] - b_rest[0], lxy[1] - b_rest[1]) + 1e-6
+                )
+                if use_tip_anchor:
+                    assert b_tip_rest is not None
+                    anchor_ref_rest = b_tip_rest
+                    anchor_ref_final = bst["final_tip_xy"]
+                    b_rot_eff = float(bst["tip_rot_deg"])
+                    base_z = float(bst["tip_z"])
+                else:
+                    anchor_ref_rest = b_rest
+                    anchor_ref_final = bst["final_xy"]
+                    b_rot_eff = float(bst.get("upper_rot_deg", bst["total_rot_deg"]))
+                    base_z = float(bst["pivot_z"])
+                rel_x = (lxy[0] - anchor_ref_rest[0]) * bst["scale_x"]
+                rel_y = (lxy[1] - anchor_ref_rest[1]) * bst["scale_y"]
+                rx, ry = _rotate_vec_2d((rel_x, rel_y), b_rot_eff)
                 rel_eff = _apply_linear_2x2(bst["eff_m"], (rx, ry))
-                lm_final = (bst["final_xy"][0] + rel_eff[0], bst["final_xy"][1] + rel_eff[1])
-                lm_z = bst["pivot_z"] + lz
+                lm_final = (anchor_ref_final[0] + rel_eff[0], anchor_ref_final[1] + rel_eff[1])
+                lm_z = base_z + lz
         lm2[lm_name] = lm_final
         lm3[lm_name] = (lm_final[0], lm_final[1], lm_z)
     return lm2, lm3
@@ -2138,10 +2167,15 @@ def check_mold_spec(
     prev_st = st0
 
     for fs, bp in zip(sp.frames, bps):
+        fs_lzo = getattr(fs, "layer_z_override", None)
+        if fs_lzo is not None:
+            if fs_lzo:
+                merged_z = dict(bp.layer_z_override or {})
+                merged_z.update(fs_lzo)
+                bp.layer_z_override = merged_z
+            else:
+                bp.layer_z_override = {}
         merged_z = dict(bp.layer_z_override or {})
-        if getattr(fs, "layer_z_override", None):
-            merged_z.update(fs.layer_z_override)
-        bp.layer_z_override = merged_z
         if merged_z:
             eff_order = [ld.id for ld in effective_layer_order_asc(lspec, merged_z, visible_only=False)]
             z_changed = any(int(zv) != int(layer_base_z.get(lid, zv)) for lid, zv in merged_z.items())

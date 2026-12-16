@@ -1471,7 +1471,11 @@ def verify_anatomy_lock(
         except LockError as exc:
             msg = str(exc)
             raise LockError(msg if msg.startswith("lock-invalidated") else f"lock-invalidated: {msg}") from exc
-        if canonical_sha256(mr_p) != mr_sha:
+        try:
+            mr_actual_sha = canonical_sha256(mr_p)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise LockError(f"lock-invalidated: unreadable mold_rig ({exc})") from exc
+        if mr_actual_sha != mr_sha:
             raise LockError(f"lock-invalidated: canonical SHA-256 mismatch on mold_rig {mr_rel}")
 
 

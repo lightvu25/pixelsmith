@@ -1356,7 +1356,7 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
             choreo_p = cand
             choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in all_frames})
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
-    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips, motion_ctx=motion_ctx)
+    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips, choreo=choreo, motion_ctx=motion_ctx)
     if choreo is not None:
         ch_rep = evaluate_choreo_qa(choreo, spec, all_frames, op_table=op_table)
         seen_ch = {

@@ -420,6 +420,79 @@ def _orphan_mask_8conn(data: np.ndarray) -> np.ndarray:
     return op & (~same)
 
 
+def _matched_flat_f0_orphan_coords(
+    g0_data: np.ndarray,
+    g_data: np.ndarray,
+    f0_orph: np.ndarray,
+    cand_pts: Sequence[Tuple[int, int]],
+    *,
+    lin: Optional[Any],
+    anatomy_spec: Optional[Any],
+    consumed_f0: Set[Tuple[int, int]],
+) -> Set[Tuple[int, int]]:
+    """Match translated Frame-0 1px features (e.g. hand-drawn eyes/nose) 1-to-1 on flat clips."""
+    if anatomy_spec is not None or not f0_orph.any() or not cand_pts:
+        return set()
+    h, w = g_data.shape
+    f0_ys, f0_xs = np.nonzero(f0_orph)
+    f0_pts = [
+        (int(rx), int(ry))
+        for ry, rx in zip(f0_ys.tolist(), f0_xs.tolist())
+        if (int(rx), int(ry)) not in consumed_f0
+    ]
+    if not f0_pts or len(f0_pts) > 64 or len(cand_pts) > 64:
+        return set()
+
+    # Keep only Frame-0 orphans embedded in a non-uniform textured feature patch (>=2 neighbor colors)
+    textured_f0: List[Tuple[int, int]] = []
+    for rx, ry in f0_pts:
+        nbr_colors: Set[int] = set()
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                ox, oy = rx + dx, ry + dy
+                nbr_colors.add(int(g0_data[oy, ox]) if (0 <= ox < w and 0 <= oy < h) else -1)
+        if len(nbr_colors) >= 2:
+            textured_f0.append((rx, ry))
+    if not textured_f0:
+        return set()
+
+    pairs: List[Tuple[int, int, int, int, int, int]] = []
+    for px, py in cand_pts:
+        if lin is not None and int(lin.lineage_class[py, px]) == LINEAGE_MASTER_DISPLACED:
+            continue
+        col = int(g_data[py, px])
+        for rx, ry in textured_f0:
+            dx_c = px - rx
+            dy_c = py - ry
+            if abs(dx_c) > 3 or abs(dy_c) > 3 or col != int(g0_data[ry, rx]):
+                continue
+            nbr_matches = 0
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dy == 0 and dx == 0:
+                        continue
+                    nx, ny = px + dx, py + dy
+                    ox, oy = rx + dx, ry + dy
+                    c_cur = int(g_data[ny, nx]) if (0 <= nx < w and 0 <= ny < h) else -1
+                    c_f0 = int(g0_data[oy, ox]) if (0 <= ox < w and 0 <= oy < h) else -1
+                    if c_cur == c_f0:
+                        nbr_matches += 1
+            if nbr_matches >= 6:
+                pairs.append((-nbr_matches, abs(dx_c) + abs(dy_c), py, px, ry, rx))
+
+    pairs.sort()
+    used_cur: Set[Tuple[int, int]] = set()
+    used_f0: Set[Tuple[int, int]] = set()
+    for _, _, py, px, ry, rx in pairs:
+        if (px, py) in used_cur or (rx, ry) in used_f0:
+            continue
+        used_cur.add((px, py))
+        used_f0.add((rx, ry))
+    return used_cur
+
+
 def _intentional_1px_set(
     visual_plan: Optional[Dict[str, Any]],
     *,
@@ -1406,6 +1479,8 @@ def evaluate_anim_qa(
             ys, xs = np.nonzero(cur_orph)
             up_orphs: List[Dict[str, Any]] = []
             part_orphs: List[Tuple[int, int]] = []
+            consumed_f0_orphs: Set[Tuple[int, int]] = set()
+            unmatched_orphs: List[Tuple[int, int]] = []
             for py, px in zip(ys.tolist(), xs.tolist()):
                 if _is_exempt_micro_or_pulse_pixel(
                     px, py, w=w, h=h, exempt_1px=exempt_1px, lin=lin, op_table=op_table
@@ -1419,9 +1494,25 @@ def evaluate_anim_qa(
                     rx, ry = int(lin.root_origin_xy[py, px, 0]), int(lin.root_origin_xy[py, px, 1])
                     if 0 <= rx < w and 0 <= ry < h and bool(f0_orph[ry, rx]):
                         was_f0_orph = True
+                        consumed_f0_orphs.add((rx, ry))
                 elif bool(f0_orph[py, px]) and int(g.data[py, px]) == int(g0.data[py, px]):
                     was_f0_orph = True
+                    consumed_f0_orphs.add((px, py))
                 if was_f0_orph:
+                    continue
+                unmatched_orphs.append((px, py))
+
+            shifted_f0_orphs = _matched_flat_f0_orphan_coords(
+                g0.data,
+                g.data,
+                f0_orph,
+                unmatched_orphs,
+                lin=lin,
+                anatomy_spec=spec.anatomy_spec,
+                consumed_f0=consumed_f0_orphs,
+            )
+            for px, py in unmatched_orphs:
+                if (px, py) in shifted_f0_orphs:
                     continue
 
                 # Check if adjacent (4-conn) to an UNDERPAINT_REVEAL cell
@@ -2138,9 +2229,10 @@ def _evaluate_motion_qa(
 _TORSO_CORE_TOKENS = frozenset({"torso", "trunk", "core", "chest", "pelvis", "spine", "abdomen", "waist"})
 _IDLE_ACTION_TOKENS = frozenset({"idle", "breathe", "breath", "blink", "rest", "stand", "wait", "stoic"})
 _ACTIVE_ACTION_TOKENS = frozenset({
-    "walk", "run", "sprint", "trot", "jump", "leap", "hop", "attack", "slash", "strike", "swipe",
-    "claw", "thrust", "lunge", "punch", "kick", "hurt", "hit", "damage", "death", "die", "fall",
-    "power", "cast", "shoot", "fire", "swing", "dash", "dodge", "roll", "climb", "swim",
+    "walk", "run", "sprint", "trot", "gallop", "jump", "leap", "hop", "attack", "slash", "strike", "swipe",
+    "finisher", "combo", "special", "claw", "thrust", "lunge", "pounce", "slam", "bite", "punch", "kick",
+    "hurt", "hit", "damage", "death", "die", "fall", "power", "cast", "shoot", "fire", "swing", "dash",
+    "dodge", "roll", "climb", "swim",
 })
 
 
@@ -2784,9 +2876,9 @@ def _evaluate_v151_craft_anim_qa(
     anat = spec.anatomy_spec
 
     # Action classification helpers
+    is_idle = _is_idle_action_clip(spec, choreo)
     if choreo is not None:
         ac_low = str(choreo.get("action_class", "")).lower()
-        is_idle = ac_low in ("idle", "stoic_cast")
         is_melee_attack = (
             (ac_low.startswith("attack") or ac_low in ("slash", "claw_swipe"))
             and not any(tok in ac_low for tok in _EXCLUDED_MELEE_TOKENS)
@@ -2795,9 +2887,6 @@ def _evaluate_v151_craft_anim_qa(
         toks_name = set(re.split(r"[_\-\s]+", spec.name.lower()))
         toks_dir = set(re.split(r"[_\-\s]+", spec.dir.name.lower()))
         toks_all = toks_name | toks_dir
-        is_idle = bool(toks_name & _IDLE_ACTION_TOKENS) and not bool(toks_name & _ACTIVE_ACTION_TOKENS)
-        if not (toks_name & (_IDLE_ACTION_TOKENS | _ACTIVE_ACTION_TOKENS)):
-            is_idle = bool(toks_dir & _IDLE_ACTION_TOKENS) and not bool(toks_dir & _ACTIVE_ACTION_TOKENS)
         is_melee_attack = (
             bool(toks_all & {"attack", "slash", "swipe", "claw", "strike"})
             and not bool(toks_all & _EXCLUDED_MELEE_TOKENS)
@@ -3204,35 +3293,36 @@ def _part_has_active_occlusion(
 ) -> bool:
     """Return True if an `anat.occlusions` rule covers `pname` on `rf` with present occluder."""
     fid = rf.spec.id
-    m1 = getattr(rf, "m1_state", None)
+    m2_st = getattr(rf, "m2_state", None)
+    st = m2_st if m2_st is not None else getattr(rf, "m1_state", None)
     for occ in anat.occlusions:
         if complete_only and not occ.complete_occlusion:
             continue
-        occ_part = m1.inv_sigma(occ.part) if m1 is not None else occ.part
+        occ_part = st.inv_sigma(occ.part) if st is not None else occ.part
         if occ_part != pname:
             continue
         if occ.frames != "all" and fid not in occ.frames:
             continue
-        occ_by = m1.inv_sigma(occ.occluded_by) if m1 is not None else occ.occluded_by
+        occ_by = st.inv_sigma(occ.occluded_by) if st is not None else occ.occluded_by
         occ_idx = anat.part_to_idx.get(occ_by)
         if occ_idx is not None and _part_mask_on_resolved_frame(rf, occ_idx, spec).any():
             return True
     return False
 
 
-def _is_rigid_weapon_or_bone_part(
+def _is_weapon_or_rigid_prop(
     pname: str,
     spec: AnimSpec,
     visual_plan: Optional[Dict[str, Any]],
 ) -> bool:
-    """Identify declared rigid weapon/prop or metal/bone parts without false substring collisions."""
+    """Identify rigid weapons/props, metal surfaces, or Mold `rigid_prop` bones."""
     low = pname.lower()
     toks = set(re.split(r"[_\-\s]+", low))
     if toks & _ERA1_WEAPON_NAME_TOKENS:
         return True
     if any(sub in tok for tok in toks for sub in _ERA1_WEAPON_SUFFIX_SUBSTRS):
         return True
-    if _part_surface_class(pname, visual_plan) in _ERA1_WEAPON_RIGID_SURFACE_CLASSES:
+    if _part_surface_class(pname, visual_plan) == "metal":
         return True
     mold = getattr(spec, "mold_spec", None)
     if mold is not None:
@@ -3252,6 +3342,17 @@ def _is_rigid_weapon_or_bone_part(
                 if bpart == pname and bkind == "rigid_prop":
                     return True
     return False
+
+
+def _is_rigid_weapon_or_bone_part(
+    pname: str,
+    spec: AnimSpec,
+    visual_plan: Optional[Dict[str, Any]],
+) -> bool:
+    """Identify declared rigid weapon/prop or metal/bone parts without false substring collisions."""
+    if _is_weapon_or_rigid_prop(pname, spec, visual_plan):
+        return True
+    return _part_surface_class(pname, visual_plan) in _ERA1_WEAPON_RIGID_SURFACE_CLASSES
 
 
 def _pca_major_span_px(mask: np.ndarray) -> float:
@@ -3616,6 +3717,7 @@ def _check_era1_weapon_limb_length_drift(
     for pname, pdef in anat.parts.items():
         if pdef.ephemeral_vfx or not _is_rigid_weapon_or_bone_part(pname, spec, visual_plan):
             continue
+        is_weapon_rigid = _is_weapon_or_rigid_prop(pname, spec, visual_plan)
         pidx = anat.part_to_idx[pname]
         m0 = _part_mask_on_resolved_frame(f0, pidx, spec)
         area0 = int(m0.sum())
@@ -3626,7 +3728,8 @@ def _check_era1_weapon_limb_length_drift(
         worst_fid: Optional[str] = None
         worst_span = span0
         for rf in frames[1:]:
-            if getattr(rf.spec, "role", None) == "breakdown_smear":
+            rf_role = getattr(rf.spec, "role", None)
+            if rf_role == "breakdown_smear" or ((not is_weapon_rigid) and rf_role in _DEFORM_FRAME_ROLES):
                 continue
             mk = _part_mask_on_resolved_frame(rf, pidx, spec)
             area_k = int(mk.sum())
@@ -3686,7 +3789,9 @@ def _check_era1_uncontrolled_calm_shimmer(
         return []
     n = len(frames)
     if _is_idle_action_clip(spec, choreo):
-        calm_indices = list(range(n))
+        if n < _ERA1_CALM_SHIMMER_MIN_FRAMES:
+            return []
+        calm_indices = list(range(1, n))
     elif n >= 6:
         deform_adj_blocks: Set[int] = set()
         for idx_k, rf in enumerate(frames):
@@ -3695,12 +3800,11 @@ def _check_era1_uncontrolled_calm_shimmer(
         calm_indices = [
             idx_k
             for idx_k, rf in enumerate(frames)
-            if getattr(rf.spec, "role", None) == "neutral" and idx_k not in deform_adj_blocks
+            if idx_k >= 1 and getattr(rf.spec, "role", None) == "neutral" and idx_k not in deform_adj_blocks
         ]
+        if len(calm_indices) < _ERA1_CALM_SHIMMER_MIN_FRAMES - 1:
+            return []
     else:
-        return []
-
-    if len(calm_indices) < _ERA1_CALM_SHIMMER_MIN_FRAMES:
         return []
 
     from .animlint import _flicker_pixels
@@ -3710,6 +3814,7 @@ def _check_era1_uncontrolled_calm_shimmer(
     exempt_1px = _intentional_1px_set(visual_plan)
     nv_grids = [extract_non_vfx_grid(rf, spec).data for rf in frames]
     shimmer_frames: Set[int] = set()
+    flicker_frames: Set[int] = set()
 
     for f in existing_findings:
         code_f = f.get("code")
@@ -3741,21 +3846,31 @@ def _check_era1_uncontrolled_calm_shimmer(
                 lin=lin_f, op_table=op_table, motion_plan=motion_plan,
             ):
                 shimmer_frames.add(idx_f)
+                if code_f == "flicker":
+                    flicker_frames.add(idx_f)
                 break
 
     shimmer_cnt = len(shimmer_frames)
-    shimmer_ratio = shimmer_cnt / float(len(calm_indices))
+    calm_denom = len(calm_indices)
+    shimmer_ratio = shimmer_cnt / float(calm_denom)
+    interior_calm = [i for i in calm_indices if 1 <= i < n - 1]
+    if flicker_frames and len(interior_calm) >= max(2, len(calm_indices) - 1):
+        fl_ratio = len(flicker_frames) / float(len(interior_calm))
+        if fl_ratio > shimmer_ratio:
+            shimmer_cnt = len(flicker_frames)
+            calm_denom = len(interior_calm)
+            shimmer_ratio = fl_ratio
     if shimmer_ratio < _ERA1_CALM_SHIMMER_FRAME_RATIO_MIN:
         return []
     return [{
         "level": "fail",
         "tier": "tier2_contracts",
         "code": "uncontrolled-calm-shimmer",
-        "calm_frames": len(calm_indices),
+        "calm_frames": calm_denom,
         "shimmer_frames": sorted(frames[i].spec.id for i in shimmer_frames),
         "shimmer_ratio": round(shimmer_ratio, 4),
         "message": (
-            f"{spec.name!r}: uncontrolled calm shimmer affects {shimmer_cnt}/{len(calm_indices)} "
+            f"{spec.name!r}: uncontrolled calm shimmer affects {shimmer_cnt}/{calm_denom} "
             f"calm frame(s) ({shimmer_ratio:.0%} >= 80% outside micro_motion/intentional_1px/ephemeral_vfx)."
         ),
     }]

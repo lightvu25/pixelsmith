@@ -858,6 +858,11 @@ def synthesize_mold_normals(
         for s in lspec.segments.values()
         if s.ephemeral_vfx or anat.parts[s.part].ephemeral_vfx
     ]
+    eph_part_idxs = [
+        anat.part_to_idx[pn]
+        for pn, pd in anat.parts.items()
+        if pd.ephemeral_vfx
+    ]
 
     for ldef in lspec.vis_layers_desc:
         lid = ldef.id
@@ -868,6 +873,11 @@ def synthesize_mold_normals(
         p_arr = st.layer_parts[lid]
         s_arr = st.layer_segments[lid]
         lum_arr = _colors_luminance(c_arr, pal_lum)
+        vfx_mask = np.zeros((h, w), dtype=bool)
+        if eph_seg_idxs:
+            vfx_mask |= np.isin(s_arr, eph_seg_idxs)
+        if eph_part_idxs:
+            vfx_mask |= np.isin(p_arr, eph_part_idxs)
 
         for pidx in np.unique(p_arr[vis_m]).tolist():
             part_vis = vis_m & (p_arr == pidx)
@@ -879,15 +889,15 @@ def synthesize_mold_normals(
                 out[part_vis] = (0.0, 0.0, 1.0)
                 continue
 
-            if eph_seg_idxs:
-                vfx_s = part_vis & np.isin(s_arr, eph_seg_idxs)
+            if vfx_mask.any():
+                vfx_s = part_vis & vfx_mask
                 if vfx_s.any():
                     out[vfx_s] = (0.0, 0.0, 1.0)
                     part_vis = part_vis & (~vfx_s)
                     if not part_vis.any():
                         continue
 
-            pm = ((p_arr == pidx) & (c_arr >= 0)) if pidx >= 0 else (c_arr >= 0)
+            pm = ((p_arr == pidx) & (c_arr >= 0) & (~vfx_mask)) if pidx >= 0 else ((c_arr >= 0) & (~vfx_mask))
             if not pm.any():
                 pm = part_vis
             ys, xs = np.nonzero(pm)
@@ -1108,9 +1118,9 @@ def evaluate_mode_m_frame(
 
     need_lineage = (op_table is not None) or (st0.layer_lineage is not None)
     new_lin: Optional[Dict[str, PixelLineageLayer]] = {} if need_lineage else None
-    src_lin_map: Dict[str, PixelLineageLayer] = {}
     new_rigid = dict(st0.rigid)
     new_transforms = dict(st0.transforms)
+    updated_rigid_parts: Set[str] = set()
 
     for l_idx, ldef in enumerate(lspec.layers):
         lid = ldef.id
@@ -1141,7 +1151,6 @@ def evaluate_mode_m_frame(
                 if (st0.layer_lineage is not None and lid in st0.layer_lineage)
                 else PixelLineageLayer.init_master(c0, part_grid=p0, layer_idx=l_idx)
             )
-            src_lin_map[lid] = src_ll
             ll = src_ll.copy()
         else:
             src_ll = None
@@ -1179,8 +1188,10 @@ def evaluate_mode_m_frame(
                 if any(abs(float(xf.get(k, 0.0))) > 1e-3 for k in ("yaw_deg", "pitch_deg", "roll_deg", "rot_deg")):
                     new_rigid[pname] = False
                 else:
-                    dx_i, dy_i = int(round(float(tr[0]))), int(round(float(tr[1])))
-                    new_transforms[pname] = new_transforms[pname].translate(dx_i, dy_i)
+                    if pname not in updated_rigid_parts:
+                        dx_i, dy_i = int(round(float(tr[0]))), int(round(float(tr[1])))
+                        new_transforms[pname] = new_transforms[pname].translate(dx_i, dy_i)
+                        updated_rigid_parts.add(pname)
                     if res["oob_pixels"] > 0:
                         new_rigid[pname] = False
             else:

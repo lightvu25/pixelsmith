@@ -760,3 +760,72 @@ def test_ik_limb_omitted_tip_xy_uses_total_reach_asymmetric_src_pts_and_tip_anch
     expected_elbow_x = 64.0 + (12.0 / 22.0) * (82.0 - 64.0)
     assert src_asym[1] == pytest.approx([expected_elbow_x, 72.0], abs=1e-5)
     assert src_asym[2] == pytest.approx([82.0, 72.0], abs=1e-5)
+
+
+def test_named_landmarks_on_ik_limb_track_solved_elbow_tip_and_forearm_rotation():
+    """Issue #8: @landmark targets on ik_limb forearm/tip track solved IK final_tip_xy & tip_rot_deg."""
+    raw = {
+        "schema": MOLD_SCHEMA,
+        "mode": "master_cage25d",
+        "rig": {
+            "bones": {
+                "arm_r": {
+                    "rest_xy": [64.0, 72.0],
+                    "tip_xy": [84.0, 72.0],
+                    "kind": "ik_limb",
+                    "upper_length": 12.0,
+                    "lower_length": 8.0,
+                    "bend_sign": 1,
+                }
+            },
+            "landmarks": {
+                "shoulder_pt": {"xy": [64.0, 72.0], "bone": "arm_r"},
+                "bicep_mid": {"xy": [70.0, 72.0], "bone": "arm_r"},
+                "elbow_pt": {"xy": [76.0, 72.0], "bone": "arm_r"},
+                "forearm_mid": {"xy": [80.0, 72.0], "bone": "arm_r"},
+                "wrist_pt": {"xy": [84.0, 72.0], "bone": "arm_r"},
+            },
+        },
+        "keyframes": {
+            "f0": {"role": "neutral"},
+            "f1": {"bones": {"arm_r": {"ik_target_xy": [74.0, 82.0]}}},
+        },
+    }
+    _bp0, bp1 = solve_mold_kinematics(validate_mold_spec(raw), ["f0", "f1"], canvas_size=(128, 128))
+    sh = bp1.landmarks_2d["arm_r"]
+    el = bp1.landmarks_2d["arm_r:elbow"]
+    wr = bp1.landmarks_2d["arm_r:tip"]
+    assert bp1.landmarks_2d["shoulder_pt"] == pytest.approx(sh, abs=1e-5)
+    assert bp1.landmarks_2d["bicep_mid"] == pytest.approx((0.5 * (sh[0] + el[0]), 0.5 * (sh[1] + el[1])), abs=1e-5)
+    assert bp1.landmarks_2d["elbow_pt"] == pytest.approx(el, abs=1e-5)
+    assert bp1.landmarks_2d["forearm_mid"] == pytest.approx((0.5 * (el[0] + wr[0]), 0.5 * (el[1] + wr[1])), abs=1e-5)
+    assert bp1.landmarks_2d["wrist_pt"] == pytest.approx(wr, abs=1e-5)
+
+
+def test_validate_bones_rejects_spine_id_and_resolve_z_avoids_explicit_override_collision():
+    """Minor #7: bone id 'spine' is rejected and _resolve_layer_z_overrides seeds explicit_z_overrides."""
+    from pixelsmith.mold import _resolve_layer_z_overrides
+
+    raw_spine_bone = {
+        "schema": MOLD_SCHEMA,
+        "mode": "master_cage25d",
+        "rig": {
+            "bones": {
+                "spine": {"rest_xy": [32.0, 32.0], "kind": "soft"},
+            }
+        },
+        "keyframes": {"f0": {"role": "neutral"}},
+    }
+    with pytest.raises(MoldError) as exc_sp:
+        validate_mold_spec(raw_spine_bone)
+    assert exc_sp.value.code == "invalid-spec-field"
+
+    # weapon crosses behind torso_z_ref=20 while explicit_z_overrides puts cape at z=10
+    resolved_z = _resolve_layer_z_overrides(
+        layer_z_candidates={"weapon": [(-15.0, 0.0)]},
+        explicit_z_overrides={"cape": 10},
+        layer_base_z={"body": 20, "weapon": 30, "cape": 5},
+        torso_z_ref=20,
+    )
+    assert resolved_z["cape"] == 10
+    assert resolved_z["weapon"] < 20 and resolved_z["weapon"] != 10

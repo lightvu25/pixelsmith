@@ -780,3 +780,113 @@ def test_policy_b_lock_with_mold_rig_preserves_m1_and_non_mold_m2_shared_root_an
 
     hashes_after = compute_build_input_hashes(mold_spec)
     assert hashes_after["mold.json"] != hashes_before["mold.json"]
+
+    # Important #4: malformed mold_rig.json raises LockError (never raw JSONDecodeError)
+    mold_rig_p.write_text("{corrupt mold json", encoding="utf-8")
+    with pytest.raises(LockError) as exc_bad_json:
+        verify_anatomy_lock(str(ws / "anims" / "mold_anim" / "spec.json"), workspace_root=ws)
+    assert "lock-invalidated" in str(exc_bad_json.value)
+
+
+def test_autoload_visual_plan_skips_symlink_or_junction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Important #2: auto-loading visual_plan.json skips symlinked/junctioned files in anim.py and motion_ops.py."""
+    from pixelsmith import anim as anim_pkg_mod, motion_ops as motion_ops_mod
+
+    paths = _make_m2_mold_ws(tmp_path / "ws_sym_vp", with_vfx=False)
+    ws = paths["root"]
+    vp_p = paths["visual_plan"]
+    # Put an invalid/trap visual_plan payload that would either fail or inject custom material if loaded
+    vp_trap = json.loads(vp_p.read_text(encoding="utf-8"))
+    vp_trap["materials"]["tunic"]["surface_class"] = "metal"
+    vp_p.write_text(json.dumps(vp_trap, indent=2), encoding="utf-8")
+
+    (ws / "f1_ov.patch").write_text(
+        "layer body\nground_squash torso factor 0.85 anchor_y 25\n",
+        encoding="utf-8",
+    )
+    sp_p = ws / "spec.json"
+    sp_p.write_text(
+        json.dumps(
+            {
+                "name": "sym_vp",
+                "master": "master.pgrid",
+                "anatomy": "anatomy.json",
+                "layers": "layers.json",
+                "loop": False,
+                "frames": [
+                    {"id": "f0", "base": "master", "kind": "key", "role": "neutral"},
+                    {"id": "f1", "base": "f0", "override_patch": "f1_ov.patch", "kind": "key", "role": "neutral"},
+                ],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    sp = load_spec(str(sp_p), workspace_root=str(ws))
+
+    from pixelsmith import polish2d as polish2d_mod
+
+    orig_anim_sym = anim_pkg_mod.is_symlink_or_junction
+    monkeypatch.setattr(anim_pkg_mod, "is_symlink_or_junction", lambda p: Path(p) == vp_p or orig_anim_sym(p))
+    assert hasattr(motion_ops_mod, "is_symlink_or_junction")
+    orig_mo_sym = motion_ops_mod.is_symlink_or_junction
+    monkeypatch.setattr(motion_ops_mod, "is_symlink_or_junction", lambda p: Path(p) == vp_p or orig_mo_sym(p))
+
+    # Spy on evaluate_motion_pipeline and apply_polish_patch to verify BOTH anim.py and motion_ops.py pass visual_plan=None
+    seen_vp: List[Any] = []
+    seen_polish_vp: List[Any] = []
+    orig_emp = motion_ops_mod.evaluate_motion_pipeline
+    orig_app = polish2d_mod.apply_polish_patch
+
+    def _spy_emp(s, mp, **kw):
+        seen_vp.append(kw.get("visual_plan"))
+        return orig_emp(s, mp, **kw)
+
+    def _spy_app(*args, **kwargs):
+        seen_polish_vp.append(kwargs.get("visual_plan"))
+        return orig_app(*args, **kwargs)
+
+    monkeypatch.setattr(motion_ops_mod, "evaluate_motion_pipeline", _spy_emp)
+    monkeypatch.setattr(polish2d_mod, "apply_polish_patch", _spy_app)
+    frames, _ = anim_pkg_mod.resolve_frames_with_motion_context(sp)
+    assert len(frames) == 2
+    assert seen_vp == [None]
+    assert seen_polish_vp == [None]
+
+    # Direct evaluate_motion_pipeline call with visual_plan=None also ignores symlinked vp_p
+    frames_direct, _ = orig_emp(sp, None, visual_plan=None)
+    assert len(frames_direct) == 2
+    assert seen_polish_vp == [None, None]
+
+
+def test_choreo_review_pack_passes_alt_choreography_to_evaluate_anim_qa(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Trivial Minor (cli.py:1359): --choreography <alt.json> flows to both evaluate_anim_qa and evaluate_choreo_qa."""
+    import shutil
+    from pixelsmith import cli as cli_mod
+
+    ws = tmp_path / "ws_rp_choreo"
+    shutil.copytree(Path(__file__).resolve().parents[1] / "evals" / "corpus" / "held_out_v16" / "defect_era2_rigid_spine_and_detached_smear", ws)
+    (ws / ".git").mkdir(exist_ok=True)
+    alt_choreo = json.loads((ws / "choreography.json").read_text(encoding="utf-8"))
+    alt_choreo["part_roles"]["torso"] = "quiet"
+    alt_p = ws / "alt_choreo.json"
+    alt_p.write_text(json.dumps(alt_choreo, indent=2), encoding="utf-8")
+
+    captured_choreos: List[Any] = []
+    orig_eval_qa = cli_mod.evaluate_anim_qa
+
+    def _spy_qa(*args, **kwargs):
+        captured_choreos.append(kwargs.get("choreo"))
+        return orig_eval_qa(*args, **kwargs)
+
+    monkeypatch.setattr(cli_mod, "evaluate_anim_qa", _spy_qa)
+    rc = cli_main([
+        "choreo", "review-pack", str(ws / "spec.json"),
+        "--workspace-root", str(ws),
+        "--visual-plan", str(ws / "visual_plan.json"),
+        "--choreography", str(alt_p),
+        "-o", str(ws / "rp_out"),
+    ])
+    assert rc == 0
+    assert len(captured_choreos) == 1 and captured_choreos[0] is not None
+    assert captured_choreos[0]["part_roles"]["torso"] == "quiet"

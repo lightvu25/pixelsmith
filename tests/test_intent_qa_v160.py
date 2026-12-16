@@ -846,7 +846,20 @@ def test_weapon_drift_elbow_token_guard_foreshorten_and_single_torso_curve(tmp_p
         assert not any(f["code"] == "rigid-spine-in-dynamic-motion" for f in rep_b["findings"]), rep_b["findings"]
 
 
-@pytest.mark.parametrize("clip_name", ["stoic_golem_attack", "stand_slash", "standing_slash", "idle_to_attack"])
+@pytest.mark.parametrize(
+    "clip_name",
+    [
+        "stoic_golem_attack",
+        "stand_slash",
+        "standing_slash",
+        "idle_to_attack",
+        "stand_slam",
+        "stoic_bite",
+        "idle_to_combo",
+        "stand_finisher",
+        "idle_special",
+    ],
+)
 def test_no_choreo_stoic_or_compound_idle_stand_tokens_cannot_silently_bypass_era2(tmp_path: Path, clip_name: str):
     """Ruling 4 scope guard: token prefixes ('stoic', 'stand', 'idle') without choreography.json must NOT bypass Era-2."""
     import shutil
@@ -895,3 +908,339 @@ def test_no_choreo_stoic_or_compound_idle_stand_tokens_cannot_silently_bypass_er
             (o.get("check") or o.get("key")) == "rigid-spine-in-dynamic-motion"
             for o in rep["overridden_checks"]
         )
+
+
+@pytest.mark.parametrize("clip_name", ["idle_gallop", "stand_pounce"])
+def test_no_choreo_dynamic_non_melee_tokens_cannot_silently_bypass_era2(tmp_path: Path, clip_name: str):
+    """Important #3: gallop & pounce tokens with idle/stand prefix still enforce Era-2 rigid-spine check."""
+    import shutil
+
+    ws = tmp_path / clip_name
+    shutil.copytree(HELD_OUT_V16 / "defect_era2_rigid_spine_and_detached_smear", ws)
+    (ws / ".git").mkdir(exist_ok=True)
+    ch_p = ws / "choreography.json"
+    if ch_p.is_file():
+        ch_p.unlink()
+
+    spec_raw = json.loads((ws / "spec.json").read_text(encoding="utf-8"))
+    spec_raw.pop("choreography", None)
+    spec_raw["name"] = clip_name
+    (ws / "spec.json").write_text(json.dumps(spec_raw, indent=2), encoding="utf-8")
+
+    spec = load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    frames, ops = resolve_frames_with_trace(spec)
+    vp = json.loads((ws / "visual_plan.json").read_text(encoding="utf-8"))
+    rep = evaluate_anim_qa(spec, frames, op_table=ops, visual_plan=vp, choreo=None, strict_anti_stiffness=True)
+    assert any(
+        f["code"] == "rigid-spine-in-dynamic-motion" and f["tier"] == "tier2_contracts" and f["level"] == "fail"
+        for f in rep["findings"]
+    ), f"{clip_name} bypassed Era-2 rigid-spine check: {rep['findings']}"
+
+
+def test_bone_classed_organic_limb_exempt_on_impact_squash_and_checked_on_contact(tmp_path: Path):
+    """Issue #3: organic leg_r (surface_class='bone') stretched on impact_squash passes, while contact/neutral catches drift."""
+    ws = tmp_path / "ws_bone_limb"
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    c = np.full((32, 32), TRANSPARENT, dtype=np.int16)
+    p = np.full((32, 32), PART_NONE, dtype=np.int16)
+    s = np.full((32, 32), -1, dtype=np.int16)
+    c[6:16, 10:18] = 9
+    p[6:16, 10:18] = 0
+    s[6:16, 10:18] = 0
+    # leg_r: 8px tall x 3px wide (y=16..24, x=13..16)
+    c[16:24, 13:16] = 12
+    p[16:24, 13:16] = 1
+    s[16:24, 13:16] = 1
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["torso", "leg_r"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_torso", "seg_leg_r"])
+    (ws / "anatomy.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-anatomy/1",
+            "master": "master.pgrid",
+            "parts_grid": "master.parts",
+            "handedness": "character",
+            "parts": {
+                "torso": {"parent": None, "topology": "single", "connectivity": 8},
+                "leg_r": {"parent": "torso", "topology": "single", "connectivity": 8, "area_tolerance": 0.8},
+            },
+            "joints": {"j_leg": {"child": "leg_r", "connectivity": 4, "min_contact_edges": 2}},
+        }, indent=2),
+        encoding="utf-8",
+    )
+    (ws / "layers.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-layers/1",
+            "anatomy": "anatomy.json",
+            "flip_x_policy": "forbidden",
+            "segments_grid": "master.segments",
+            "layers": [{"id": "body", "name": "Body", "z": 20, "visible": True, "opacity": 255}],
+            "segments": {
+                "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+                "seg_leg_r": {"part": "leg_r", "layer": "body", "mirror_segment": None},
+            },
+        }, indent=2),
+        encoding="utf-8",
+    )
+    vp = {
+        "schema": "pixelsmith-visual-plan/1",
+        "intent": {"subject": "skeleton limb", "role": "npc", "viewing_scale": "1x", "canvas": [32, 32]},
+        "materials": {
+            "armor": {"palette_chars": ["9"], "surface_class": "cloth", "assigned_parts": ["torso"]},
+            "skel_bone": {"palette_chars": ["c"], "surface_class": "bone", "assigned_parts": ["leg_r"]},
+        },
+    }
+    (ws / "visual_plan.json").write_text(json.dumps(vp, indent=2), encoding="utf-8")
+    # Stretch leg_r from 8px to 12px (+50% > 25% cap)
+    (ws / "stretch.patch").write_text(
+        "layer body\ndeform_clear 13,16,3,8 segment seg_leg_r\nown leg_r\nfill 13,16,3,12 c --deform\n",
+        encoding="utf-8",
+    )
+
+    # 1. On role="impact_squash" (and "overshoot"), organic bone limb is exempt from weapon-limb-length-drift
+    (ws / "spec.json").write_text(
+        json.dumps({
+            "name": "skel_squash",
+            "master": "master.pgrid",
+            "anatomy": "anatomy.json",
+            "layers": "layers.json",
+            "loop": False,
+            "anchor": "none",
+            "style": "smooth",
+            "frames": [
+                {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "role": "neutral"},
+                {"id": "f1", "base": "f0", "patch": "stretch.patch", "duration_ms": 100, "kind": "key", "role": "impact_squash"},
+                {"id": "f2", "base": "f0", "patch": "stretch.patch", "duration_ms": 100, "kind": "key", "role": "overshoot"},
+            ],
+        }, indent=2),
+        encoding="utf-8",
+    )
+    sp_ok = load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    fr_ok, ops_ok = resolve_frames_with_trace(sp_ok)
+    rep_ok = evaluate_anim_qa(sp_ok, fr_ok, op_table=ops_ok, visual_plan=vp)
+    assert not any(f["code"] == "weapon-limb-length-drift" for f in rep_ok["findings"]), rep_ok["findings"]
+
+    # 2. On a non-deform contact/neutral frame (role="neutral" with choreo beat phase="contact"), drift IS caught
+    choreo_c = {
+        "schema": "pixelsmith-choreography/1",
+        "spec": "spec_bad.json",
+        "anatomy": "anatomy.json",
+        "layers": "layers.json",
+        "visual_plan": "visual_plan.json",
+        "action_class": "walk",
+        "motion_mode": "hybrid_discrete",
+        "beats": [
+            {"frame_id": "f0", "phase": "neutral"},
+            {"frame_id": "f1", "phase": "contact"},
+        ],
+    }
+    (ws / "spec_bad.json").write_text(
+        json.dumps({
+            "name": "skel_walk",
+            "master": "master.pgrid",
+            "anatomy": "anatomy.json",
+            "layers": "layers.json",
+            "loop": False,
+            "anchor": "none",
+            "style": "smooth",
+            "frames": [
+                {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key", "role": "neutral"},
+                {"id": "f1", "base": "f0", "patch": "stretch.patch", "duration_ms": 100, "kind": "key", "role": "neutral"},
+            ],
+        }, indent=2),
+        encoding="utf-8",
+    )
+    sp_bad = load_spec(str(ws / "spec_bad.json"), workspace_root=str(ws))
+    fr_bad, ops_bad = resolve_frames_with_trace(sp_bad)
+    rep_bad = evaluate_anim_qa(sp_bad, fr_bad, op_table=ops_bad, visual_plan=vp, choreo=choreo_c)
+    assert any(
+        f["code"] == "weapon-limb-length-drift" and f["part"] == "leg_r" and f["tier"] == "tier2_contracts"
+        for f in rep_bad["findings"]
+    ), rep_bad["findings"]
+
+
+def test_uncontrolled_calm_shimmer_4f_idle_and_pure_flicker_deadzone_closed(tmp_path: Path):
+    """Issue #4: 4f idle clips with part-local-orphan on f1..f3 AND 4f/6f pure A-B-A flicker catch shimmer."""
+    # A. 4f rigged idle with orphan on f1, f2, f3 (3/3 non-f0 frames)
+    ws4 = tmp_path / "idle_4f_orphan"
+    sp4_p, vp4, _ = _make_idle_shimmer_ws(ws4, rigged=True, noisy=True)
+    raw4 = json.loads(sp4_p.read_text(encoding="utf-8"))
+    raw4["frames"] = raw4["frames"][:4]
+    sp4_p.write_text(json.dumps(raw4, indent=2), encoding="utf-8")
+    sp4 = load_spec(str(sp4_p), workspace_root=str(ws4))
+    fr4, ops4 = resolve_frames_with_trace(sp4)
+    for ot in (ops4, None):
+        rep4 = evaluate_anim_qa(sp4, fr4, op_table=ot, visual_plan=vp4)
+        assert any(
+            f["code"] == "uncontrolled-calm-shimmer" and f["tier"] == "tier2_contracts" and f["level"] == "fail"
+            for f in rep4["findings"]
+        ), f"4f idle orphan missed: {rep4['findings']}"
+
+    # B. 4f & 6f flat idle with pure A-B-A flicker adjacent to same-color pixel (triggers flicker, NOT part-local-orphan)
+    for nf in (4, 6):
+        ws_fl = tmp_path / f"idle_{nf}f_pure_flicker"
+        ws_fl.mkdir(parents=True)
+        (ws_fl / ".git").mkdir()
+        pal = load_palette("sweetie16")
+        c0 = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+        c0[4:12, 4:12] = 9
+        c0[6, 6] = 10  # adjacent color-10 anchor so toggling (7,6) 9 <-> 10 is NOT an 8-conn orphan!
+        Grid(c0, pal).save(str(ws_fl / "master.pgrid"))
+        fspecs = [{"id": "f0", "base": "master", "duration_ms": 120, "kind": "key", "role": "neutral"}]
+        for k in range(1, nf):
+            fid = f"f{k}"
+            if k % 2 == 1:
+                (ws_fl / f"{fid}.patch").write_text("set 7,6 a\n", encoding="utf-8")
+                fspecs.append({"id": fid, "base": "f0", "patch": f"{fid}.patch", "duration_ms": 120, "kind": "inbetween", "role": "neutral"})
+            else:
+                fspecs.append({"id": fid, "base": "f0", "duration_ms": 120, "kind": "inbetween", "role": "neutral"})
+        (ws_fl / "spec.json").write_text(
+            json.dumps({
+                "name": "hero_idle",
+                "master": "master.pgrid",
+                "loop": True,
+                "anchor": "none",
+                "style": "smooth",
+                "frames": fspecs,
+            }, indent=2),
+            encoding="utf-8",
+        )
+        sp_fl = load_spec(str(ws_fl / "spec.json"), workspace_root=str(ws_fl))
+        fr_fl, ops_fl = resolve_frames_with_trace(sp_fl)
+        rep_fl = evaluate_anim_qa(sp_fl, fr_fl, op_table=ops_fl)
+        assert any(
+            f["code"] == "uncontrolled-calm-shimmer" and f["tier"] == "tier2_contracts" and f["level"] == "fail"
+            for f in rep_fl["findings"]
+        ), f"{nf}f pure flicker missed: {rep_fl['findings']}"
+
+    # C. Unrigged f0 textured 1px features remain exempt when translating (legacy player/idle),
+    # while unrigged f0 features + added shimmer specks STILL catch uncontrolled-calm-shimmer.
+    sp_leg, fr_leg, ops_leg, vp_leg, grips_leg, ch_leg = _load_ws_qa_inputs(
+        ROOT / "examples" / "player", spec_path=ROOT / "examples" / "player" / "anims" / "idle" / "spec.json"
+    )
+    rep_leg = evaluate_anim_qa(sp_leg, fr_leg, op_table=ops_leg, visual_plan=vp_leg, grip_contracts=grips_leg, choreo=ch_leg)
+    assert not any(f["code"] == "uncontrolled-calm-shimmer" for f in rep_leg["findings"]), rep_leg["findings"]
+
+    ws_ef = tmp_path / "flat_f0_eye_plus_shimmer"
+    ws_ef.mkdir(parents=True)
+    (ws_ef / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    c_ef = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    c_ef[3:13, 3:13] = 9
+    c_ef[5, 4:10] = 0
+    c_ef[6, 6] = 12  # textured f0 eye next to outline row 5 and fill row 6..7
+    Grid(c_ef, pal).save(str(ws_ef / "master.pgrid"))
+    shimmer_pts = [(10, 10), (11, 11), (9, 10)]
+    ef_specs = [{"id": "f0", "base": "master", "duration_ms": 120, "kind": "key", "role": "neutral"}]
+    for k in range(1, 4):
+        fid = f"f{k}"
+        sx, sy = shimmer_pts[k - 1]
+        (ws_ef / f"{fid}.patch").write_text(f"set {sx},{sy} c\n", encoding="utf-8")
+        ef_specs.append({"id": fid, "base": "f0", "patch": f"{fid}.patch", "duration_ms": 120, "kind": "inbetween", "role": "neutral"})
+    (ws_ef / "spec.json").write_text(
+        json.dumps({"name": "hero_idle", "master": "master.pgrid", "loop": True, "anchor": "none", "style": "smooth", "frames": ef_specs}, indent=2),
+        encoding="utf-8",
+    )
+    sp_ef = load_spec(str(ws_ef / "spec.json"), workspace_root=str(ws_ef))
+    fr_ef, ops_ef = resolve_frames_with_trace(sp_ef)
+    for ot in (ops_ef, None):
+        rep_ef = evaluate_anim_qa(sp_ef, fr_ef, op_table=ot)
+        assert any(
+            f["code"] == "uncontrolled-calm-shimmer" and f["tier"] == "tier2_contracts" and f["level"] == "fail"
+            for f in rep_ef["findings"]
+        ), f"4f flat idle with f0 eye + shimmer missed: {rep_ef['findings']}"
+
+
+def test_part_missing_mirrored_m2_uses_m2_state_inv_sigma(tmp_path: Path):
+    """Minor #6: _part_has_active_occlusion uses m2_state.inv_sigma when m1_state is None."""
+    ws = tmp_path / "ws_mir_m2_occ"
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()
+    pal = load_palette("sweetie16")
+    # 16x16 canvas: torso (idx 0) x=5..11, arm_l (idx 1) x=2..5, arm_r (idx 2) x=11..14
+    c = np.full((16, 16), TRANSPARENT, dtype=np.int16)
+    p = np.full((16, 16), PART_NONE, dtype=np.int16)
+    s = np.full((16, 16), -1, dtype=np.int16)
+    c[4:12, 5:11] = 9
+    p[4:12, 5:11] = 0
+    s[4:12, 5:11] = 0
+    c[6:9, 2:5] = 8
+    p[6:9, 2:5] = 1
+    s[6:9, 2:5] = 1
+    c[6:9, 11:14] = 10
+    p[6:9, 11:14] = 2
+    s[6:9, 11:14] = 2
+    Grid(c, pal).save(str(ws / "master.pgrid"))
+    save_parts_grid(str(ws / "master.parts"), p, ["torso", "arm_l", "arm_r"])
+    save_segments_grid(str(ws / "master.segments"), s, ["seg_torso", "seg_arm_l", "seg_arm_r"])
+    (ws / "anatomy.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-anatomy/1",
+            "master": "master.pgrid",
+            "parts_grid": "master.parts",
+            "handedness": "character",
+            "parts": {
+                "torso": {"parent": None, "mirror_of": None, "topology": "single", "connectivity": 8},
+                "arm_l": {"parent": "torso", "mirror_of": "arm_r", "topology": "single", "connectivity": 8},
+                "arm_r": {"parent": "torso", "mirror_of": "arm_l", "topology": "single", "connectivity": 8},
+            },
+            "joints": {
+                "j_al": {"child": "arm_l", "connectivity": 4, "min_contact_edges": 2},
+                "j_ar": {"child": "arm_r", "connectivity": 4, "min_contact_edges": 2},
+            },
+            "occlusions": [
+                {
+                    "id": "occ_arm_l_f1",
+                    "part": "arm_l",
+                    "occluded_by": "torso",
+                    "frames": ["f1"],
+                    "region": [0, 0, 16, 16],
+                    "coordinate_space": "world_master",
+                    "complete_occlusion": True,
+                }
+            ],
+        }),
+        encoding="utf-8",
+    )
+    (ws / "layers.json").write_text(
+        json.dumps({
+            "schema": "pixelsmith-layers/1",
+            "anatomy": "anatomy.json",
+            "flip_x_policy": "in_place_same_layer",
+            "segments_grid": "master.segments",
+            "layers": [{"id": "body", "name": "Body", "z": 20, "visible": True, "opacity": 255}],
+            "segments": {
+                "seg_torso": {"part": "torso", "layer": "body", "mirror_segment": None},
+                "seg_arm_l": {"part": "arm_l", "layer": "body", "mirror_segment": "seg_arm_r"},
+                "seg_arm_r": {"part": "arm_r", "layer": "body", "mirror_segment": "seg_arm_l"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    # On f1: flip x (so m2_state.inv_sigma("arm_l") == "arm_r") and hide arm_r behind torso
+    (ws / "f1.patch").write_text(
+        "layer body\nflip x\nown -\nfill 11,6,3,3 .\n",
+        encoding="utf-8",
+    )
+    (ws / "spec.json").write_text(
+        json.dumps({
+            "name": "mir_occ",
+            "master": "master.pgrid",
+            "anatomy": "anatomy.json",
+            "layers": "layers.json",
+            "loop": False,
+            "frames": [
+                {"id": "f0", "base": "master", "duration_ms": 100, "kind": "key"},
+                {"id": "f1", "base": "f0", "patch": "f1.patch", "duration_ms": 100, "kind": "key"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    sp = load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    fr, ops = resolve_frames_with_trace(sp)
+    assert fr[1].m2_state is not None and fr[1].m2_state.inv_sigma("arm_l") == "arm_r"
+    for ot in (ops, None):
+        rep = evaluate_anim_qa(sp, fr, op_table=ot)
+        assert not any(f["code"] == "part-missing" and f["part"] == "arm_r" for f in rep["findings"]), rep["findings"]

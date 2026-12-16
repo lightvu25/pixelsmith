@@ -455,7 +455,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             mp_p = resolve_contained_file(res_dir_early, spec.motion_plan, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
             vp_obj: Optional[dict] = None
             vp_cand = sprite_root / "visual_plan.json"
-            if vp_cand.is_file():
+            if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
                 try:
                     vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -497,7 +497,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
             vp_obj = None
             vp_cand = flat_root / "visual_plan.json"
-            if vp_cand.is_file():
+            if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
                 try:
                     vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -550,7 +550,7 @@ def resolve_frames_with_motion_context(
 
     if visual_plan is None and spec.sprite_root is not None:
         vp_cand = spec.sprite_root / "visual_plan.json"
-        if vp_cand.is_file():
+        if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
             try:
                 visual_plan = json.loads(vp_cand.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
@@ -772,7 +772,7 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
                 st = inherit_m2_state(base_st, fs.base, lspec)
                 changed = 0
         if fs.layer_z_override is not None:
-            st.layer_z_override = dict(fs.layer_z_override)
+            st.layer_z_override = dict(fs.layer_z_override) or None
             st.recompute_composite(lspec)
             if st.layer_lineage is not None:
                 from .provenance import compute_m2_composite_lineage
