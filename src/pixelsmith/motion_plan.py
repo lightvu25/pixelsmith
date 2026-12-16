@@ -61,6 +61,7 @@ COMPLIANCE_CLASSES = (
     "elastic_body",
     "pinned_anchor",
     "vfx_emissive",
+    "articulated_armor",
 )
 
 TRAJECTORY_SOURCES = ("auto", "rigid_transform", "joint_socket", "silhouette_centroid")
@@ -231,8 +232,12 @@ _VFX_FRAME_KEYS = {
     "colors",
     "center",
     "radius",
+    "r_in",
+    "r_out",
+    "inner_radius",
     "angle0_deg",
     "angle1_deg",
+    "angle_deg",
     "thickness",
     "p0",
     "p1",
@@ -241,6 +246,11 @@ _VFX_FRAME_KEYS = {
     "rays",
     "direction",
     "seed",
+    "style",
+    "serration",
+    "taper_power",
+    "count",
+    "spread",
     "over",
     "clear_before",
 }
@@ -318,9 +328,57 @@ def _part_material_map(visual_plan: Optional[Dict[str, Any]]) -> Dict[str, str]:
     return out
 
 
+_DEFORM_EXEMPT_ROLES = frozenset({"breakdown_smear", "impact_squash", "overshoot"})
+
+
+def _is_non_identity_scale(val: Any) -> bool:
+    if isinstance(val, (list, tuple)) and len(val) == 2:
+        return abs(float(val[0]) - 1.0) > 1e-6 or abs(float(val[1]) - 1.0) > 1e-6
+    return abs(float(val) - 1.0) > 1e-6
+
+
+def _op_active_target_frames(op: Dict[str, Any], spec: Any) -> List[str]:
+    spec_frames = list(getattr(spec, "frames", []) or [])
+    all_fids = [fs.id for fs in spec_frames]
+    scoped = [str(f) for f in op["frames"]] if op.get("frames") is not None else all_fids
+
+    if isinstance(op.get("frame_scales"), dict):
+        fscales = op["frame_scales"]
+        return [fid for fid in scoped if fid in fscales and _is_non_identity_scale(fscales[fid])]
+    if isinstance(op.get("frame_q"), dict) and not op.get("source_spring_id") and not op.get("field_id"):
+        fq = op["frame_q"]
+        return [fid for fid in scoped if fid in fq and int(fq[fid]) != 0]
+    if isinstance(op.get("frame_angles"), dict) and not op.get("source_spring_id") and not op.get("field_id"):
+        fa = op["frame_angles"]
+        return [fid for fid in scoped if fid in fa and abs(float(fa[fid])) > 1e-6]
+    if isinstance(op.get("frame_offsets"), dict):
+        fo = op["frame_offsets"]
+        return [
+            fid
+            for fid in scoped
+            if fid in fo and isinstance(fo[fid], (list, tuple)) and any(abs(float(v)) > 1e-6 for v in fo[fid])
+        ]
+    return scoped
+
+
+def _op_exempt_by_frame_roles(op: Dict[str, Any], spec: Optional[Any]) -> bool:
+    if spec is None:
+        return False
+    spec_frames = list(getattr(spec, "frames", []) or [])
+    if not spec_frames:
+        return False
+    role_by_fid = {fs.id: getattr(fs, "role", None) for fs in spec_frames}
+    active_fids = _op_active_target_frames(op, spec)
+    if not active_fids:
+        return False
+    return all(role_by_fid.get(fid) in _DEFORM_EXEMPT_ROLES for fid in active_fids)
+
+
 def check_rigid_material_vetoes(
     plan: Dict[str, Any],
     visual_plan: Optional[Dict[str, Any]],
+    *,
+    spec: Optional[Any] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Check `visual_plan.materials` hard-rigid vetoes against deformable operators."""
     if visual_plan is None:
@@ -331,6 +389,8 @@ def check_rigid_material_vetoes(
         }]
 
     part_mats = _part_material_map(visual_plan)
+    part_comp = plan.get("part_compliance")
+    comp_map = part_comp if isinstance(part_comp, dict) else {}
     findings: List[Dict[str, Any]] = []
     deform_kinds = {"anchored_shear", "squash_stretch", "wave_ripple"}
     for op in plan.get("operators", []):
@@ -341,6 +401,11 @@ def check_rigid_material_vetoes(
             continue
         scls = part_mats.get(target_part)
         if scls in RIGID_MATERIAL_CLASSES:
+            pc_entry = comp_map.get(target_part)
+            if isinstance(pc_entry, dict) and pc_entry.get("class") == "articulated_armor":
+                continue
+            if _op_exempt_by_frame_roles(op, spec):
+                continue
             if op.get("allow_rigid_override") is True and str(op.get("reason", "")).strip():
                 continue
             findings.append({
@@ -515,10 +580,19 @@ def _validate_field(raw: Any, idx: int, *, spec: Optional[Any]) -> Dict[str, Any
 
 
 def _check_vfx_req_geom(cfg: Dict[str, Any], ctx_lbl: str) -> None:
+    from .vfx_ops import (
+        VFX_DUST_STYLES,
+        VFX_IMPACT_STYLES,
+        VFX_SMEAR_ARC_STYLES,
+        VFX_SMEAR_FAN_STYLES,
+    )
+
     prim = cfg.get("primitive")
     req_by_prim = {
         "smear_arc": ("center", "radius", "angle0_deg", "angle1_deg"),
+        "smear_fan": ("center", "r_in", "r_out", "angle0_deg", "angle1_deg"),
         "swoosh": ("p0", "p1"),
+        "speed_lines": ("p0", "p1"),
         "impact": ("center", "radius"),
         "dust": ("center", "radius"),
     }
@@ -526,6 +600,29 @@ def _check_vfx_req_geom(cfg: Dict[str, Any], ctx_lbl: str) -> None:
         if cfg.get(req_k) is None:
             raise MotionPlanError(
                 f"{ctx_lbl} (vfx_emit primitive={prim!r}) missing required {req_k!r}",
+                code="invalid-spec-field",
+            )
+    if prim == "smear_fan" and float(cfg["r_in"]) >= float(cfg["r_out"]):
+        raise MotionPlanError(
+            f"{ctx_lbl} (smear_fan) requires r_in < r_out",
+            code="invalid-spec-field",
+        )
+    if prim == "smear_arc" and cfg.get("inner_radius") is not None and float(cfg["inner_radius"]) >= float(cfg["radius"]):
+        raise MotionPlanError(
+            f"{ctx_lbl} (smear_arc) requires inner_radius < radius",
+            code="invalid-spec-field",
+        )
+    style_val = cfg.get("style")
+    if style_val is not None:
+        valid_styles = {
+            "smear_arc": VFX_SMEAR_ARC_STYLES,
+            "smear_fan": VFX_SMEAR_FAN_STYLES,
+            "impact": VFX_IMPACT_STYLES,
+            "dust": VFX_DUST_STYLES,
+        }.get(str(prim))
+        if valid_styles is None or style_val not in valid_styles:
+            raise MotionPlanError(
+                f"{ctx_lbl} (vfx_emit primitive={prim!r}) invalid style {style_val!r}",
                 code="invalid-spec-field",
             )
 
@@ -973,17 +1070,24 @@ def validate_motion_plan(
                         pt = cfg[pk]
                         if not isinstance(pt, (list, tuple)) or len(pt) != 2 or not all(is_num_strict(v) and math.isfinite(float(v)) for v in pt):
                             raise MotionPlanError(f"{ctx_lbl}.{pk} must be [x, y] finite numbers", code="invalid-field-type")
-                if "radius" in cfg and cfg["radius"] is not None:
-                    if not is_num_strict(cfg["radius"]) or float(cfg["radius"]) <= 0.0:
-                        raise MotionPlanError(f"{ctx_lbl}.radius must be > 0", code="invalid-spec-field")
-                for ak in ("angle0_deg", "angle1_deg"):
+                for pk in ("radius", "r_out", "taper_power"):
+                    if pk in cfg and cfg[pk] is not None:
+                        if not is_num_strict(cfg[pk]) or not math.isfinite(float(cfg[pk])) or float(cfg[pk]) <= 0.0:
+                            raise MotionPlanError(f"{ctx_lbl}.{pk} must be > 0", code="invalid-spec-field")
+                for nk in ("r_in", "inner_radius", "spread"):
+                    if nk in cfg and cfg[nk] is not None:
+                        if not is_num_strict(cfg[nk]) or not math.isfinite(float(cfg[nk])) or float(cfg[nk]) < 0.0:
+                            raise MotionPlanError(f"{ctx_lbl}.{nk} must be >= 0", code="invalid-spec-field")
+                for ak in ("angle0_deg", "angle1_deg", "angle_deg"):
                     if ak in cfg and cfg[ak] is not None:
                         if not is_num_strict(cfg[ak]) or not math.isfinite(float(cfg[ak])):
                             raise MotionPlanError(f"{ctx_lbl}.{ak} must be finite number", code="invalid-field-type")
-                for ik in ("thickness", "width_px", "rays"):
+                for ik in ("thickness", "width_px", "rays", "serration", "count"):
                     if ik in cfg and cfg[ik] is not None:
                         if not is_int_strict(cfg[ik]) or int(cfg[ik]) < 1:
                             raise MotionPlanError(f"{ctx_lbl}.{ik} must be int >= 1", code="invalid-spec-field")
+                if "style" in cfg and cfg["style"] is not None and not isinstance(cfg["style"], str):
+                    raise MotionPlanError(f"{ctx_lbl}.style must be string", code="invalid-field-type")
                 if "direction" in cfg and cfg["direction"] is not None:
                     if cfg["direction"] not in VFX_DUST_DIRECTIONS:
                         raise MotionPlanError(f"{ctx_lbl}.direction must be one of {VFX_DUST_DIRECTIONS}", code="invalid-spec-field")
@@ -1013,7 +1117,7 @@ def validate_motion_plan(
     obj["operators"] = norm_ops
 
     if strict_rigid_veto and visual_plan is not None:
-        veto_f, _ = check_rigid_material_vetoes(obj, visual_plan)
+        veto_f, _ = check_rigid_material_vetoes(obj, visual_plan, spec=spec)
         if veto_f:
             raise MotionPlanError(veto_f[0]["message"], code="material-deform-violation")
 

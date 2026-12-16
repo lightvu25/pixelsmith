@@ -10,7 +10,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -533,6 +533,8 @@ def compute_m2_composite_lineage(
     *,
     f0_stack=None,
     base_stack=None,
+    z_override: Optional[Mapping[str, int]] = None,
+    ref_z_override: Optional[Mapping[str, int]] = None,
 ) -> PixelLineageLayer:
     """Flatten per-layer lineage through CompositeStack, tagging genuine UNDERPAINT_REVEAL cells."""
     h, w = lspec.height, lspec.width
@@ -561,12 +563,25 @@ def compute_m2_composite_lineage(
             if fill_e.any():
                 comp.op_id_grid[fill_e] = llin.op_id_grid[fill_e]
 
-    # Classify UNDERPAINT_REVEAL: cell where top visible layer is a LOWER layer than in f0 or base,
-    # AND the visible pixel comes from a lower layer's master/underpaint (not newly painted on top).
+    # Classify UNDERPAINT_REVEAL: cell where top visible layer is genuinely BEHIND the layer in f0/base
+    # (both in reference frame and in current frame under effective Z), and came from master/underpaint.
     ref_stack = f0_stack if f0_stack is not None else base_stack
     if ref_stack is not None:
-        # Higher z occludes lower z
-        z_by_idx = np.array([ld.z for ld in lspec.layers], dtype=np.int32)
+        # Higher effective (z, index) occludes lower effective (z, index)
+        cur_z_by_idx = np.array(
+            [
+                int(z_override[ld.id]) if (z_override is not None and ld.id in z_override) else int(ld.z)
+                for ld in lspec.layers
+            ],
+            dtype=np.int32,
+        )
+        ref_z_by_idx = np.array(
+            [
+                int(ref_z_override[ld.id]) if (ref_z_override is not None and ld.id in ref_z_override) else int(ld.z)
+                for ld in lspec.layers
+            ],
+            dtype=np.int32,
+        )
         cur_has = top_idx >= 0
         ref_has = ref_stack.top_layer_idx >= 0
         both = cur_has & ref_has & (top_idx != ref_stack.top_layer_idx)
@@ -574,7 +589,10 @@ def compute_m2_composite_lineage(
         for py, px in zip(ys.tolist(), xs.tolist()):
             cur_li = int(top_idx[py, px])
             ref_li = int(ref_stack.top_layer_idx[py, px])
-            if z_by_idx[cur_li] < z_by_idx[ref_li]:
+            if (int(ref_z_by_idx[cur_li]), cur_li) < (int(ref_z_by_idx[ref_li]), ref_li) and (
+                int(cur_z_by_idx[cur_li]),
+                cur_li,
+            ) < (int(cur_z_by_idx[ref_li]), ref_li):
                 ref_lid = lspec.layers[ref_li].id
                 # Only tag UNDERPAINT_REVEAL if the revealed lower-layer pixel was static/master/underpaint
                 if int(comp.lineage_class[py, px]) in (LINEAGE_MASTER_RIGID, LINEAGE_MASTER_DISPLACED):
@@ -584,7 +602,7 @@ def compute_m2_composite_lineage(
                     if rev_op == 0:
                         # Scan any higher layer that was cleared at (px, py)
                         for hi_ld in lspec.layers:
-                            if hi_ld.z > z_by_idx[cur_li]:
+                            if (int(cur_z_by_idx[hi_ld.index]), hi_ld.index) > (int(cur_z_by_idx[cur_li]), cur_li):
                                 cand = int(layer_lineage[hi_ld.id].op_id_grid[py, px])
                                 if cand > 0:
                                     rev_op = cand

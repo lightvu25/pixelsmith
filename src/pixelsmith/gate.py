@@ -12,6 +12,9 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import numpy as np
+from PIL import Image
+
 from .anatomy import (
     LockError,
     SpecError,
@@ -32,11 +35,13 @@ from .anim import (
     load_spec,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
+    spec_uses_layered_pipeline,
 )
 from .choreo import evaluate_choreo_qa, load_choreography
 from .export_layers import verify_standalone_manifest
 from .grid import GridError, load_grid
 from .layers import check_layers_f0, load_layers
+from .normal_map import verify_normal_map_parity
 from .output_package import verify_output_package
 from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa
 from .review_pack import (
@@ -51,6 +56,7 @@ from .scene import (
     load_scene_spec,
     render_scene_layers,
 )
+from .showcase import verify_showcase_gif
 from .spec_compiler import WORK_ORDER_SCHEMA, validate_work_order
 from .visual_plan import (
     VISUAL_PLAN_SCHEMA,
@@ -403,6 +409,7 @@ def _evaluate_animation_target(
     visual_plan_override: Optional[Path] = None,
     expected_min_frames: Optional[int] = None,
     expected_export_scale: int = 1,
+    expected_normal_maps: bool = False,
     deliverable_id: Optional[str] = None,
     deliverable_kind: str = "animation",
 ) -> Dict[str, Any]:
@@ -489,15 +496,15 @@ def _evaluate_animation_target(
             anatomy_spec=spec.anatomy_spec,
             valid_frame_ids={f.id for f in spec.frames},
         )
-    if choreo_obj is None and spec.motion_plan_spec is None:
-        _add("missing-motion-contract", f"{spec.name}: missing choreography.json or motion_plan.json contract.")
+    if choreo_obj is None and spec.motion_plan_spec is None and spec.mold_spec is None:
+        _add("missing-motion-contract", f"{spec.name}: missing choreography.json, motion_plan.json, or mold.json contract.")
         t2_state = _worst_state([t2_state, "INDETERMINATE"], _T12_SEVERITY)
 
     # 5. Resolve frames & run Four-Tier QA + Choreo QA (purely in-memory)
     op_table = _make_op_table(spec)
     frames_ok = True
     try:
-        if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        if spec_uses_layered_pipeline(spec):
             frames, motion_ctx = resolve_frames_with_motion_context(
                 spec, trace_enabled=True, op_table=op_table, visual_plan=vp_obj
             )
@@ -525,6 +532,7 @@ def _evaluate_animation_target(
             acceptance_path=acc_p,
             motion_ctx=motion_ctx,
             choreo=choreo_obj,
+            strict_anti_stiffness=(profile == "deliver"),
         )
         t1_state, t2_state, t3_state = _merge_qa_report(
             qa_rep,
@@ -571,9 +579,24 @@ def _evaluate_animation_target(
         and (out_dir / f"{spec.name}.gif").is_file()
         and (out_dir / "frames").is_dir()
     )
+    needs_normal_maps = bool(spec.normal_maps or expected_normal_maps)
     has_manifest = (not needs_manifest) or (out_dir / "manifest.json").is_file()
     has_scale_dir = (expected_export_scale <= 1) or (out_dir / f"export_{expected_export_scale}x").is_dir()
-    output_ready = has_core_out and has_manifest and has_scale_dir
+    has_normal_out = (not needs_normal_maps) or (
+        (out_dir / f"{spec.name}_normal.png").is_file()
+        and all((out_dir / "frames" / f"{spec.name}_{i:02d}_normal.png").is_file() for i in range(len(spec.frames)))
+        and (
+            expected_export_scale <= 1
+            or (
+                (out_dir / f"export_{expected_export_scale}x" / f"{spec.name}_normal.png").is_file()
+                and all(
+                    (out_dir / f"export_{expected_export_scale}x" / "frames" / f"{spec.name}_{i:02d}_normal.png").is_file()
+                    for i in range(len(spec.frames))
+                )
+            )
+        )
+    )
+    output_ready = has_core_out and has_manifest and has_scale_dir and has_normal_out
 
     if not output_ready:
         if build_missing and frames_ok:
@@ -584,12 +607,19 @@ def _evaluate_animation_target(
                 require_lock=False,
                 trace_enabled=True,
                 export_scale=expected_export_scale,
+                normal_maps=True if needs_normal_maps else None,
             )
             build_performed = True
         else:
             _add("missing-build-output", f"{spec.name}: missing built artifacts at {out_dir}.")
             if needs_manifest and not (out_dir / "manifest.json").is_file():
                 _add("missing-manifest", f"{spec.name}: missing manifest.json at {out_dir}.")
+            if needs_normal_maps and not has_normal_out:
+                t1_state = "FAIL"
+                _add(
+                    "missing-normal-maps",
+                    f"{spec.name}: normal maps required but {spec.name}_normal.png or frame *_normal.png missing at {out_dir}.",
+                )
 
     if out_dir.is_dir() and (output_ready or build_performed):
         _verify_contained_dir(out_dir, spec.dir, w_root)
@@ -611,7 +641,7 @@ def _evaluate_animation_target(
                 t1_state = "FAIL"
                 _add(exc.code or "manifest-verification-failed", str(exc))
         else:
-            frame_pngs = list((out_dir / "frames").glob("*.png"))
+            frame_pngs = [p for p in (out_dir / "frames").glob("*.png") if not p.name.endswith("_normal.png")]
             if len(frame_pngs) != len(spec.frames):
                 manifest_verified = False
                 t1_state = "FAIL"
@@ -624,6 +654,15 @@ def _evaluate_animation_target(
                 "missing-export-scale-sidecar",
                 f"{spec.name}: missing export_{expected_export_scale}x/ sidecar.",
             )
+        for n_code, n_msg in _verify_out_normal_maps(
+            spec.name,
+            len(spec.frames),
+            out_dir,
+            required=needs_normal_maps,
+            expected_export_scale=expected_export_scale,
+        ):
+            t1_state = "FAIL"
+            _add(n_code, n_msg)
 
     passed = _compute_deliverable_passed(
         profile=profile,
@@ -1098,6 +1137,7 @@ def _evaluate_work_order(
                             visual_plan_override=vp_override,
                             expected_min_frames=d.get("min_frames"),
                             expected_export_scale=exp_scale,
+                            expected_normal_maps=bool(d.get("normal_maps", False)),
                             deliverable_id=f"{did}:{anim_name}",
                             deliverable_kind=kind,
                         )
@@ -1148,6 +1188,7 @@ def _evaluate_work_order(
                         visual_plan_override=vp_override,
                         expected_min_frames=d.get("min_frames"),
                         expected_export_scale=exp_scale,
+                        expected_normal_maps=bool(d.get("normal_maps", False)),
                         deliverable_id=did,
                         deliverable_kind=kind,
                     )
@@ -1241,8 +1282,157 @@ def render_validation_markdown(report: Dict[str, Any]) -> str:
             detail_lines.append(f"- {m}")
     if detail_lines:
         lines.extend(["", "## Findings", ""] + detail_lines)
+    if report.get("showcase_checks"):
+        lines.extend(["", "## Showcase Checks", ""])
+        for sc in report["showcase_checks"]:
+            st = "PASS" if sc.get("passed") else "FAIL"
+            lines.append(f"- `{Path(sc['path']).name}`: **{st}** — {sc.get('message', '')}")
     lines.append("")
     return "\n".join(lines)
+
+
+def _verify_out_normal_maps(
+    spec_name: str,
+    n_frames: int,
+    out_dir: Path,
+    *,
+    required: bool,
+    expected_export_scale: int = 1,
+) -> List[Tuple[str, str]]:
+    """Verify presence (when required) and Tier-1 alpha/size/unit-vector parity of normal maps in `out_dir`."""
+    findings: List[Tuple[str, str]] = []
+    sheet_diff = out_dir / f"{spec_name}.png"
+    sheet_norm = out_dir / f"{spec_name}_normal.png"
+    frames_dir = out_dir / "frames"
+
+    if required:
+        missing_any = not sheet_norm.is_file() or any(
+            not (frames_dir / f"{spec_name}_{i:02d}_normal.png").is_file()
+            for i in range(n_frames)
+        )
+        if not missing_any and expected_export_scale > 1:
+            sdir = out_dir / f"export_{expected_export_scale}x"
+            sframes_dir = sdir / "frames"
+            if not (sdir / f"{spec_name}_normal.png").is_file() or any(
+                not (sframes_dir / f"{spec_name}_{i:02d}_normal.png").is_file()
+                for i in range(n_frames)
+            ):
+                missing_any = True
+        if missing_any:
+            findings.append(
+                (
+                    "missing-normal-maps",
+                    f"{spec_name}: missing expected normal map outputs under {out_dir}.",
+                )
+            )
+            return findings
+
+    pairs: List[Tuple[Path, Path]] = []
+    if sheet_diff.is_file() and sheet_norm.is_file():
+        pairs.append((sheet_diff, sheet_norm))
+    if frames_dir.is_dir():
+        for i in range(n_frames):
+            fd = frames_dir / f"{spec_name}_{i:02d}.png"
+            fn = frames_dir / f"{spec_name}_{i:02d}_normal.png"
+            if fd.is_file() and fn.is_file():
+                pairs.append((fd, fn))
+    if expected_export_scale > 1:
+        sdir = out_dir / f"export_{expected_export_scale}x"
+        sd = sdir / f"{spec_name}.png"
+        sn = sdir / f"{spec_name}_normal.png"
+        if sd.is_file() and sn.is_file():
+            pairs.append((sd, sn))
+        sframes_dir = sdir / "frames"
+        if sframes_dir.is_dir():
+            for i in range(n_frames):
+                sfd = sframes_dir / f"{spec_name}_{i:02d}.png"
+                sfn = sframes_dir / f"{spec_name}_{i:02d}_normal.png"
+                if sfd.is_file() and sfn.is_file():
+                    pairs.append((sfd, sfn))
+
+    for diff_p, norm_p in pairs:
+        try:
+            with Image.open(diff_p) as d_im:
+                d_rgba = np.array(d_im.convert("RGBA"), dtype=np.uint8)
+            with Image.open(norm_p) as n_im:
+                n_rgba = np.array(n_im.convert("RGBA"), dtype=np.uint8)
+        except Exception as exc:
+            findings.append(
+                (
+                    "normal-map-parity-mismatch",
+                    f"{spec_name}: failed to read {norm_p.name} for parity check: {exc}",
+                )
+            )
+            return findings
+        issues = verify_normal_map_parity(d_rgba, n_rgba, label=norm_p.name)
+        if issues:
+            msg0 = str(issues[0].get("message", f"{norm_p.name} failed parity check"))
+            findings.append(("normal-map-parity-mismatch", f"{spec_name}: {msg0}"))
+            return findings
+
+    return findings
+
+
+def _discover_showcase_gifs(
+    res_entry: Path,
+    w_root: Path,
+    extra_roots: Sequence[Path] = (),
+) -> List[Path]:
+    """Discover `showcase.gif` / `*_showcase.gif` strictly within `w_root` (no symlinks/junctions)."""
+    roots: List[Path] = [res_entry.parent]
+    p1 = res_entry.parent
+    if p1.parent.name == "anims":
+        proj_cand = p1.parent.parent
+        if proj_cand.is_relative_to(w_root):
+            roots.append(proj_cand)
+            if proj_cand.name == "source" and proj_cand.parent.is_relative_to(w_root):
+                roots.append(proj_cand.parent)
+    for er in extra_roots:
+        if er.is_relative_to(w_root):
+            roots.append(er)
+
+    scan_dirs: List[Path] = []
+    seen_dirs: set[Path] = set()
+    for r in roots:
+        for d in (r, r / "exports"):
+            if is_symlink_or_junction(d):
+                raise SpecError(
+                    f"path-escapes-trusted-root: symlink/junction {d}",
+                    code="path-escapes-trusted-root",
+                )
+            if not d.is_dir():
+                continue
+            rd = d.resolve(strict=True)
+            if not rd.is_relative_to(w_root):
+                continue
+            if rd not in seen_dirs:
+                seen_dirs.add(rd)
+                scan_dirs.append(rd)
+
+    found: List[Path] = []
+    seen_files: set[Path] = set()
+    for sd in scan_dirs:
+        for child in sorted(sd.iterdir(), key=lambda p: p.name.lower()):
+            nl = child.name.lower()
+            if nl != "showcase.gif" and not nl.endswith("_showcase.gif"):
+                continue
+            if is_symlink_or_junction(child):
+                raise SpecError(
+                    f"path-escapes-trusted-root: symlink/junction showcase GIF {child}",
+                    code="path-escapes-trusted-root",
+                )
+            if not child.is_file():
+                continue
+            rc = child.resolve(strict=True)
+            if not rc.is_relative_to(w_root):
+                raise SpecError(
+                    f"path-escapes-trusted-root: showcase GIF {child} escapes trusted root",
+                    code="path-escapes-trusted-root",
+                )
+            if rc not in seen_files:
+                seen_files.add(rc)
+                found.append(rc)
+    return found
 
 
 def format_gate_report(report: Dict[str, Any]) -> str:
@@ -1265,6 +1455,9 @@ def format_gate_report(report: Dict[str, Any]) -> str:
             lines.append("    codes: " + ", ".join(d["codes"]))
         for m in d["messages"][:4]:
             lines.append(f"    {m}")
+    if report.get("showcase_checks"):
+        sc_ok = sum(1 for s in report["showcase_checks"] if s.get("passed"))
+        lines.append(f"showcase: {sc_ok}/{len(report['showcase_checks'])} PASS")
     if report.get("report_path"):
         lines.append(f"report: {report['report_path']}")
     return "\n".join(lines)
@@ -1404,6 +1597,33 @@ def run_gate(
             code="invalid-spec-field",
         )
 
+    extra_showcase_roots: List[Path] = []
+    for d in deliverables:
+        dp = Path(d["path"])
+        extra_showcase_roots.append(dp if dp.is_dir() else dp.parent)
+    showcase_checks: List[Dict[str, Any]] = []
+    for gif_p in _discover_showcase_gifs(res_entry, w_root, extra_roots=extra_showcase_roots):
+        sc = verify_showcase_gif(gif_p)
+        showcase_checks.append({"path": str(gif_p), **sc})
+        if not sc["passed"]:
+            deliverables.append(
+                _make_deliverable_record(
+                    did=gif_p.stem,
+                    kind="showcase",
+                    path=gif_p,
+                    passed=False,
+                    t1_state="PASS",
+                    t2_state="FAIL",
+                    t3_state="PASS",
+                    t4_state="PENDING_HUMAN_REVIEW",
+                    codes=[str(sc.get("code") or "showcase-frame0-blank")],
+                    tier3_warnings=[],
+                    messages=[str(sc.get("message") or f"{gif_p.name}: Frame 0 failed showcase check.")],
+                    build_performed=False,
+                    manifest_verified=None,
+                )
+            )
+
     tier4_overall = _worst_state(
         [d["tier4_state"] for d in deliverables],
         _T4_SEVERITY,
@@ -1427,6 +1647,7 @@ def run_gate(
         "exit_code": exit_code,
         "tier4_human_acceptance": tier4_overall,
         "deliverables": deliverables,
+        "showcase_checks": showcase_checks,
         "summary": {
             "total": len(deliverables),
             "passed": sum(1 for d in deliverables if d["passed"]),

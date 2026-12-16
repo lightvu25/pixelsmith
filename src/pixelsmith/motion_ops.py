@@ -27,6 +27,7 @@ from .anatomy import (
     connected_components_mask,
     inherit_m1_state,
     init_m1_frame0,
+    is_symlink_or_junction,
     load_parts_grid,
 )
 from .grid import TRANSPARENT, Grid, load_grid
@@ -1954,12 +1955,25 @@ def evaluate_motion_pipeline(
 
     # Precompute rigid-material check when visual_plan available
     if motion_plan is not None:
-        veto_f, _ = check_rigid_material_vetoes(plan, visual_plan)
+        veto_f, _ = check_rigid_material_vetoes(plan, visual_plan, spec=spec)
         if veto_f:
             raise MotionPlanError(veto_f[0]["message"], code="material-deform-violation")
 
     mode = "m2" if spec.layers_spec is not None else ("m1" if spec.anatomy_spec is not None else "flat")
     trace_on = op_table is not None
+
+    mold_spec = getattr(spec, "mold_spec", None)
+    mold_blueprints: Optional[List[Any]] = None
+    if mode == "m2" and mold_spec is not None:
+        from .cage25d import _is_identity_transform, evaluate_mode_m_frame, synthesize_mold_normals
+        from .mold import solve_mold_kinematics
+
+        mold_blueprints = solve_mold_kinematics(
+            mold_spec,
+            [fs.id for fs in spec.frames],
+            canvas_size=(spec.layers_spec.width, spec.layers_spec.height),
+            frame_roles={fs.id: fs.role for fs in spec.frames if getattr(fs, "role", None) is not None},
+        )
 
     ops = list(plan.get("operators", []))
     fields = list(plan.get("fields") or [])
@@ -1986,17 +2000,67 @@ def evaluate_motion_pipeline(
             "master": {ld.id: st0.layer_origin[ld.id].copy() for ld in lspec.layers}
         }
         frame_master_orig_m2: List[Dict[str, np.ndarray]] = []
+        prev_mold_st: Optional[Any] = None
         for idx_f, fs in enumerate(spec.frames):
             empty = False
-            if fs.grid is not None:
+            base_st = by_id[fs.base] if (fs.grid is None and fs.base) else st0
+            if mold_blueprints is not None:
+                if fs.grid is not None:
+                    if idx_f >= 1:
+                        raise MotionPlanError(
+                            f"frame {fs.id!r}: non-Frame-0 flat 'grid' is forbidden in M2",
+                            code="invalid-spec-field",
+                        )
+                    g0_chk = load_grid(str(spec.dir / fs.grid), anat.master_grid.palette)
+                    if not bool((g0_chk.data == anat.master_grid.data).all()):
+                        raise MotionPlanError(
+                            "frame 0 grid differs from master.pgrid in M2",
+                            code="invalid-spec-field",
+                        )
+                bp = mold_blueprints[idx_f]
+                fs_lzo_bp = getattr(fs, "layer_z_override", None)
+                if fs_lzo_bp is not None:
+                    if fs_lzo_bp:
+                        merged_bp_z = dict(bp.layer_z_override or {})
+                        merged_bp_z.update(fs_lzo_bp)
+                        bp.layer_z_override = merged_bp_z
+                    else:
+                        bp.layer_z_override = {}
+                if idx_f == 0:
+                    has_f0_mold = any(
+                        not _is_identity_transform(xf) for xf in bp.part_transforms.values()
+                    ) or bool(bp.layer_z_override)
+                    if has_f0_mold:
+                        cur_st = evaluate_mode_m_frame(
+                            st0, None, lspec, bp, mold_spec, op_table=op_table, hide_layers=hide_layers
+                        )
+                        changed = int((cur_st.grid.data != st0.grid.data).sum())
+                    else:
+                        cur_st = inherit_m2_state(st0, fs.base or "master", lspec)
+                        micro_s = float(mold_spec.get("defaults", {}).get("micro_normal_strength", 0.35))
+                        bp.analytic_normals = synthesize_mold_normals(
+                            cur_st, lspec, bp, micro_strength=micro_s
+                        )
+                        changed = 0
+                    prev_mold_st = cur_st
+                else:
+                    cur_st = evaluate_mode_m_frame(
+                        st0, prev_mold_st, lspec, bp, mold_spec, op_table=op_table, hide_layers=hide_layers
+                    )
+                    cur_st.base_id = fs.base
+                    prev_mold_st = cur_st
+                    changed = int((cur_st.grid.data != base_st.grid.data).sum())
+                cur_master_m2 = {ld.id: cur_st.layer_origin[ld.id].copy() for ld in lspec.layers}
+            elif fs.grid is not None:
                 cur_st = init_m2_frame0(lspec, op_table=op_table, hide_layers=hide_layers)
                 cur_master_m2 = {ld.id: cur_st.layer_origin[ld.id].copy() for ld in lspec.layers}
                 changed = 0
             else:
-                base_st = by_id[fs.base]
                 cur_st = inherit_m2_state(base_st, fs.base, lspec)
                 cur_master_m2 = {lid: arr.copy() for lid, arr in pass1_master_orig_m2[fs.base].items()}
                 changed = 0
+
+            if fs.grid is None:
                 # Pass 1a: cycle_driver
                 for cop in cycle_ops:
                     if cop.get("frames") and fs.id not in cop["frames"]:
@@ -2051,6 +2115,27 @@ def evaluate_motion_pipeline(
                     }
                     changed += m2r.changed_pixels
                     empty = m2r.commands == 0
+            fs_lzo = getattr(fs, "layer_z_override", None)
+            if fs_lzo is not None:
+                if mold_blueprints is None or not fs_lzo:
+                    cur_st.layer_z_override = dict(fs_lzo) or None
+                else:
+                    merged_z = dict(cur_st.layer_z_override or {})
+                    merged_z.update(fs_lzo)
+                    cur_st.layer_z_override = merged_z or None
+                cur_st.recompute_composite(lspec)
+                if cur_st.layer_lineage is not None:
+                    cur_st.lineage = compute_m2_composite_lineage(
+                        cur_st.layer_lineage,
+                        cur_st.stack,
+                        lspec,
+                        f0_stack=(None if idx_f == 0 else st0.stack),
+                        base_stack=(None if idx_f == 0 else base_st.stack),
+                        z_override=cur_st.layer_z_override,
+                        ref_z_override=(None if idx_f == 0 else st0.layer_z_override),
+                    )
+                if fs.grid is None:
+                    changed = max(changed, int((cur_st.grid.data != base_st.grid.data).sum()))
             by_id[fs.id] = cur_st
             pass1_master_orig_m2[fs.id] = cur_master_m2
             frame_master_orig_m2.append({lid: arr.copy() for lid, arr in cur_master_m2.items()})
@@ -3033,7 +3118,9 @@ def evaluate_motion_pipeline(
 
         _cmd_by_prim = {
             "smear_arc": "vfx_smear_arc",
+            "smear_fan": "vfx_smear_fan",
             "swoosh": "vfx_swoosh",
+            "speed_lines": "vfx_speed_lines",
             "impact": "vfx_impact",
             "dust": "vfx_dust",
         }
@@ -3076,8 +3163,10 @@ def evaluate_motion_pipeline(
                 geom_params = {
                     gk: cfg[gk]
                     for gk in (
-                        "center", "radius", "angle0_deg", "angle1_deg", "thickness",
-                        "p0", "p1", "ctrl", "width_px", "rays", "direction", "seed",
+                        "center", "radius", "r_in", "r_out", "inner_radius",
+                        "angle0_deg", "angle1_deg", "angle_deg", "thickness",
+                        "p0", "p1", "ctrl", "width_px", "rays", "direction",
+                        "seed", "style", "serration", "taper_power", "count", "spread",
                     )
                     if gk in cfg and cfg[gk] is not None
                 }
@@ -3162,51 +3251,108 @@ def evaluate_motion_pipeline(
             if st.layer_lineage is not None:
                 st.lineage = compute_m2_composite_lineage(
                     st.layer_lineage, st.stack, lspec,
-                    f0_stack=st0.stack,
-                    base_stack=states[k - 1].stack if k > 0 else st0.stack,
+                    f0_stack=(None if k == 0 else st0.stack),
+                    base_stack=(None if k == 0 else states[k - 1].stack),
+                    z_override=st.layer_z_override,
+                    ref_z_override=(None if k == 0 else st0.layer_z_override),
                 )
 
     # ---------------- PASS 3: Strictly Isolated Post-Op fs.override_patch ----------------
-    for k, fs in enumerate(spec.frames):
-        ov_rel = getattr(fs, "override_patch", None)
-        if not ov_rel:
-            continue
-        ov_p = (spec.dir / ov_rel).resolve()
-        if not ov_p.exists():
-            raise MotionPlanError(f"frame {fs.id!r}: override_patch not found: {ov_rel}", code="missing-referenced-file")
-        ov_txt = ov_p.read_text(encoding="utf-8")
-        if mode == "m2":
-            m2r = apply_m2_patch(
-                states[k], ov_txt, spec.layers_spec, fs.id,
-                op_table=op_table, source_file=ov_rel, f0_state=states[0],
-            )
-            states[k] = m2r.state
-            changed_counts[k] += m2r.changed_pixels
-        elif mode == "m1":
-            anat = spec.anatomy_spec
-            m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
-            m1r = apply_m1_patch(
-                states[k], ov_txt, anat, by_id_m1, fs.id,
-                m0_masks=m0_masks, op_table=op_table, source_file=ov_rel,
-            )
-            states[k] = m1r.state
-            by_id_m1[fs.id] = m1r.state
-            changed_counts[k] += m1r.changed_pixels
-        else:
-            res = apply_patch(
-                states[k], ov_txt,
-                base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id, source_file=ov_rel,
-            )
-            states[k] = res.grid
-            flat_lins[k] = res.lineage
-            changed_counts[k] += res.changed_pixels
+    has_override_patches = any(getattr(fs, "override_patch", None) for fs in spec.frames)
+    if has_override_patches:
+        import json as _json
+        from .polish2d import apply_polish_patch
+
+        eff_vp = visual_plan
+        if eff_vp is None:
+            for base_d in (getattr(spec, "sprite_root", None), getattr(spec, "dir", None)):
+                if base_d is not None:
+                    vp_cand = Path(base_d) / "visual_plan.json"
+                    if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
+                        try:
+                            eff_vp = _json.loads(vp_cand.read_text(encoding="utf-8"))
+                            break
+                        except (OSError, ValueError):
+                            pass
+
+        for k, fs in enumerate(spec.frames):
+            ov_rel = getattr(fs, "override_patch", None)
+            if not ov_rel:
+                continue
+            ov_p = (spec.dir / ov_rel).resolve()
+            if not ov_p.exists():
+                raise MotionPlanError(f"frame {fs.id!r}: override_patch not found: {ov_rel}", code="missing-referenced-file")
+            ov_txt = ov_p.read_text(encoding="utf-8")
+            if mode == "m2":
+                bp_k = mold_blueprints[k] if mold_blueprints is not None else None
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=bp_k,
+                    lspec=spec.layers_spec,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    hidden_layers=hidden_set,
+                )
+                states[k] = res_ov["state"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
+            elif mode == "m1":
+                anat = spec.anatomy_spec
+                m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=None,
+                    lspec=None,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    anat=anat,
+                    by_id_m1=by_id_m1,
+                    m0_masks=m0_masks,
+                )
+                states[k] = res_ov["state"]
+                by_id_m1[fs.id] = res_ov["state"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
+            else:
+                res_ov = apply_polish_patch(
+                    states[k],
+                    ov_txt,
+                    bp=None,
+                    lspec=None,
+                    visual_plan=eff_vp,
+                    op_table=op_table,
+                    frame_id=fs.id,
+                    source_file=ov_rel,
+                    f0_state=(None if k == 0 else states[0]),
+                    base_lineage=flat_lins[k],
+                )
+                states[k] = res_ov["grid"]
+                flat_lins[k] = res_ov["lineage"]
+                changed_counts[k] += int(res_ov["changed_pixels"])
 
     # Wrap into ResolvedFrame objects
     out: List[Any] = []
     for k, fs in enumerate(spec.frames):
+        bp_k = mold_blueprints[k] if mold_blueprints is not None else None
         if mode == "m2":
             st = states[k]
-            out.append(ResolvedFrame(fs, st.grid, changed_counts[k], empty_flags[k], m2_state=st, lineage=st.lineage))
+            out.append(
+                ResolvedFrame(
+                    fs,
+                    st.grid,
+                    changed_counts[k],
+                    empty_flags[k],
+                    m2_state=st,
+                    lineage=st.lineage,
+                    mold_blueprint=bp_k,
+                )
+            )
         elif mode == "m1":
             st = states[k]
             out.append(ResolvedFrame(fs, st.grid, changed_counts[k], empty_flags[k], m1_state=st, lineage=st.lineage))

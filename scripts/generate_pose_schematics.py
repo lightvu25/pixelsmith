@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 5 deterministic MIT owner-original pixel-art pose/depth schematic PNGs (VR-001..VR-005)."""
+"""Generate 7 deterministic MIT owner-original pixel-art pose/depth/detail schematic PNGs (VR-001..VR-007)."""
 from __future__ import annotations
 
 import argparse
@@ -505,6 +505,157 @@ def render_vr005(out_path: Path) -> None:
     Image.fromarray(arr, "RGBA").save(out_path, "PNG")
 
 
+def render_vr006(out_path: Path) -> None:
+    """VR-006: Crunchy High-to-Low Melee Attack Arc, Giant Serrated Smear Fan, Push-off Dust & 2x Hit-Stop."""
+    arr = make_canvas(480, 270)
+    draw_text(arr, 14, 10, "VR-006  CRUNCHY HIGH-TO-LOW ATTACK + SERRATED SMEAR FAN + 2X HIT-STOP", ACCENT_GOLD, scale=1)
+
+    labels = [
+        ("1 READY", "110MS", TEXT_MUTED),
+        ("2 HIGH COIL", "135MS", ACCENT_GOLD),
+        ("3 SMEAR FAN", "55MS", ACCENT_CYAN),
+        ("4 HIT-STOP", "140MS", ACCENT_CORAL),
+        ("5 FOLLOW", "75MS", ACCENT_MINT),
+        ("6 RECOVER", "110MS", TEXT_MUTED),
+    ]
+    pw, ph = 72, 178
+    for i, (title, ms_s, col_t) in enumerate(labels):
+        px = 12 + i * 76
+        py = 30
+        draw_panel(arr, px, py, pw, ph)
+        draw_text(arr, px + 4, py + 6, title, col_t, scale=1)
+        draw_text(arr, px + 4, py + 15, ms_s, TEXT_MAIN, scale=1)
+        gy = py + 150
+        draw_line(arr, px + 6, gy, px + pw - 7, gy, GRID_LINE)
+
+        cx = px + 30
+        # Simple stylized fighter silhouette + high-to-low blade + smear progression
+        if i == 0:  # Ready
+            fill_rect(arr, cx - 5, gy - 34, 10, 18, SIL_NEAR_MID)
+            draw_ellipse(arr, cx, gy - 41, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 3, gy - 16, cx - 7, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 3, gy - 16, cx + 7, gy, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 5, gy - 26, cx + 18, gy - 34, ACCENT_GOLD, 2)
+        elif i == 1:  # High coil anticipation (weapon raised HIGH behind shoulder)
+            fill_rect(arr, cx - 9, gy - 32, 10, 17, SIL_NEAR_MID)
+            draw_ellipse(arr, cx - 4, gy - 39, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 6, gy - 15, cx - 12, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 1, gy - 15, cx + 5, gy, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx - 4, gy - 30, cx - 16, gy - 68, ACCENT_GOLD, 3)
+            draw_line(arr, cx - 16, gy - 68, cx + 16, gy - 54, ACCENT_GOLD, 1, dash=2)
+        elif i == 2:  # Giant serrated smear fan (high -> low!) + pushoff dust
+            fill_rect(arr, cx + 2, gy - 30, 11, 16, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 8, gy - 37, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx, gy - 14, cx - 14, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 8, gy - 14, cx + 14, gy, SIL_NEAR_SHAD, 3)
+            # Giant filled serrated crescent wedge sweeping high-to-low
+            draw_polygon(arr, [
+                (cx - 12, gy - 70), (cx + 12, gy - 72), (cx + 34, gy - 48),
+                (cx + 36, gy - 14), (cx + 16, gy - 18), (cx + 18, gy - 36),
+                (cx + 6, gy - 52), (cx - 4, gy - 58),
+            ], ACCENT_CYAN)
+            draw_polygon(arr, [
+                (cx + 8, gy - 68), (cx + 32, gy - 46), (cx + 34, gy - 16),
+                (cx + 26, gy - 18), (cx + 24, gy - 42), (cx + 6, gy - 58),
+            ], TEXT_MAIN)
+            # Push-off foot dust behind rear heel
+            draw_ellipse(arr, cx - 18, gy - 4, 6, 3, DUST_LIGHT)
+            draw_ellipse(arr, cx - 23, gy - 8, 4, 2, DUST_MID)
+        elif i == 3:  # Hit-stop hold + decaying serrated arc + directional splash
+            fill_rect(arr, cx + 4, gy - 28, 11, 15, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 10, gy - 35, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx + 1, gy - 13, cx - 13, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 9, gy - 13, cx + 15, gy, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 12, gy - 22, cx + 30, gy - 10, ACCENT_GOLD, 3)
+            draw_line(arr, cx + 22, gy - 48, cx + 34, gy - 24, ACCENT_CYAN, 2)
+            draw_line(arr, cx + 34, gy - 24, cx + 28, gy - 8, TEXT_MAIN, 2)
+            # Impact splash starburst at low strike tip
+            draw_ellipse(arr, cx + 31, gy - 10, 4, 4, TEXT_MAIN)
+            draw_line(arr, cx + 31, gy - 10, cx + 39, gy - 18, ACCENT_CORAL, 2)
+            draw_line(arr, cx + 31, gy - 10, cx + 39, gy - 2, ACCENT_GOLD, 2)
+            draw_line(arr, cx + 31, gy - 10, cx + 24, gy - 2, ACCENT_CORAL, 1)
+        elif i == 4:  # Follow-through decay
+            fill_rect(arr, cx + 2, gy - 30, 10, 16, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 7, gy - 37, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 1, gy - 14, cx - 10, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 7, gy - 14, cx + 12, gy, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 10, gy - 22, cx + 26, gy - 14, ACCENT_GOLD, 2)
+            draw_line(arr, cx + 26, gy - 16, cx + 34, gy - 22, ACCENT_MINT, 1)
+        else:  # Recover
+            fill_rect(arr, cx - 4, gy - 34, 10, 18, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 1, gy - 41, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 2, gy - 16, cx - 6, gy, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 3, gy - 16, cx + 7, gy, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 5, gy - 26, cx + 18, gy - 33, ACCENT_GOLD, 2)
+
+    draw_panel(arr, 12, 214, 456, 46)
+    draw_text(arr, 20, 222, "RULE 1: SWING HIGH-TO-LOW (COIL ABOVE SHOULDER -> CLEAVE LOW FORWARD >= 1.35X REACH)", ACCENT_CYAN, scale=1)
+    draw_text(arr, 20, 234, "RULE 2: GIANT SERRATED SMEAR FAN (55MS) -> 2X HIT-STOP (140MS) + SPLASH -> 3F DECAY", ACCENT_GOLD, scale=1)
+    draw_text(arr, 20, 246, "RULE 3: ANCHOR LUNGE WITH FOOT PUSH-OFF DUST; CLEAR EPHEMERAL VFX BEFORE RECOVERY", TEXT_MAIN, scale=1)
+    Image.fromarray(arr, "RGBA").save(out_path, "PNG")
+
+
+def render_vr007(out_path: Path) -> None:
+    """VR-007: Pixel Detail Density (2x2 Clusters + Inter-Part AO + Rim) vs Low-Poly Flat & Normal Relighting."""
+    arr = make_canvas(480, 270)
+    draw_text(arr, 14, 10, "VR-007  PIXEL CLUSTER DETAIL DENSITY, DEPTH AO, RIM + NORMAL MAP RELIGHTING", ACCENT_GOLD, scale=1)
+
+    # Panel 1: Flat Low-Poly (BAD)
+    draw_panel(arr, 12, 30, 146, 178)
+    draw_text(arr, 20, 38, "BAD: FLAT 2-TONE LIMB", ACCENT_CORAL, scale=1)
+    draw_text(arr, 20, 48, "LOW-POLY FEEL (<3 TONES)", TEXT_MUTED, scale=1)
+    draw_ellipse(arr, 84, 124, 34, 52, SIL_OUTLINE)
+    draw_ellipse(arr, 84, 124, 31, 49, SIL_NEAR_MID)
+    fill_rect(arr, 54, 80, 14, 88, SIL_NEAR_SHAD)
+    draw_text(arr, 20, 188, "MAX_CC > 75%  FAILS QA", ACCENT_CORAL, scale=1)
+
+    # Panel 2: High-Detail 2x2 Clusters + Inter-Part AO + Crisp Rim (GOOD)
+    draw_panel(arr, 166, 30, 148, 178)
+    draw_text(arr, 174, 38, "GOOD: 4-TONE + AO + RIM", ACCENT_MINT, scale=1)
+    draw_text(arr, 174, 48, "2X2 CLUSTERS + SEAMS", TEXT_MUTED, scale=1)
+    draw_ellipse(arr, 240, 124, 34, 52, SIL_OUTLINE)
+    draw_ellipse(arr, 240, 124, 31, 49, SIL_NEAR_MID)
+    # Shadow side + depth AO band at socket
+    draw_ellipse(arr, 254, 130, 20, 42, SIL_NEAR_SHAD)
+    fill_rect(arr, 212, 76, 56, 8, SIL_FAR_DARK)  # Socket inter-part AO
+    # Coherent 2x2 plate/muscle clusters + crisp specular rim on light-facing edge
+    for ry in (92, 114, 136, 154):
+        fill_rect(arr, 216, ry, 46, 4, SIL_FAR_DARK)  # Armor/chitin plate seam
+        fill_rect(arr, 218, ry - 4, 18, 4, SIL_NEAR_HI)  # Bright specular cluster
+    draw_line(arr, 212, 86, 210, 156, TEXT_MAIN, thickness=2)  # Crisp stepped rim
+    draw_text(arr, 174, 188, "UV-LOCKED CLUSTERS PASS", ACCENT_MINT, scale=1)
+
+    # Panel 3: Tangent-Space Normal Map (OpenGL +Y up)
+    draw_panel(arr, 322, 30, 146, 178)
+    draw_text(arr, 330, 38, "TANGENT _NORMAL.PNG", ACCENT_CYAN, scale=1)
+    draw_text(arr, 330, 48, "UNITY URP +Y UP (OPENGL)", TEXT_MUTED, scale=1)
+    cx, cy, rx, ry = 395, 124, 32, 48
+    for yy in range(cy - ry, cy + ry + 1):
+        for xx in range(cx - rx, cx + rx + 1):
+            nx = (xx - cx) / float(rx)
+            ny = -(yy - cy) / float(ry)  # OpenGL +Y up
+            r2 = nx * nx + ny * ny
+            if r2 <= 1.0:
+                nz = (1.0 - r2) ** 0.5
+                # Add subtle horizontal armor plate bump into ny
+                if (yy - (cy - ry)) % 22 in (0, 1):
+                    ny = max(-0.9, ny - 0.35)
+                elif (yy - (cy - ry)) % 22 in (2, 3):
+                    ny = min(0.9, ny + 0.35)
+                nlen = (nx * nx + ny * ny + nz * nz) ** 0.5
+                r_c = int(round((0.5 * (nx / nlen) + 0.5) * 255))
+                g_c = int(round((0.5 * (ny / nlen) + 0.5) * 255))
+                b_c = int(round((0.5 * (nz / nlen) + 0.5) * 255))
+                arr[yy, xx] = (r_c, g_c, b_c, 255)
+    draw_text(arr, 330, 188, "0PX ALPHA PARITY + _NORM", ACCENT_CYAN, scale=1)
+
+    draw_panel(arr, 12, 214, 456, 46)
+    draw_text(arr, 20, 222, "RULE 1: LARGE PARTS (>=80PX INTERIOR) NEED >=3 TONES + COHERENT 2X2 CLUSTERS (NO NOISE)", ACCENT_CYAN, scale=1)
+    draw_text(arr, 20, 234, "RULE 2: USE INTER-PART DEPTH AO AT SOCKETS + CRISP STEPPED RIM ON LIGHT-FACING EDGES", ACCENT_GOLD, scale=1)
+    draw_text(arr, 20, 246, "RULE 3: EXPORT --NORMAL-MAPS (OPENGL +Y UP) FOR DEAD-CELLS-STYLE DYNAMIC 2D RELIGHTING", TEXT_MAIN, scale=1)
+    Image.fromarray(arr, "RGBA").save(out_path, "PNG")
+
+
 def generate_all(out_root: Path) -> List[Path]:
     targets = [
         (out_root / "Animation Principles" / "VR-001_run_8_6_4_torso_yaw.png", render_vr001),
@@ -512,6 +663,8 @@ def generate_all(out_root: Path) -> List[Path]:
         (out_root / "Animation Principles" / "VR-003_attack_hero_vs_enemy_smear.png", render_vr003),
         (out_root / "Pixel Clusters Shading" / "VR-004_3d_volume_planes_limb_depth.png", render_vr004),
         (out_root / "Background" / "VR-005_bg_3plane_atmospheric_depth.png", render_vr005),
+        (out_root / "Animation Principles" / "VR-006_crunchy_attack_high_to_low_smear.png", render_vr006),
+        (out_root / "Pixel Clusters Shading" / "VR-007_pixel_detail_density_and_normal_shading.png", render_vr007),
     ]
     created: List[Path] = []
     for path, fn in targets:
@@ -522,7 +675,7 @@ def generate_all(out_root: Path) -> List[Path]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate VR-001..VR-005 MIT owner-original schematic PNGs.")
+    parser = argparse.ArgumentParser(description="Generate VR-001..VR-007 MIT owner-original schematic PNGs.")
     parser.add_argument(
         "--out-dir",
         type=Path,

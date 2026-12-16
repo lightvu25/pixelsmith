@@ -1,0 +1,157 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "golem knight",
+    "role": "player_character_sprite",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "palette-locked",
+      "pixel-crisp-no-aa"
+    ],
+    "acceptance_criteria": [
+      "readable silhouette",
+      "consistent blade length"
+    ],
+    "canvas": [
+      64,
+      64
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "depth_order": [],
+    "notes": "",
+    "layers_ref": "layers.json"
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "parts_summary": [],
+    "attachment_notes": "",
+    "anatomy_ref": "anatomy.json"
+  },
+  "shape": {
+    "silhouette_goal": "clear knight",
+    "proportion_notes": "",
+    "negative_space_cues": [],
+    "key_readability_features": []
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [],
+    "plane_breaks": []
+  },
+  "materials": {
+    "armor_body": {
+      "palette_chars": [
+        "0",
+        "8",
+        "9",
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "surface_class": "cloth",
+      "assigned_parts": [
+        "torso",
+        "arm_r",
+        "leg_r"
+      ]
+    },
+    "helm_warm": {
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3",
+        "4",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f"
+      ],
+      "surface_class": "cloth",
+      "assigned_parts": [
+        "head"
+      ]
+    },
+    "receding_limbs": {
+      "palette_chars": [
+        "0",
+        "d",
+        "e",
+        "f"
+      ],
+      "surface_class": "cloth",
+      "assigned_parts": [
+        "arm_l",
+        "leg_l"
+      ]
+    },
+    "blade_metal": {
+      "palette_chars": [
+        "0",
+        "4",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "surface_class": "metal",
+      "assigned_parts": [
+        "sword"
+      ]
+    },
+    "fx_smear": {
+      "palette_chars": [
+        "0",
+        "4",
+        "a",
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      "surface_class": "vfx",
+      "assigned_parts": [
+        "vfx"
+      ]
+    }
+  },
+  "palette_light": {
+    "palette_source": "sweetie16",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "dark outline -> shadow -> mid -> highlight",
+    "hue_shift_notes": "cool shadows"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "coherent clusters",
+    "dither_policy": "none",
+    "intentional_1px": [
+      {
+        "label": "eyes",
+        "part": "head",
+        "coords": [
+          [
+            29,
+            22
+          ],
+          [
+            31,
+            22
+          ]
+        ],
+        "reason": "1px eye dots"
+      }
+    ],
+    "contour_rules": "1px outline"
+  },
+  "motion": {
+    "mode": "animated",
+    "anticipated_clearance_parts": []
+  }
+}

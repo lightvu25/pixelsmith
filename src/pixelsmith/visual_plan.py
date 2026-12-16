@@ -66,7 +66,7 @@ _ANATOMY_MODES = {"none", "semantic_parts", "rigged", "not_applicable"}
 _FORM_MODES = {"flat_cel", "volumetric_2d", "not_applicable"}
 _SURFACE_CLASSES = {
     "matte", "metal", "foliage", "bark", "cloth", "skin",
-    "leather", "glass", "stone", "emissive", "vfx", "liquid", "wood", "bone",
+    "leather", "glass", "stone", "emissive", "vfx", "liquid", "slime", "wood", "bone",
     "soil", "grass", "cloud", "atmosphere", "ceramic", "ice", "fabric",
 }
 _LIGHT_DIRS = {

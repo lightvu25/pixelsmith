@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -103,6 +103,8 @@ class FrameSpec:
     kind: str = "key"  # key | inbetween
     between: Optional[List[str]] = None  # for in-betweens: the two key ids it sits between
     parts: Optional[str] = None
+    layer_z_override: Optional[Dict[str, int]] = None
+    role: Optional[str] = None
 
 
 @dataclass
@@ -123,11 +125,15 @@ class AnimSpec:
     layers: Optional[str] = None
     choreography: Optional[str] = None
     motion_plan: Optional[str] = None
+    mold: Optional[str] = None
     workspace_root: Optional[Path] = None
     anatomy_spec: Optional[AnatomySpec] = None
     layers_spec: Optional[object] = None
     sprite_root: Optional[Path] = None
     motion_plan_spec: Optional[dict] = None
+    mold_spec: Optional[Dict[str, Any]] = None
+    normal_maps: bool = False
+    normal_y_convention: str = "opengl"
 
     @property
     def dir(self) -> Path:
@@ -155,6 +161,7 @@ class ResolvedFrame:
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
     lineage: Optional[object] = None
+    mold_blueprint: Optional[Any] = None
 
 
 def _resolve_flat_master(
@@ -216,10 +223,16 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         raise SpecError(f"{p}: spec root must be an object", code="invalid-field-type")
 
     had_anatomy_decl = raw.get("anatomy") is not None
+    had_layers_decl = raw.get("layers") is not None
     anat_rel = None if ignore_anatomy else raw.get("anatomy")
     layers_rel = None if ignore_anatomy else raw.get("layers")
+    mold_rel = None if ignore_anatomy else raw.get("mold")
     if layers_rel is not None and anat_rel is None:
         raise SpecError("layers-requires-anatomy: 'layers' requires 'anatomy' in spec.json", code="layers-requires-anatomy")
+    if mold_rel is not None and layers_rel is None:
+        raise SpecError("mold-requires-layers: 'mold' requires M2 'layers' in spec.json", code="mold-requires-layers")
+    if mold_rel is not None and (not isinstance(mold_rel, str) or not mold_rel.strip()):
+        raise SpecError(f"{p}: 'mold' must be a non-empty string path", code="invalid-field-type")
 
     anatomy_mode = anat_rel is not None or layers_rel is not None
     if anatomy_mode:
@@ -254,6 +267,38 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             raise SpecError(f"{p}: frame {fid!r} invalid duration_ms", code="invalid-field-type")
         if anatomy_mode and f.get("parts") is not None and not isinstance(f.get("parts"), str):
             raise SpecError(f"{p}: frame {fid!r} 'parts' must be a string path", code="invalid-field-type")
+        raw_lzo = f.get("layer_z_override")
+        parsed_lzo: Optional[Dict[str, int]] = None
+        if raw_lzo is not None:
+            if not isinstance(raw_lzo, dict):
+                raise SpecError(
+                    f"{p}: frame {fid!r} 'layer_z_override' must be an object mapping layer_id -> int",
+                    code="invalid-spec-field",
+                )
+            parsed_lzo = {}
+            for lzo_k, lzo_v in raw_lzo.items():
+                if not isinstance(lzo_k, str) or not lzo_k:
+                    raise SpecError(
+                        f"{p}: frame {fid!r} 'layer_z_override' keys must be non-empty layer id strings",
+                        code="invalid-spec-field",
+                    )
+                if not is_int_strict(lzo_v):
+                    raise SpecError(
+                        f"{p}: frame {fid!r} layer_z_override[{lzo_k!r}] must be an integer (got {lzo_v!r})",
+                        code="invalid-spec-field",
+                    )
+                parsed_lzo[lzo_k] = int(lzo_v)
+        raw_role = f.get("role")
+        parsed_role: Optional[str] = None
+        if raw_role is not None:
+            from .mold import FRAME_ROLES
+
+            if not isinstance(raw_role, str) or raw_role not in FRAME_ROLES:
+                raise SpecError(
+                    f"{p}: frame {fid!r} role must be one of {', '.join(FRAME_ROLES)} (got {raw_role!r})",
+                    code="invalid-spec-field",
+                )
+            parsed_role = raw_role
         frames.append(
             FrameSpec(
                 id=fid,
@@ -267,6 +312,8 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 kind=str(f.get("kind", "key")),
                 between=list(f["between"]) if f.get("between") else None,
                 parts=f.get("parts"),
+                layer_z_override=parsed_lzo,
+                role=parsed_role,
             )
         )
         if frames[-1].kind not in ("key", "inbetween"):
@@ -281,6 +328,20 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 raise SpecError(f"{p}: check {ck!r} must be numeric", code="invalid-field-type")
             if ck == "min_socket_retain" and not (0.0 < float(cv) <= 1.0):
                 raise SpecError(f"{p}: min_socket_retain={cv} must be in (0.0, 1.0]", code="invalid-spec-field")
+
+    raw_norm_maps = raw.get("normal_maps", False)
+    if not isinstance(raw_norm_maps, bool):
+        raise SpecError(f"{p}: normal_maps must be a boolean", code="invalid-field-type")
+    raw_norm_conv = raw.get("normal_y_convention", "opengl")
+    if not isinstance(raw_norm_conv, str):
+        raise SpecError(f"{p}: normal_y_convention must be a string", code="invalid-field-type")
+    from .normal_map import NORMAL_Y_CONVENTIONS
+    norm_conv_val = raw_norm_conv.strip().lower()
+    if norm_conv_val not in NORMAL_Y_CONVENTIONS:
+        raise SpecError(
+            f"{p}: normal_y_convention must be one of {', '.join(NORMAL_Y_CONVENTIONS)} (got {raw_norm_conv!r})",
+            code="invalid-spec-field",
+        )
 
     spec = AnimSpec(
         name=str(raw["name"]),
@@ -299,6 +360,9 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         layers=layers_rel,
         choreography=raw.get("choreography"),
         motion_plan=raw.get("motion_plan"),
+        mold=mold_rel,
+        normal_maps=raw_norm_maps,
+        normal_y_convention=norm_conv_val,
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")
@@ -320,7 +384,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         master_p = resolve_contained_file(res_dir_early, raw["master"], w_root, w_root, max_leading_up=2, err_cls=SpecError)
         sprite_root = master_p.parent.resolve(strict=True)
         for fs in frames:
-            for ref_val in (fs.grid, fs.patch, fs.parts):
+            for ref_val in (fs.grid, fs.patch, fs.override_patch, fs.parts):
                 if ref_val is not None:
                     resolve_contained_file(res_dir_early, ref_val, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
         anat_p = resolve_contained_file(res_dir_early, anat_rel, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
@@ -352,7 +416,34 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             )
             if layers_spec.anatomy_spec.path.resolve(strict=True) != anat_p:
                 raise SpecError("invalid-spec-field: layers.json anatomy does not match spec.json anatomy", code="invalid-spec-field")
+            for fs in frames:
+                if fs.layer_z_override is not None:
+                    for lid in fs.layer_z_override:
+                        if lid not in layers_spec.layers_by_id:
+                            raise SpecError(
+                                f"{p}: frame {fs.id!r} layer_z_override references unknown layer {lid!r}",
+                                code="invalid-spec-field",
+                            )
             spec.layers_spec = layers_spec
+        if spec.mold is not None:
+            from .mold import MoldError, load_mold_spec
+
+            mold_p = resolve_contained_file(
+                res_dir_early, spec.mold, sprite_root, w_root, max_leading_up=2, err_cls=SpecError
+            )
+            spec.mold_spec = load_mold_spec(
+                mold_p,
+                spec=spec,
+                anatomy_spec=anat_spec,
+                layers_spec=spec.layers_spec,
+            )
+            f0_id = frames[0].id
+            for k_f, fs in enumerate(frames):
+                if k_f >= 1 and fs.base not in ("master", f0_id):
+                    raise MoldError(
+                        f"frame {fs.id!r}: Mode M requires base 'master' or {f0_id!r} (got {fs.base!r})",
+                        code="invalid-spec-field",
+                    )
         spec.workspace_root = w_root
         spec.anatomy_spec = anat_spec
         spec.sprite_root = sprite_root
@@ -362,12 +453,9 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             from .motion_plan import load_motion_plan
 
             mp_p = resolve_contained_file(res_dir_early, spec.motion_plan, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
-            for fs in frames:
-                if fs.override_patch is not None:
-                    resolve_contained_file(res_dir_early, fs.override_patch, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
             vp_obj: Optional[dict] = None
             vp_cand = sprite_root / "visual_plan.json"
-            if vp_cand.is_file():
+            if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
                 try:
                     vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -409,12 +497,19 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             mp_p = resolve_contained_file(res_dir_flat, spec.motion_plan, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
             vp_obj = None
             vp_cand = flat_root / "visual_plan.json"
-            if vp_cand.is_file():
+            if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
                 try:
                     vp_obj = json.loads(vp_cand.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
                     vp_obj = None
             spec.motion_plan_spec = load_motion_plan(mp_p, spec=spec, visual_plan=vp_obj, strict_rigid_veto=True)
+    if spec.layers_spec is None and not (ignore_anatomy and had_layers_decl):
+        for fs in frames:
+            if fs.layer_z_override is not None:
+                raise SpecError(
+                    f"{p}: frame {fs.id!r} 'layer_z_override' requires M2 multi-layer mode ('layers' in spec.json)",
+                    code="invalid-spec-field",
+                )
     return spec
 
 
@@ -429,6 +524,15 @@ def resolve_frames_with_trace(spec: AnimSpec) -> Tuple[List[ResolvedFrame], Buil
     return frames, op_table
 
 
+def spec_uses_layered_pipeline(spec: AnimSpec) -> bool:
+    """Return True when `spec` activates Mold, MotionPlan, or Pass-3 `override_patch` evaluation."""
+    return (
+        (getattr(spec, "mold_spec", None) is not None)
+        or (getattr(spec, "motion_plan_spec", None) is not None)
+        or any(getattr(fs, "override_patch", None) is not None for fs in spec.frames)
+    )
+
+
 def resolve_frames_with_motion_context(
     spec: AnimSpec,
     *,
@@ -437,7 +541,7 @@ def resolve_frames_with_motion_context(
     visual_plan: Optional[dict] = None,
 ) -> Tuple[List[ResolvedFrame], Optional[object]]:
     """Resolve frames and also return `MotionEvalContext` when motion ops are active."""
-    has_motion = (spec.motion_plan_spec is not None) or any(fs.override_patch is not None for fs in spec.frames)
+    has_motion = spec_uses_layered_pipeline(spec)
     if not has_motion:
         return resolve_frames(spec, trace_enabled=trace_enabled, op_table=op_table), None
     if trace_enabled and op_table is None:
@@ -446,7 +550,7 @@ def resolve_frames_with_motion_context(
 
     if visual_plan is None and spec.sprite_root is not None:
         vp_cand = spec.sprite_root / "visual_plan.json"
-        if vp_cand.is_file():
+        if not is_symlink_or_junction(vp_cand) and vp_cand.is_file():
             try:
                 visual_plan = json.loads(vp_cand.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
@@ -467,7 +571,7 @@ def resolve_frames(
 ) -> List[ResolvedFrame]:
     if trace_enabled and op_table is None:
         op_table = _make_op_table(spec)
-    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+    if spec_uses_layered_pipeline(spec):
         frames, _mctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
         return frames
     if spec.layers_spec is not None:
@@ -635,6 +739,7 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
             g = load_grid(str(spec.dir / fs.grid), anat.master_grid.palette)
             if not bool((g.data == anat.master_grid.data).all()):
                 raise SpecError("frame 0 grid differs from master.pgrid in M2", code="invalid-spec-field")
+            base_st = st0
             st = init_m2_frame0(lspec, op_table=op_table)
             changed = 0
         else:
@@ -666,6 +771,22 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
             else:
                 st = inherit_m2_state(base_st, fs.base, lspec)
                 changed = 0
+        if fs.layer_z_override is not None:
+            st.layer_z_override = dict(fs.layer_z_override) or None
+            st.recompute_composite(lspec)
+            if st.layer_lineage is not None:
+                from .provenance import compute_m2_composite_lineage
+
+                st.lineage = compute_m2_composite_lineage(
+                    st.layer_lineage,
+                    st.stack,
+                    lspec,
+                    f0_stack=(None if idx_f == 0 else st0.stack),
+                    base_stack=(None if idx_f == 0 else base_st.stack),
+                    z_override=st.layer_z_override,
+                    ref_z_override=(None if idx_f == 0 else st0.layer_z_override),
+                )
+            changed = int((st.grid.data != base_st.grid.data).sum())
         by_id[fs.id] = st
         out.append(ResolvedFrame(fs, st.grid, changed, empty, m2_state=st, lineage=st.lineage))
     return out
@@ -686,6 +807,7 @@ def keys_only(frames: List[ResolvedFrame]) -> List[ResolvedFrame]:
                     m1_state=f.m1_state,
                     m2_state=f.m2_state,
                     lineage=f.lineage,
+                    mold_blueprint=getattr(f, "mold_blueprint", None),
                 )
             )
         elif out:
@@ -804,24 +926,166 @@ def write_sheet(frames: List[ResolvedFrame], path, columns: Optional[int]) -> Tu
     return sheet.width, sheet.height, cols
 
 
-def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, size: Tuple[int, int, int]) -> dict:
+def _resolve_frame_normal_bytes(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    *,
+    columns: Optional[int],
+    y_convention: str,
+) -> Tuple[List[bytes], bytes]:
+    """Generate per-frame normal PNG bytes (hitting rig25d SHA-256 analytic cache when valid) and packed sheet PNG bytes."""
+    import hashlib
+    from .anatomy import is_symlink_or_junction
+    from .normal_map import (
+        encode_normal_rgba,
+        normalize_y_convention,
+        pack_normal_sheet,
+        resolve_frame_normal_masks,
+        synthesize_normal_map_2d,
+        verify_normal_map_parity,
+    )
+
+    conv = normalize_y_convention(y_convention)
+    spec_dir_res = spec.dir.resolve(strict=False)
+    cache_frames: Dict[str, Any] = {}
+    cache_path = spec.dir / "normals" / "normal_cache.json"
+    if cache_path.is_file() and not is_symlink_or_junction(cache_path) and not is_symlink_or_junction(cache_path.parent):
+        try:
+            cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cache_obj, dict)
+                and cache_obj.get("schema") == "pixelsmith-normal-cache/1"
+                and str(cache_obj.get("y_convention", "")).lower() == conv
+                and isinstance(cache_obj.get("frames"), dict)
+            ):
+                cache_frames = cache_obj["frames"]
+        except (OSError, json.JSONDecodeError):
+            cache_frames = {}
+
+    frame_norm_bytes: List[bytes] = []
+    frame_norm_arrays: List[np.ndarray] = []
+    for rf in frames:
+        fid = rf.spec.id
+        data = rf.grid.data
+        frame_sha = hashlib.sha256(np.ascontiguousarray(data, dtype=np.int16).tobytes()).hexdigest()
+
+        used_cache = False
+        c_entry = cache_frames.get(fid)
+        if (
+            isinstance(c_entry, dict)
+            and c_entry.get("sha256") == frame_sha
+            and isinstance(c_entry.get("normal_png"), str)
+        ):
+            try:
+                cand_p = resolve_contained_file(
+                    spec.dir,
+                    c_entry["normal_png"],
+                    spec_dir_res,
+                    spec_dir_res,
+                    max_leading_up=0,
+                    err_cls=SpecError,
+                )
+            except SpecError:
+                cand_p = None
+            if cand_p is not None and cand_p.is_file():
+                try:
+                    raw_nb = cand_p.read_bytes()
+                    with Image.open(io.BytesIO(raw_nb)) as nim:
+                        n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
+                    d_rgba = np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+                    par_findings = verify_normal_map_parity(d_rgba, n_rgba, label=f"{fid}_normal")
+                    if not par_findings:
+                        frame_norm_bytes.append(raw_nb)
+                        frame_norm_arrays.append(n_rgba)
+                        used_cache = True
+                except Exception:
+                    used_cache = False
+
+        if not used_cache:
+            part_g, vfx_m = resolve_frame_normal_masks(spec, rf)
+            bp_obj = getattr(rf, "mold_blueprint", None)
+            bp_norms = getattr(bp_obj, "analytic_normals", None) if bp_obj is not None else None
+            if bp_norms is not None:
+                op = rf.grid.data >= 0
+                vm = (np.asarray(vfx_m, dtype=bool) & op) if vfx_m is not None else np.zeros(op.shape, dtype=bool)
+                bp_arr = np.asarray(bp_norms, dtype=np.float32)
+                bp_valid = (np.linalg.norm(bp_arr, axis=-1) > 0.1) & op & (~vm)
+                need_fb = op & (~vm) & (~bp_valid)
+                final_normals = np.zeros((op.shape[0], op.shape[1], 3), dtype=np.float32)
+                final_normals[..., 2] = 1.0
+                if bp_valid.any():
+                    final_normals[bp_valid] = bp_arr[bp_valid]
+                if need_fb.any():
+                    fb_rgba = synthesize_normal_map_2d(
+                        rf.grid, part_grid=part_g, vfx_mask=vfx_m, y_convention="opengl"
+                    )
+                    fb_xyz = (fb_rgba[..., :3].astype(np.float32) / 255.0) * 2.0 - 1.0
+                    final_normals[need_fb] = fb_xyz[need_fb]
+                if vm.any():
+                    final_normals[vm] = (0.0, 0.0, 1.0)
+                n_rgba = encode_normal_rgba(final_normals, op, y_convention=conv)
+            else:
+                n_rgba = synthesize_normal_map_2d(
+                    rf.grid,
+                    part_grid=part_g,
+                    vfx_mask=vfx_m,
+                    y_convention=conv,
+                )
+            frame_norm_bytes.append(png_bytes(Image.fromarray(n_rgba, mode="RGBA")))
+            frame_norm_arrays.append(n_rgba)
+
+    cols = columns or len(frames)
+    sheet_png_bytes, _sheet_dims = pack_normal_sheet(frame_norm_arrays, columns=cols)
+    return frame_norm_bytes, sheet_png_bytes
+
+
+def sheet_json(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    sheet_name: str,
+    size: Tuple[int, int, int],
+    *,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
+) -> dict:
     g0 = frames[0].grid
     sw, sh, cols = size
     entries = []
     for i, f in enumerate(frames):
         x, y = (i % cols) * g0.width, (i // cols) * g0.height
-        entries.append(
-            {
-                "filename": f"{spec.name} {i}",
-                "frame": {"x": x, "y": y, "w": g0.width, "h": g0.height},
-                "rotated": False,
-                "trimmed": False,
-                "spriteSourceSize": {"x": 0, "y": 0, "w": g0.width, "h": g0.height},
-                "sourceSize": {"w": g0.width, "h": g0.height},
-                "duration": f.spec.duration_ms,
-            }
-        )
+        entry: Dict[str, Any] = {
+            "filename": f"{spec.name} {i}",
+            "frame": {"x": x, "y": y, "w": g0.width, "h": g0.height},
+            "rotated": False,
+            "trimmed": False,
+            "spriteSourceSize": {"x": 0, "y": 0, "w": g0.width, "h": g0.height},
+            "sourceSize": {"w": g0.width, "h": g0.height},
+            "duration": f.spec.duration_ms,
+        }
+        if normal_maps:
+            entry["normalFrame"] = f"frames/{spec.name}_{i:02d}_normal.png"
+        entries.append(entry)
     events = [{"frame": i, "name": e} for i, f in enumerate(frames) for e in f.spec.events]
+    ps_meta: Dict[str, Any] = {
+        "cellWidth": g0.width,
+        "cellHeight": g0.height,
+        "columns": cols,
+        "ppu": spec.ppu,
+        "pivot": spec.pivot,
+        "loop": spec.loop,
+        "events": events,
+        "palette": [to_hex(c) for c in g0.palette],
+    }
+    if normal_maps:
+        from .normal_map import convention_label
+
+        norm_sheet_name = f"{spec.name}_normal.png"
+        ps_meta["normalSheet"] = norm_sheet_name
+        ps_meta["normalConvention"] = convention_label(normal_y_convention)
+        ps_meta["unitySecondaryTexture"] = {
+            "name": "_NormalMap",
+            "file": norm_sheet_name,
+        }
     return {
         "frames": entries,
         "meta": {
@@ -834,16 +1098,7 @@ def sheet_json(spec: AnimSpec, frames: List[ResolvedFrame], sheet_name: str, siz
             "frameTags": [
                 {"name": spec.name, "from": 0, "to": len(frames) - 1, "direction": spec.direction}
             ],
-            "pixelsmith": {
-                "cellWidth": g0.width,
-                "cellHeight": g0.height,
-                "columns": cols,
-                "ppu": spec.ppu,
-                "pivot": spec.pivot,
-                "loop": spec.loop,
-                "events": events,
-                "palette": [to_hex(c) for c in g0.palette],
-            },
+            "pixelsmith": ps_meta,
         },
     }
 
@@ -854,6 +1109,9 @@ def _write_anim_export_scale_sidecars_in_session(
     frames: Sequence[ResolvedFrame],
     sheet_png_bytes: bytes,
     export_scale: int,
+    *,
+    normal_frame_bytes: Optional[Sequence[bytes]] = None,
+    normal_sheet_bytes: Optional[bytes] = None,
 ) -> None:
     """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
     sub = f"export_{export_scale}x" if export_scale > 1 else None
@@ -861,15 +1119,22 @@ def _write_anim_export_scale_sidecars_in_session(
         session.prune_export_scale_dirs(keep_name=sub)
     if export_scale <= 1 or sub is None:
         return
+    keep_names = {f"{spec.name}_{i:02d}.png" for i in range(len(frames))}
     for i, f in enumerate(frames):
         session.write_atomic_bytes((sub, "frames"), f"{spec.name}_{i:02d}.png", png_bytes(f.grid.to_image(export_scale)))
+        if normal_frame_bytes is not None:
+            n_name = f"{spec.name}_{i:02d}_normal.png"
+            keep_names.add(n_name)
+            session.write_atomic_bytes(
+                (sub, "frames"), n_name, scale_png_bytes_nearest(normal_frame_bytes[i], export_scale)
+            )
     if hasattr(session, "prune_stale_files"):
-        session.prune_stale_files(
-            (sub, "frames"),
-            {f"{spec.name}_{i:02d}.png" for i in range(len(frames))},
-            suffix=".png",
-        )
+        session.prune_stale_files((sub, "frames"), keep_names, suffix=".png")
     session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
+    if normal_sheet_bytes is not None:
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_normal.png", scale_png_bytes_nearest(normal_sheet_bytes, export_scale)
+        )
     k_gif_buf = io.BytesIO()
     write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
     session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
@@ -887,6 +1152,8 @@ def build_with_resolved(
     trace_enabled: bool = False,
     aseprite: bool = False,
     export_scale: int = 1,
+    normal_maps: Optional[bool] = None,
+    normal_y_convention: Optional[str] = None,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
     """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
 
@@ -897,14 +1164,23 @@ def build_with_resolved(
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
+    eff_normal_maps = spec.normal_maps if normal_maps is None else bool(normal_maps)
+    from .normal_map import normalize_y_convention
+    eff_norm_conv = normalize_y_convention(
+        spec.normal_y_convention if normal_y_convention is None else normal_y_convention
+    )
     op_table: Optional[BuildOpTable] = None
     motion_ctx: Optional[object] = None
-    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
-        if trace_enabled:
-            op_table = _make_op_table(spec)
-        frames, motion_ctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
-    elif trace_enabled:
-        frames, op_table = resolve_frames_with_trace(spec)
+    need_trace = bool(trace_enabled or eff_normal_maps)
+    if spec_uses_layered_pipeline(spec):
+        internal_op_table = _make_op_table(spec) if need_trace else None
+        frames, motion_ctx = resolve_frames_with_motion_context(
+            spec, trace_enabled=need_trace, op_table=internal_op_table
+        )
+        op_table = internal_op_table if trace_enabled else None
+    elif need_trace:
+        frames, internal_op_table = resolve_frames_with_trace(spec)
+        op_table = internal_op_table if trace_enabled else None
     else:
         frames = resolve_frames(spec)
     replay_findings: List[dict] = []
@@ -918,6 +1194,13 @@ def build_with_resolved(
     sc = scale or _auto_scale(g0.width, g0.height)
     sheet_png = out / f"{spec.name}.png"
     diff_path = out / f"{spec.name}_diff.png"
+    norm_frame_bytes: Optional[List[bytes]] = None
+    norm_sheet_bytes: Optional[bytes] = None
+    norm_sheet_path: Optional[Path] = (out / f"{spec.name}_normal.png") if eff_normal_maps else None
+    if eff_normal_maps:
+        norm_frame_bytes, norm_sheet_bytes = _resolve_frame_normal_bytes(
+            spec, frames, columns=columns, y_convention=eff_norm_conv
+        )
 
     if spec.layers_spec is not None:
         if hide_layers and only_keys:
@@ -925,7 +1208,17 @@ def build_with_resolved(
 
         sheet_buf = io.BytesIO()
         size = write_sheet(frames, sheet_buf, columns)
-        sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+        sheet_meta_bytes = json.dumps(
+            sheet_json(
+                spec,
+                frames,
+                sheet_png.name,
+                size,
+                normal_maps=eff_normal_maps,
+                normal_y_convention=eff_norm_conv,
+            ),
+            indent=2,
+        ).encode("utf-8")
         gif_buf = io.BytesIO()
         gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
         contact_buf = io.BytesIO()
@@ -952,6 +1245,8 @@ def build_with_resolved(
                 gif_bytes=gif_buf.getvalue(),
                 contact_bytes=contact_buf.getvalue(),
                 diff_bytes=diff_bytes,
+                normal_frame_bytes=norm_frame_bytes,
+                normal_sheet_bytes=norm_sheet_bytes,
             )
             if ase_bytes is not None:
                 session.write_atomic_bytes((), f"{spec.name}.aseprite", ase_bytes)
@@ -1019,7 +1314,15 @@ def build_with_resolved(
                     write_mc_diff_sheet(frames, mc_buf, sc)
                     session.write_atomic_bytes((), f"{spec.name}_mcdiff.png", mc_buf.getvalue())
 
-            _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
+            _write_anim_export_scale_sidecars_in_session(
+                session,
+                spec,
+                frames,
+                sheet_buf.getvalue(),
+                exp_scale,
+                normal_frame_bytes=norm_frame_bytes,
+                normal_sheet_bytes=norm_sheet_bytes,
+            )
             session.verify_isolated_export()
 
         summary = {
@@ -1027,12 +1330,15 @@ def build_with_resolved(
             "frames": len(frames),
             "gif_frames": gif_frames,
             "export_scale": exp_scale,
+            "normal_maps": eff_normal_maps,
+            "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
             "op_table": op_table.to_dict() if op_table is not None else None,
             "files": {
                 "sheet": str(sheet_png),
+                "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
                 "json": str(out / f"{spec.name}.json"),
                 "gif": str(out / f"{spec.name}.gif"),
                 "contact": str(out / f"{spec.name}_contact.png"),
@@ -1055,7 +1361,17 @@ def build_with_resolved(
 
     sheet_buf = io.BytesIO()
     size = write_sheet(frames, sheet_buf, columns)
-    sheet_meta_bytes = json.dumps(sheet_json(spec, frames, sheet_png.name, size), indent=2).encode("utf-8")
+    sheet_meta_bytes = json.dumps(
+        sheet_json(
+            spec,
+            frames,
+            sheet_png.name,
+            size,
+            normal_maps=eff_normal_maps,
+            normal_y_convention=eff_norm_conv,
+        ),
+        indent=2,
+    ).encode("utf-8")
     gif_buf = io.BytesIO()
     gif_frames = write_gif(frames, gif_buf, sc, spec.loop, direction=spec.direction)
     contact_buf = io.BytesIO()
@@ -1079,12 +1395,16 @@ def build_with_resolved(
             f_buf = io.BytesIO()
             f.grid.to_image(1).save(f_buf, format="PNG")
             session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.png", f_buf.getvalue())
+            if norm_frame_bytes is not None:
+                session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}_normal.png", norm_frame_bytes[i])
             pgrid_txt = f.grid.to_text()
             if trace_enabled:
                 # Comment-safe header reference ignored by Grid.from_text
                 pgrid_txt = pgrid_txt.replace("---\n", f"# trace-ref: trace/{spec.name}_{i:02d}.ptrace.npz\n---\n", 1)
             session.write_atomic_bytes(("frames",), f"{spec.name}_{i:02d}.pgrid", pgrid_txt.encode("utf-8"))
         session.write_atomic_bytes((), f"{spec.name}.png", sheet_buf.getvalue())
+        if norm_sheet_bytes is not None:
+            session.write_atomic_bytes((), f"{spec.name}_normal.png", norm_sheet_bytes)
         session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
         session.write_atomic_bytes((), f"{spec.name}.gif", gif_buf.getvalue())
         session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_buf.getvalue())
@@ -1104,18 +1424,29 @@ def build_with_resolved(
 
             cached_lint_report = lint_animation(spec, frames)
             crops = write_failure_crops_in_session(session, frames, list(cached_lint_report["findings"]), out)
-        _write_anim_export_scale_sidecars_in_session(session, spec, frames, sheet_buf.getvalue(), exp_scale)
+        _write_anim_export_scale_sidecars_in_session(
+            session,
+            spec,
+            frames,
+            sheet_buf.getvalue(),
+            exp_scale,
+            normal_frame_bytes=norm_frame_bytes,
+            normal_sheet_bytes=norm_sheet_bytes,
+        )
     summary = {
         "name": spec.name,
         "frames": len(frames),
         "gif_frames": gif_frames,
         "export_scale": exp_scale,
+        "normal_maps": eff_normal_maps,
+        "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
         "op_table": op_table.to_dict() if op_table is not None else None,
         "files": {
             "sheet": str(sheet_png),
+            "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
             "json": str(out / f"{spec.name}.json"),
             "gif": str(out / f"{spec.name}.gif"),
             "contact": str(out / f"{spec.name}_contact.png"),
@@ -1146,6 +1477,8 @@ def build(
     trace_enabled: bool = False,
     aseprite: bool = False,
     export_scale: int = 1,
+    normal_maps: Optional[bool] = None,
+    normal_y_convention: Optional[str] = None,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -1163,5 +1496,7 @@ def build(
         trace_enabled=trace_enabled,
         aseprite=aseprite,
         export_scale=export_scale,
+        normal_maps=normal_maps,
+        normal_y_convention=normal_y_convention,
     )
     return summary

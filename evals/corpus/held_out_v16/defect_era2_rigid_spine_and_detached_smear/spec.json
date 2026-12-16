@@ -1,0 +1,97 @@
+{
+  "name": "defect_era2_rigid_spine_and_detached_smear",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "choreography": "choreography.json",
+  "mold": "mold.json",
+  "loop": false,
+  "anchor": "none",
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 110,
+      "kind": "key",
+      "role": "neutral"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "duration_ms": 120,
+      "kind": "key",
+      "role": "anticipation"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "duration_ms": 60,
+      "kind": "key",
+      "role": "breakdown_smear",
+      "patch": "f4.patch"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "duration_ms": 160,
+      "kind": "key",
+      "role": "impact_squash",
+      "events": [
+        "hit"
+      ]
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "key",
+      "role": "follow_through"
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "key",
+      "role": "recovery"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "key"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "duration_ms": 100,
+      "kind": "key",
+      "role": "recovery"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "duration_ms": 110,
+      "kind": "key",
+      "role": "recovery"
+    }
+  ]
+}

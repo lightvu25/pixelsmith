@@ -1,0 +1,9 @@
+layer fg_weapon
+own sword
+limb_smear sword style solid edge b
+own -
+layer vfx_fx
+own vfx
+sculpt_ribbon 46,35 ctrl 55,37 to 60,44 width 3,1 colors b,4 --over
+own -
+layer -

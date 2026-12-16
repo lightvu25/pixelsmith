@@ -101,4 +101,23 @@ Every reported finding must record (where applicable): **defect identifier / cod
 - **`DEF-05` Material/glow dropout & override masking (`material-color-conservation`, `AUDIT: overridden checks`):** Run `pixelsmith qa SPEC` to catch sudden color disappearance and surface relaxed `spec.checks` overrides.
 - **Bounded repairs (`repair-scope-violation`, `downstream-base-regression`):** Snapshot via `pixelsmith repair snapshot SPEC -o before.npz`, edit only inside `repair_scope.json`, and verify with `pixelsmith repair check SPEC --scope repair_scope.json --before before.npz`.
 - **Low-confidence reference pixels (`?` `PART_UNKNOWN`):** Resolve every `?` emitted by `pixelsmith ref convert` before running `pixelsmith anatomy check`.
-- **Live playback review:** Generate an HTML Look-Round Review Pack with `pixelsmith choreo review-pack SPEC -o review_pack` before final human acceptance.
+- **Live playback review:** Generate an HTML Look-Round Review Pack with `pixelsmith choreo review-pack SPEC -o review_pack` before final human acceptance, or build a verified multi-clip reel via `pixelsmith showcase TARGET -o OUT_DIR --verify`.
+
+## 5. Production Craft QA & Normal-Map Gate Codes (`v1.5.1`)
+
+- **Detail density & shading (`low-detail-large-part`, T2 `>=64px` / T3 `48-63px`):** Large non-VFX parts (`>=80px` 4-connected interior) must use `>=3` interior tonal values and coherent `>=2px` pixel clusters (exempting `flat_cel`, `sketch`/`limited`, `slime`, `vfx`, `emissive`, `liquid`). Random 1px static noise and smooth 3-band low-poly cylinders both fail.
+- **Crunchy melee attacks (`attack-missing-smear-trail` T2, `attack-cramped-reach` T2, `attack-weak-elevation-contrast` T3):** Non-thrust/non-projectile `>=10f`, `>=48px` melee attacks require bold smear VFX extending past `f0_bbox` and clear high-to-low strike elevation contrast (`VR-006`).
+- **Temporal craft & loop integrity (`torso-teleport-spike`, `loop-seam-exceeds-step`, `deform-shimmer-budget`, `collapse-mass-loss`, `trailing-static-pad`):** Catches mid-clip torso teleports, rough forward-loop wrap seams, excessive per-frame `deform` shimmer/redraws on rigged clips, unintended silhouette mass collapse (`<78%` non-VFX area), and trailing static dead-pad frames on non-looping clips.
+- **Normal-map & showcase deliverables (`missing-normal-maps`, `normal-map-parity-mismatch`, `showcase-frame0-blank`):** When `normal_maps` is enabled in `spec.json` or `work_order.json`, Tier-1 verifies packed sheet + every per-frame `_normal.png` exist with 0px alpha parity and valid `+Z` hemisphere; `*_showcase.gif` files discovered by `gate` must render a real hero sprite on Frame 0.
+
+## 6. Hybrid Mold & Anti-Stiffness QA Codes (`v1.6.0`)
+
+- **Era-1 Structural Contracts (Tier-2 `ENFORCE`):**
+  - `part-missing`: Non-VFX part present on `f0` vanishes to `0px` on a later frame without an active `complete_occlusion` contract.
+  - `weapon-limb-length-drift`: Rigid weapon/prop/bone principal-axis span drifts `>25%` from `f0` on a non-`breakdown_smear`, non-foreshortened frame without occlusion.
+  - `uncontrolled-calm-shimmer`: `>=80%` of calm frames (`idle` clips, or `neutral` frames outside `breakdown_smear`/`impact_squash` adjacency on `>=6f` clips) show unexempted `part-local-orphan` or `flicker` outside `micro_motion`, `intentional_1px`, and `ephemeral_vfx`.
+  - `excessive-deform-role-ratio`: `idle` clip declares any deform role (`breakdown_smear`, `impact_squash`, `overshoot`), or a `>=4f` clip declares deform roles on `>40%` of its frames.
+- **Era-2 Anti-Stiffness & Combat Readability (Tier-3 `DETECT`, elevated to Tier-2 `FAIL` in `pixelsmith gate SPEC --profile deliver`):**
+  - `rigid-spine-in-dynamic-motion`: Dynamic action lacks coherent spine flexion; animate coherent spine bend (`references/mold-and-2d-polish.md`) or opt out stoic/mechanical rigs explicitly via `choreography.json` `part_roles["torso"] = "quiet"` or `"pinned_anchor"` (never bare `rigid_skeleton`).
+  - `disconnected-attack-smear`: Peak melee smear has `>=60%` of its pixels floating `>4px` away from the swept trajectory of strike limbs/weapons.
+  - `weak-attack-anticipation-or-impact`: `>=10f`, `>=48px` melee attack lacks pre-strike anticipation coil/windup or post-strike impact compression/lunge/hit-stop hold.

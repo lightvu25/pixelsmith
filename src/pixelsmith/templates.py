@@ -10,7 +10,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 # (note, duration_ms, events)
 Frame = tuple
@@ -88,35 +88,35 @@ TEMPLATES: Dict[str, dict] = {
         ],
     },
     "attack": {
-        "description": "5-frame melee attack: anticipation, strike (hit frame), follow-through, recovery. Does not loop.",
+        "description": "5-frame crunchy high-to-low melee attack: high coil, giant serrated smear fan, 2x hit-stop, follow-through, recovery. Does not loop.",
         "loop": False,
         "anchor": "bottom",
         "root_motion": True,
         "checks": {"centroid_tolerance": 4.0, "max_changed_ratio": 0.6},
         "frames": [
-            ("Anticipation: pull back, weapon/limb cocked away from the target.", 100, []),
-            ("Anticipation hold: coil further (1px) to sell the power.", 80, []),
-            ("Strike: fastest frame, limb/weapon extended through the target, optional smear. HIT frame.", 60, ["hit"]),
-            ("Follow-through: overshoot past the target, body leaning into the swing.", 80, []),
-            ("Recovery: return toward the neutral stance.", 120, []),
+            ("Anticipation: pull weapon/limb HIGH overhead behind shoulder, rear foot braced.", 110, []),
+            ("Anticipation hold: coil deeper at peak high windup (2x hold) to sell impending power.", 130, []),
+            ("Smear snap: explosive HIGH-to-LOW cleave through target with giant vfx_smear_fan style serrated + vfx_dust style pushoff (fast 55ms smear).", 55, []),
+            ("Hit / Follow-through: hold extended low impact (~2x hit-stop) with decaying serrated vfx_smear_arc + directional vfx_impact style splash.", 135, ["hit"]),
+            ("Recovery: clear VFX and ease weapon cleanly back to neutral ready stance.", 110, []),
         ],
     },
     "attack_hero": {
-        "description": "Snappy player melee attack: 1f anticipation, explosive strike, follow-through, settle. Does not loop.",
+        "description": "Snappy player high-to-low melee attack: 1f high coil, explosive serrated smear fan, 2x hit-stop splash, settle. Does not loop.",
         "loop": False,
         "anchor": "bottom",
         "root_motion": True,
         "checks": {"centroid_tolerance": 4.0, "max_changed_ratio": 0.65},
         "frames": [
             ("Neutral: alert ready stance before the snap.", 100, []),
-            ("Anticipation: crisp 1-pose coil back, weapon cocked ready to strike.", 70, []),
-            ("Strike: explosive extension through the target with optional smear. HIT frame.", 60, ["hit"]),
-            ("Follow-through: overshoot past the arc, trailing cloth/hair whips forward.", 80, []),
-            ("Settle: snap back cleanly into ready stance.", 110, []),
+            ("Anticipation: crisp 1-pose high-guard coil back, weapon raised overhead.", 80, []),
+            ("Smear snap: explosive high-to-low cleave with giant vfx_smear_fan style serrated + foot pushoff dust (fast 55ms smear).", 55, []),
+            ("Hit / Follow-through: hold low overshoot impact (~2x hit-stop) with decaying serrated arc + impact splash; cloth/hair whips forward.", 130, ["hit"]),
+            ("Settle: clear VFX and snap cleanly back into ready stance.", 110, []),
         ],
     },
     "attack_enemy": {
-        "description": "Telegraphed enemy melee attack: 3f readable telegraph, heavy strike, overshoot, slow recover. Does not loop.",
+        "description": "Telegraphed enemy high-to-low melee attack: 3f readable overhead telegraph, heavy serrated smear fan, 2x hit-stop, slow recover. Does not loop.",
         "loop": False,
         "anchor": "bottom",
         "root_motion": True,
@@ -124,11 +124,11 @@ TEMPLATES: Dict[str, dict] = {
         "frames": [
             ("Guard: grounded stance before winding up.", 110, []),
             ("Telegraph 1: pull weapon and shoulders back, clear silhouette shift.", 110, []),
-            ("Telegraph 2: coil deeper onto rear foot, weapon raised high.", 120, []),
-            ("Telegraph hold: peak windup held so the player can read and react.", 130, []),
-            ("Heavy strike: full extension through target with smear. HIT frame.", 90, ["hit"]),
-            ("Overshoot: heavy follow-through leaning forward past the target.", 100, []),
-            ("Slow recover: drag weapon back and ease toward guard.", 140, []),
+            ("Telegraph 2: coil deeper onto rear foot, weapon/claws raised HIGH overhead.", 125, []),
+            ("Telegraph hold: peak high windup held so the player can read and react.", 140, []),
+            ("Heavy smear snap: explosive HIGH-to-LOW cleave with giant vfx_smear_fan style serrated + pushoff dust (fast 60ms smear).", 60, []),
+            ("Hit / Overshoot: heavy low impact follow-through (~2x hit-stop) with decaying smear arc + impact splash.", 140, ["hit"]),
+            ("Slow recover: clear VFX, drag weapon back and ease toward guard.", 140, []),
         ],
     },
     "hurt": {
@@ -178,6 +178,25 @@ TEMPLATES: Dict[str, dict] = {
             ("Settle: aura subsides, shoulders drop back into energized idle.", 120, []),
         ],
     },
+}
+
+# Key-pose frame roles (aligned 1:1 with TEMPLATES[name]["frames"]) kept separate
+# from TEMPLATES[*]["frames"] 3-tuples for backward compatibility.
+TEMPLATE_FRAME_ROLES: Dict[str, Tuple[str, ...]] = {
+    "run": ("neutral", "impact_squash", "follow_through", "neutral", "impact_squash", "follow_through"),
+    "jump": ("anticipation", "follow_through", "overshoot", "follow_through", "impact_squash", "recovery"),
+    "attack": ("anticipation", "anticipation", "breakdown_smear", "impact_squash", "recovery"),
+    "attack_hero": ("neutral", "anticipation", "breakdown_smear", "impact_squash", "recovery"),
+    "attack_enemy": (
+        "neutral",
+        "anticipation",
+        "anticipation",
+        "anticipation",
+        "breakdown_smear",
+        "impact_squash",
+        "recovery",
+    ),
+    "hurt": ("impact_squash", "follow_through", "recovery"),
 }
 
 
@@ -253,6 +272,8 @@ def scaffold(
     *,
     role: Optional[str] = None,
     with_contracts: bool = False,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
 ) -> dict:
     """Write spec.json and patch stubs into out_dir. Returns the spec dict.
 
@@ -270,6 +291,7 @@ def scaffold(
     if frames is not None and frames < 1:
         raise ValueError("frames must be at least 1")
 
+    raw_key_roles: Optional[List[str]] = None
     if template == "custom":
         if style in ("sketch", "limited") or inbetweens == 0:
             n_keys = frames or 4
@@ -286,6 +308,8 @@ def scaffold(
     elif template in TEMPLATES:
         tpl = TEMPLATES[template]
         raw_key_poses = list(tpl["frames"])
+        if template in TEMPLATE_FRAME_ROLES:
+            raw_key_roles = list(TEMPLATE_FRAME_ROLES[template])
         n_keys = len(raw_key_poses)
         if frames is not None:
             if style in ("smooth", "snappy") and frames < n_keys:
@@ -295,9 +319,13 @@ def scaffold(
             if style in ("sketch", "limited") and frames < n_keys:
                 if frames == 1:
                     raw_key_poses = [raw_key_poses[0]]
+                    if raw_key_roles is not None:
+                        raw_key_roles = [raw_key_roles[0]]
                 else:
                     picks = [round(idx * (n_keys - 1) / (frames - 1)) for idx in range(frames)]
                     raw_key_poses = [raw_key_poses[idx] for idx in picks]
+                    if raw_key_roles is not None:
+                        raw_key_roles = [raw_key_roles[idx] for idx in picks]
     else:
         raise ValueError(f"unknown template {template!r}; choose from: {', '.join(list_templates())}")
 
@@ -353,6 +381,8 @@ def scaffold(
     for i, (note, dur, events) in enumerate(keys):
         fid = f"f{i}"
         entry: dict = {"id": fid, "kind": "key", "base": "master" if i == 0 else f"f{i - 1}", "duration_ms": dur, "note": note}
+        if raw_key_roles is not None:
+            entry["role"] = raw_key_roles[i]
         if events:
             entry["events"] = events
         if i > 0:
@@ -375,17 +405,22 @@ def scaffold(
             note_b = (
                 f"In-between of f{i} and f{nxt}: about {j}/{n_gap + 1} of the way from f{i} toward f{nxt}."
             )
-            spec_frames.append(
-                {
-                    "id": bid,
-                    "kind": "inbetween",
-                    "between": [fid, f"f{nxt}"],
-                    "base": fid,
-                    "patch": f"{bid}.patch",
-                    "duration_ms": _r10(max(40, gap_ms)),
-                    "note": note_b,
-                }
-            )
+            ib_entry: dict = {
+                "id": bid,
+                "kind": "inbetween",
+                "between": [fid, f"f{nxt}"],
+                "base": fid,
+                "patch": f"{bid}.patch",
+                "duration_ms": _r10(max(40, gap_ms)),
+                "note": note_b,
+            }
+            if raw_key_roles is not None:
+                ib_entry["role"] = (
+                    "follow_through"
+                    if raw_key_roles[i] in ("impact_squash", "overshoot", "follow_through")
+                    else "neutral"
+                )
+            spec_frames.append(ib_entry)
             write_stub(
                 f"{bid}.patch",
                 f"# {name} / {bid} (in-between): {note_b}\n"
@@ -422,6 +457,11 @@ def scaffold(
     }
     if pingpong:
         spec["direction"] = "pingpong"
+    if normal_maps:
+        from .normal_map import normalize_y_convention
+
+        spec["normal_maps"] = True
+        spec["normal_y_convention"] = normalize_y_convention(normal_y_convention)
     spec_path = out / "spec.json"
     spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
 

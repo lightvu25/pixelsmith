@@ -33,6 +33,14 @@ from .anim import (
     resolve_frames,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
+    spec_uses_layered_pipeline,
+)
+from .mold import (
+    MOLD_INIT_PRESETS,
+    bake_mold_to_patches,
+    check_mold_spec,
+    init_mold_from_m2,
+    inspect_mold_guide,
 )
 from .motion_ops import bake_motion_to_patches
 from .motion_plan import MotionPlanError, load_motion_plan, validate_motion_plan
@@ -75,6 +83,7 @@ from .qa import evaluate_anim_qa, evaluate_scene_qa, evaluate_static_qa, format_
 from .qa_evidence import export_qa_evidence
 from .output_package import verify_output_package
 from .scene import build_scene_package, composite_scene_frames, load_scene_spec, render_scene_layers
+from .showcase import build_showcase, verify_showcase_gif
 from .aseprite_io import import_aseprite_to_dir
 from .game_workflows import check_background, check_tileset, check_ui_sprite, check_vfx
 from .ref_intel import (
@@ -100,6 +109,7 @@ from .review_pack import (
     verify_scene_acceptance,
 )
 from .retime import CURVES, retime
+from .normal_map import NORMAL_Y_CONVENTIONS, generate_normal_map_file
 from .rig25d import (
     ARCHETYPES,
     Rig25DError,
@@ -506,6 +516,10 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
     anchor = "none" if (b and b["guidance"].get("camera_view") == "top-down") else None
     role = b.get("asset_role") if b else None
     with_contracts = bool(getattr(a, "with_contracts", False))
+    brief_nm = bool(b["general"].get("normal_maps")) if b else False
+    brief_nc = (b["general"].get("normal_y_convention") or "opengl") if b else "opengl"
+    eff_nm = bool(getattr(a, "normal_maps", False) or brief_nm)
+    eff_nc = getattr(a, "normal_y_convention", None) or brief_nc
     spec = scaffold(
         a.name,
         template,
@@ -520,6 +534,8 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         anchor=anchor,
         role=role,
         with_contracts=with_contracts,
+        normal_maps=eff_nm,
+        normal_y_convention=eff_nc,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
@@ -599,6 +615,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         trace_enabled=eff_trace,
         aseprite=bool(getattr(a, "aseprite", False)),
         export_scale=int(getattr(a, "export_scale", 1)),
+        normal_maps=getattr(a, "normal_maps", None),
+        normal_y_convention=getattr(a, "normal_y_convention", None),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -611,7 +629,7 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
+    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "normal_sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
         if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
@@ -772,6 +790,7 @@ def cmd_anatomy_lock(a: argparse.Namespace) -> int:
         out_lock_path=a.out,
         workspace_root=a.workspace_root,
         layers_path=a.layers,
+        mold_rig_path=a.mold,
     )
     _print(f"locked {lp}")
     return 0
@@ -1168,7 +1187,7 @@ def cmd_qa(a: argparse.Namespace) -> int:
                 )
 
         motion_ctx = None
-        if spec.motion_plan_spec is not None:
+        if spec_uses_layered_pipeline(spec):
             op_table = _make_op_table(spec)
             frames, motion_ctx = resolve_frames_with_motion_context(
                 spec, trace_enabled=True, op_table=op_table, visual_plan=vp_obj
@@ -1317,7 +1336,15 @@ def cmd_choreo_silhouettes(a: argparse.Namespace) -> int:
 
 def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
-    all_frames, op_table = resolve_frames_with_trace(spec)
+    vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
+    motion_ctx = None
+    if spec_uses_layered_pipeline(spec):
+        op_table = _make_op_table(spec)
+        all_frames, motion_ctx = resolve_frames_with_motion_context(
+            spec, trace_enabled=True, op_table=op_table, visual_plan=vp
+        )
+    else:
+        all_frames, op_table = resolve_frames_with_trace(spec)
     only_keys = bool(getattr(a, "keys_only", False))
     # Filter viewed frames post-resolution; QA/choreo/hash binding still evaluate against full spec inputs
     view_frames = keys_only(all_frames) if only_keys else all_frames
@@ -1328,9 +1355,8 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
         if cand.is_file():
             choreo_p = cand
             choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in all_frames})
-    vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
-    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
+    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips, choreo=choreo, motion_ctx=motion_ctx)
     if choreo is not None:
         ch_rep = evaluate_choreo_qa(choreo, spec, all_frames, op_table=op_table)
         seen_ch = {
@@ -1586,6 +1612,78 @@ def cmd_motion_bake(a: argparse.Namespace) -> int:
     else:
         _print(
             f"motion bake -> {res['baked_spec']} ({res['frames']}f, "
+            f"rgba_diff={res['rgba_diff_px']}px, own_diff={res['ownership_diff_px']}px)"
+        )
+        _print(f"WARNING: {res['provenance_warning']}")
+    return 0
+
+
+def cmd_mold_init(a: argparse.Namespace) -> int:
+    rep = init_mold_from_m2(
+        a.spec,
+        out_path=a.out,
+        preset=a.preset,
+        attach=bool(a.attach),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"mold init -> {rep['mold_path']} (preset={rep['preset']}, "
+            f"spine={len(rep['spine_parts'])}, bones={rep['bone_count']}, "
+            f"frames={rep['frame_count']}, attached={rep['attached']})"
+        )
+    return 0
+
+
+def cmd_mold_check(a: argparse.Namespace) -> int:
+    rep = check_mold_spec(
+        a.spec,
+        strict=bool(a.strict),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        zc = ",".join(rep["z_crossing_frames"]) if rep["z_crossing_frames"] else "none"
+        _print(
+            f"mold check ({rep['mode']}): ok={rep['ok']} frames={rep['frames']} "
+            f"max_flex={rep['max_spine_flex_deg']:.1f}deg z_cross={zc}"
+        )
+        for w in rep["warnings"]:
+            _print(f"WARN {w}")
+    if not rep["ok"]:
+        return 1
+    if a.strict and rep["warnings"]:
+        return 1
+    return 0
+
+
+def cmd_mold_inspect(a: argparse.Namespace) -> int:
+    rep = inspect_mold_guide(
+        a.spec,
+        a.out_dir,
+        scale=int(a.scale),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        _print(
+            f"mold inspect -> {rep['guide_png']} ({rep['frames']}f, {rep['scale']}x, "
+            f"landmarks={rep['landmarks_json']})"
+        )
+    return 0
+
+
+def cmd_mold_bake(a: argparse.Namespace) -> int:
+    res = bake_mold_to_patches(a.spec, a.out_dir, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(res, indent=2))
+    else:
+        _print(
+            f"mold bake -> {res['baked_spec']} ({res['frames']}f, "
             f"rgba_diff={res['rgba_diff_px']}px, own_diff={res['ownership_diff_px']}px)"
         )
         _print(f"WARNING: {res['provenance_warning']}")
@@ -1912,15 +2010,85 @@ def cmd_rig_check(a: argparse.Namespace) -> int:
 
 
 def cmd_rig_draft(a: argparse.Namespace) -> int:
-    rep = draft_rig25d_animation(a.rig, action=a.action, out_dir=a.out, frames=a.frames)
+    rep = draft_rig25d_animation(
+        a.rig,
+        action=a.action,
+        out_dir=a.out,
+        frames=a.frames,
+        normal_maps=bool(a.normal_maps),
+        normal_y_convention=a.normal_y_convention,
+        skin_master=a.skin_master,
+        skin_anatomy=a.anatomy,
+        skin_layers=a.layers,
+        part_map=a.part_map,
+        skin_mode=a.mode,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        if rep.get("skin_mode"):
+            drv = rep.get("skin_driver", "rigid")
+            mode = f" skin-master/{drv}" if drv != "rigid" else " skin-master"
+        else:
+            mode = ""
+        _print(
+            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}{mode}, "
+            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+        )
+    return 0
+
+
+def cmd_normal_map(a: argparse.Namespace) -> int:
+    rep = generate_normal_map_file(
+        a.input,
+        a.output,
+        anatomy_path=a.anatomy,
+        layers_path=a.layers,
+        y_convention=a.y_convention,
+        micro_strength=a.micro_strength,
+        quantize_steps=a.quantize,
+        workspace_root=a.workspace_root,
+    )
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
         _print(
-            f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}, "
-            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+            f"normal-map: {rep['output']} ({rep['width']}x{rep['height']}, "
+            f"{rep['convention']}, opaque={rep['opaque_px']}px)"
         )
     return 0
+
+
+def cmd_showcase(a: argparse.Namespace) -> int:
+    rep = build_showcase(
+        a.targets,
+        a.out,
+        name=a.name,
+        title=a.title,
+        scale=a.scale,
+        bg_hex=a.bg,
+        normal_side_by_side=bool(a.normal_side_by_side),
+        workspace_root=a.workspace_root,
+    )
+    rc = 0
+    if a.verify:
+        vrep = verify_showcase_gif(rep["gif"], bg_rgb=tuple(rep["bg_rgb"]))
+        rep["verification"] = vrep
+        if not vrep["passed"]:
+            rc = 1
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        split = " diffuse+normal" if rep["normal_side_by_side"] else ""
+        _print(
+            f"showcase: {rep['gif']} ({len(rep['clips'])} clip(s), {rep['total_frames']}f, "
+            f"{rep['size'][0]}x{rep['size'][1]}{split})"
+        )
+        _print(f"  contact: {rep['contact']}")
+        if "verification" in rep:
+            v = rep["verification"]
+            _print(f"  verify: {'PASS' if v['passed'] else 'FAIL'} {v['message']}")
+    return rc
 
 
 # ------------------------------------------------------------------ parser
@@ -2063,6 +2231,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--frames", type=int, help="target total frame count (distributes in-betweens when >= key poses)")
     x.add_argument("--ppu", type=int, help="Unity pixels per unit (default: from --brief, else 16)")
     x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
+    x.add_argument("--normal-maps", action="store_true", help="enable tangent-space normal map export in spec.json")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (default opengl)")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")
@@ -2085,6 +2255,8 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--hide-layer", dest="hide_layers", action="append", metavar="LAYER_ID", help="verify & render isolated replay with LAYER_ID hidden (repeatable)")
     x.add_argument("--ignore", action="append", metavar="CODE", help="ignore a finding code (repeatable), e.g. orphan-pixels")
     x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
+    x.add_argument("--normal-maps", action="store_true", default=None, help="emit per-frame and packed-sheet _normal.png tangent-space normal maps")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (opengl +Y up or directx -Y down)")
     x.set_defaults(func=cmd_anim_build)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")
@@ -2151,6 +2323,7 @@ def build_parser() -> argparse.ArgumentParser:
     x = ans.add_parser("lock", help="write Policy B canonical SHA-256 anatomy.lock.json")
     x.add_argument("anatomy")
     x.add_argument("--layers", help="optional layers.json (M2)")
+    x.add_argument("--mold", help="optional mold.json / mold_rig.json (Mode M)")
     x.add_argument("-o", "--out", help="output lock file path")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_anatomy_lock)
@@ -2413,6 +2586,39 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_motion_bake)
 
+    s = sub.add_parser("mold", help="Mode M Soft Mold (pixelsmith-mold/1): init, check, inspect, and bake")
+    mds = s.add_subparsers(dest="mdcmd", required=True)
+    x = mds.add_parser("init", help="auto-infer pixelsmith-mold/1 skeleton from M2 spec.json")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out", help="output mold.json path (default: sibling mold.json)")
+    x.add_argument("--preset", choices=list(MOLD_INIT_PRESETS), default="auto", help="skeleton preset (default: auto)")
+    x.add_argument("--attach", action="store_true", help="attach mold path inside spec.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_init)
+
+    x = mds.add_parser("check", help="validate mold.json, kinematics, bounds, joints, and part coverage")
+    x.add_argument("spec")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--strict", action="store_true", help="exit non-zero on coverage/joint/bounds warnings")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_check)
+
+    x = mds.add_parser("inspect", help="render read-only *_mold_guide.png and mold_landmarks.json")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out-dir", "--out", dest="out_dir", required=True, help="output directory for guide PNG and landmarks JSON")
+    x.add_argument("--scale", type=int, default=3, help="nearest-neighbor upscale factor (default: 3)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_inspect)
+
+    x = mds.add_parser("bake", help="one-way pixel-exact bake to standalone M2 .patch files + layer_z_override + role")
+    x.add_argument("spec")
+    x.add_argument("-o", "--out-dir", "--out", dest="out_dir", required=True, help="output directory for baked spec.json & .patch files")
+    x.add_argument("--workspace-root", help="trusted workspace root directory")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_mold_bake)
+
     s = sub.add_parser("scene", help="Declarative multi-layer scenes (pixelsmith-scene/1) and 3-form export")
     scs = s.add_subparsers(dest="scmd", required=True)
     x = scs.add_parser("build", help="render scene.json -> verified 3-form output package (composite + layers + .aseprite)")
@@ -2519,8 +2725,40 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--action", required=True, help="action name in rig.actions")
     x.add_argument("--out", required=True, help="output M2 animation directory")
     x.add_argument("--frames", type=int, default=None, help="frame count (default 12 >= key count)")
+    x.add_argument("--normal-maps", action="store_true", help="emit analytic 3D normal cache and enable normal_maps in spec.json")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default="opengl", help="normal map green-channel convention (default opengl)")
+    x.add_argument("--skin-master", help="hand-crafted master .pgrid to animate via base=f0 rotsprite patches or soft-mold")
+    x.add_argument("--mode", choices=("rigid", "soft-mold"), default="rigid", help="skin-master driver: rigid (default) or soft-mold")
+    x.add_argument("--anatomy", help="anatomy.json for --skin-master (default: sibling anatomy.json)")
+    x.add_argument("--layers", help="layers.json for --skin-master (default: sibling layers.json if present)")
+    x.add_argument("--part-map", help="JSON file path or inline JSON mapping IK chain -> part or [upper, lower]")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_draft)
+
+    s = sub.add_parser("normal-map", help="generate a pixel-snapped tangent-space normal map PNG (Unity 2D URP ready)")
+    s.add_argument("input", help="input .pgrid or .png sprite")
+    s.add_argument("-o", "--output", required=True, help="output _normal.png path")
+    s.add_argument("--anatomy", help="optional anatomy.json for part-isolated dome & VFX flatness")
+    s.add_argument("--layers", help="optional layers.json for ephemeral VFX flatness")
+    s.add_argument("--y-convention", choices=list(NORMAL_Y_CONVENTIONS), default="opengl", help="tangent Y axis (default: opengl for Unity 2D URP)")
+    s.add_argument("--micro-strength", type=float, default=0.35, help="intra-part luminance micro-relief weight (default: 0.35)")
+    s.add_argument("--quantize", type=int, default=0, help="optional stepped normal facet quantization levels (0 = smooth)")
+    s.add_argument("--workspace-root", help="optional trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_normal_map)
+
+    s = sub.add_parser("showcase", help="build multi-clip hero-Frame-0 showcase GIF and contact sheet")
+    s.add_argument("targets", nargs="+", help="spec.json files or animation/character directories")
+    s.add_argument("-o", "--out", required=True, help="output directory for <name>.gif and <name>_contact.png")
+    s.add_argument("--name", default="showcase", help="output filename stem (default: showcase)")
+    s.add_argument("--title", help="optional HUD header title")
+    s.add_argument("--scale", type=int, default=3, help="nearest-neighbor upscale factor (default: 3)")
+    s.add_argument("--bg", default="#14141E", help="viewport background hex color (default: #14141E)")
+    s.add_argument("--normal-side-by-side", action="store_true", help="render diffuse and tangent normal map side by side")
+    s.add_argument("--verify", action="store_true", help="verify Frame 0 renders a hero sprite (fails on blank/title cards)")
+    s.add_argument("--workspace-root", help="trusted workspace root directory")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_showcase)
     return p
 
 

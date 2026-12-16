@@ -37,6 +37,7 @@ OPTIONS: Dict[str, List[str]] = {
     "guidance.outline": ["lineless", "single_color", "selective"],
     "guidance.detail": ["low", "medium", "high"],
     "general.output": ["new_file", "new_frame", "new_layer"],
+    "general.normal_y_convention": ["opengl", "directx"],
     "animation.type": list_templates(),
     "animation.style": ["sketch", "limited", "smooth", "snappy"],
     "animation.playback": ["loop", "once", "pingpong"],
@@ -61,6 +62,8 @@ DEFAULTS: Dict[str, Any] = {
     "init_image.use": False,
     "general.output": "new_file",
     "general.remove_background": True,
+    "general.normal_maps": False,
+    "general.normal_y_convention": "opengl",
     "animation.type": "idle",
     "animation.style": "smooth",
     "animation.playback": "loop",
@@ -80,6 +83,8 @@ HELP: Dict[str, str] = {
     "general.size": "sprite size in pixels, e.g. 32x32",
     "general.palette": "preset name (sweetie16, pico8, gameboy, 1bit), a .hex/.gpl file, 'a,b,c' hex colors, or extract:N",
     "general.ppu": "Unity pixels-per-unit (usually the sprite size)",
+    "general.normal_maps": "export per-frame and packed-sheet _normal.png tangent-space normal maps for 2D lighting",
+    "general.normal_y_convention": "normal map green channel convention: opengl (+Y up, Unity/Godot) or directx (-Y down)",
     "animation.type": "which animation to make",
     "animation.style": "sketch = rough key poses only; limited = few frames, retro; smooth = in-betweens and easing; snappy = punchy game feel",
     "animation.frames": "frame count (custom type only; other types use their template)",
@@ -103,6 +108,7 @@ ALIASES: Dict[str, str] = {
     "output": "general.output", "remove_bg": "general.remove_background",
     "remove_background": "general.remove_background", "size": "general.size",
     "palette": "general.palette", "ppu": "general.ppu", "seed": "general.advanced.seed",
+    "normal_maps": "general.normal_maps", "normal_y_convention": "general.normal_y_convention",
     "colors": "general.advanced.colors",
     "type": "animation.type", "animation": "animation.type", "style": "animation.style",
     "frames": "animation.frames", "playback": "animation.playback", "fps": "animation.fps",
@@ -111,7 +117,7 @@ ALIASES: Dict[str, str] = {
 
 _INT_FIELDS = {"general.ppu", "animation.frames", "animation.fps", "animation.inbetweens",
                "general.advanced.seed", "general.advanced.colors", "export_scale"}
-_BOOL_FIELDS = {"general.remove_background"}
+_BOOL_FIELDS = {"general.remove_background", "general.normal_maps"}
 
 
 def new_brief() -> dict:
@@ -123,8 +129,16 @@ def new_brief() -> dict:
         "export_scale": None,
         "guidance": {"camera_view": None, "direction": None, "outline": None, "detail": None},
         "init_image": {"use": None, "path": None},
-        "general": {"output": None, "remove_background": None, "size": None, "palette": None, "ppu": None,
-                    "advanced": {}},
+        "general": {
+            "output": None,
+            "remove_background": None,
+            "size": None,
+            "palette": None,
+            "ppu": None,
+            "normal_maps": None,
+            "normal_y_convention": None,
+            "advanced": {},
+        },
         "animation": {"type": None, "style": None, "frames": None, "playback": None, "fps": None,
                       "inbetweens": None},
     }

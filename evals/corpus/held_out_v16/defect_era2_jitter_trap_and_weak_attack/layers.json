@@ -1,0 +1,87 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "forbidden",
+  "segments_grid": "master.segments",
+  "layers": [
+    {
+      "id": "bg_limbs",
+      "name": "Back Limbs",
+      "z": 10,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "body",
+      "name": "Body",
+      "z": 20,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "fg_limbs",
+      "name": "Front Limbs",
+      "z": 30,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "fg_weapon",
+      "name": "Weapon",
+      "z": 35,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "vfx_fx",
+      "name": "VFX",
+      "z": 40,
+      "visible": true,
+      "opacity": 255
+    }
+  ],
+  "segments": {
+    "seg_arm_l": {
+      "part": "arm_l",
+      "layer": "bg_limbs",
+      "mirror_segment": null
+    },
+    "seg_leg_l": {
+      "part": "leg_l",
+      "layer": "bg_limbs",
+      "mirror_segment": null
+    },
+    "seg_torso": {
+      "part": "torso",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_head": {
+      "part": "head",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_arm_r": {
+      "part": "arm_r",
+      "layer": "fg_limbs",
+      "mirror_segment": null
+    },
+    "seg_leg_r": {
+      "part": "leg_r",
+      "layer": "fg_limbs",
+      "mirror_segment": null
+    },
+    "seg_sword": {
+      "part": "sword",
+      "layer": "fg_weapon",
+      "mirror_segment": null
+    },
+    "seg_vfx": {
+      "part": "vfx",
+      "layer": "vfx_fx",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    }
+  },
+  "underpaint_contracts": []
+}

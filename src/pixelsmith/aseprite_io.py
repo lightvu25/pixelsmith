@@ -196,13 +196,30 @@ def _pack_tags_chunk(tags: Sequence[AsepriteTagInfo]) -> bytes:
     return _pack_chunk(CHUNK_TAGS, b"".join(parts))
 
 
+def _validate_cel_z_index(z_index: int) -> int:
+    if isinstance(z_index, bool) or not isinstance(z_index, (int, np.integer)):
+        raise AsepriteFormatError(
+            f"invalid-spec-field: cel z_index must be integer (got {z_index!r})",
+            code="invalid-spec-field",
+        )
+    zi = int(z_index)
+    if zi < -32768 or zi > 32767:
+        raise AsepriteFormatError(
+            f"invalid-spec-field: cel z_index={zi} out of int16 range [-32768, 32767]",
+            code="invalid-spec-field",
+        )
+    return zi
+
+
 def _pack_cel_chunk_indexed(
     layer_index: int,
     grid_data: np.ndarray,
     *,
     cel_opacity: int = 255,
+    z_index: int = 0,
 ) -> Optional[bytes]:
     """Pack an int16 grid (-1 transparent, 0..254 color) into a tightly cropped compressed cel chunk."""
+    zi = _validate_cel_z_index(z_index)
     op = grid_data >= 0
     if not op.any():
         return None
@@ -221,7 +238,7 @@ def _pack_cel_chunk_indexed(
         int(y0),
         max(0, min(255, int(cel_opacity))),
         CEL_TYPE_COMPRESSED,
-        0,  # z_index
+        zi,
         b"\x00" * 5,
         int(cw),
         int(ch),
@@ -234,8 +251,10 @@ def _pack_cel_chunk_rgba(
     rgba_data: np.ndarray,
     *,
     cel_opacity: int = 255,
+    z_index: int = 0,
 ) -> Optional[bytes]:
     """Pack an `(H, W, 4)` uint8 RGBA frame into a tightly cropped compressed 32-bit cel chunk."""
+    zi = _validate_cel_z_index(z_index)
     arr = np.asarray(rgba_data, dtype=np.uint8)
     if arr.ndim != 3 or arr.shape[2] != 4:
         raise AsepriteFormatError(f"expected (H, W, 4) RGBA array, got {arr.shape}", code="corrupt-aseprite-chunk")
@@ -255,7 +274,7 @@ def _pack_cel_chunk_rgba(
         int(y0),
         max(0, min(255, int(cel_opacity))),
         CEL_TYPE_COMPRESSED,
-        0,  # z_index
+        zi,
         b"\x00" * 5,
         int(cw),
         int(ch),
@@ -272,6 +291,7 @@ def encode_aseprite_layers_bytes(
     layer_frame_arrays: Sequence[Sequence[np.ndarray]],
     frame_durations_ms: Sequence[int],
     tags: Optional[Sequence[AsepriteTagInfo]] = None,
+    cel_z_indices: Optional[Sequence[Sequence[int]]] = None,
 ) -> bytes:
     """Encode multi-layer, multi-frame indexed pixel arrays into an Aseprite 1.3.x binary byte string.
 
@@ -298,7 +318,8 @@ def encode_aseprite_layers_bytes(
             if tags:
                 chunks.append(_pack_tags_chunk(tags))
         for li in range(len(layer_defs)):
-            cel = _pack_cel_chunk_indexed(li, layer_frame_arrays[fi][li])
+            cz = int(cel_z_indices[fi][li]) if cel_z_indices is not None else 0
+            cel = _pack_cel_chunk_indexed(li, layer_frame_arrays[fi][li], z_index=cz)
             if cel is not None:
                 chunks.append(cel)
         payload = b"".join(chunks)
@@ -365,6 +386,7 @@ def encode_aseprite_bytes(spec: Any, frames: Sequence[Any]) -> bytes:
     ]
 
     lspec = getattr(spec, "layers_spec", None)
+    cel_z_indices: Optional[List[List[int]]] = None
     if lspec is not None and all(getattr(f, "m2_state", None) is not None for f in frames):
         # M2 layered export in ascending z-order
         ordered_layers = sorted(lspec.layers, key=lambda ld: ld.z)
@@ -373,6 +395,19 @@ def encode_aseprite_bytes(spec: Any, frames: Sequence[Any]) -> bytes:
             [f.m2_state.layer_colors[ld.id] for ld in ordered_layers]
             for f in frames
         ]
+        if any(getattr(f.m2_state, "layer_z_override", None) for f in frames):
+            from .layers import effective_layer_order_asc
+
+            base_idx_by_id = {ld.id: i for i, ld in enumerate(ordered_layers)}
+            cel_z_indices = []
+            for f in frames:
+                z_ovr = getattr(f.m2_state, "layer_z_override", None)
+                if z_ovr:
+                    eff_asc = effective_layer_order_asc(lspec, z_ovr, visible_only=False)
+                    rank_by_id = {ld.id: r for r, ld in enumerate(eff_asc)}
+                    cel_z_indices.append([rank_by_id[ld.id] - base_idx_by_id[ld.id] for ld in ordered_layers])
+                else:
+                    cel_z_indices.append([0] * len(ordered_layers))
     else:
         layer_defs = [("sprite", True)]
         layer_frame_arrays = [[f.grid.data] for f in frames]
@@ -385,6 +420,7 @@ def encode_aseprite_bytes(spec: Any, frames: Sequence[Any]) -> bytes:
         layer_frame_arrays=layer_frame_arrays,
         frame_durations_ms=durations,
         tags=tags,
+        cel_z_indices=cel_z_indices,
     )
 
 
@@ -669,13 +705,13 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
             elif c_type == CHUNK_CEL:
                 if p_start + 16 > p_end:
                     raise AsepriteFormatError("corrupt-aseprite-chunk: cel chunk too short", code="corrupt-aseprite-chunk")
-                l_idx, cx, cy, c_op, cel_type, _cz, _cfut = struct.unpack_from("<HhhBHh5s", buf, p_start)
+                l_idx, cx, cy, c_op, cel_type, cz, _cfut = struct.unpack_from("<HhhBHh5s", buf, p_start)
                 cp = p_start + 16
                 if cel_type == CEL_TYPE_LINKED:
                     if cp + 2 > p_end:
                         raise AsepriteFormatError("corrupt-aseprite-chunk: linked cel truncated", code="corrupt-aseprite-chunk")
                     (link_frame,) = struct.unpack_from("<H", buf, cp)
-                    cels_this_frame[int(l_idx)] = ("linked", int(link_frame), int(c_op))
+                    cels_this_frame[int(l_idx)] = ("linked", int(link_frame), int(c_op), int(cz))
                 elif cel_type in (CEL_TYPE_RAW, CEL_TYPE_COMPRESSED):
                     if cp + 4 > p_end:
                         raise AsepriteFormatError("corrupt-aseprite-chunk: image cel dims missing", code="corrupt-aseprite-chunk")
@@ -694,7 +730,7 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
                         )
                     if len(raw_pix) != expected_len:
                         raise AsepriteFormatError(f"corrupt-aseprite-chunk: cel length {len(raw_pix)} != {expected_len}", code="corrupt-aseprite-chunk")
-                    cels_this_frame[int(l_idx)] = ("image", int(cx), int(cy), int(cw), int(ch), raw_pix, int(c_op))
+                    cels_this_frame[int(l_idx)] = ("image", int(cx), int(cy), int(cw), int(ch), raw_pix, int(c_op), int(cz))
                 elif cel_type == CEL_TYPE_TILEMAP:
                     raise AsepriteFormatError("unsupported-layer-type: tilemap cel", code="unsupported-layer-type")
                 else:
@@ -738,10 +774,11 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
             )
         )
 
-    def _resolve_cel_rgba(fi: int, raw_li: int) -> Optional[Tuple[int, int, int, int, bytes, int]]:
+    def _resolve_cel_rgba(fi: int, raw_li: int) -> Optional[Tuple[int, int, int, int, bytes, int, int]]:
         seen: set[int] = set()
         cur_f = fi
         outer_op: Optional[int] = None
+        outer_cz: Optional[int] = None
         while cur_f not in seen:
             seen.add(cur_f)
             c = frame_cels[cur_f].get(raw_li)
@@ -750,12 +787,15 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
             if c[0] == "linked":
                 if outer_op is None:
                     outer_op = int(c[2])
+                if outer_cz is None:
+                    outer_cz = int(c[3])
                 cur_f = int(c[1])
                 if not (0 <= cur_f < n_frames):
                     raise AsepriteFormatError(f"corrupt-aseprite-chunk: linked cel out of range {cur_f}", code="corrupt-aseprite-chunk")
                 continue
             cop = outer_op if outer_op is not None else int(c[6])
-            return c[1], c[2], c[3], c[4], c[5], cop
+            cz_eff = outer_cz if outer_cz is not None else int(c[7])
+            return c[1], c[2], c[3], c[4], c[5], cop, cz_eff
         return None
 
     # Build 256-entry RGBA LUT for 8-bit indexed decoding
@@ -782,13 +822,14 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
     composite_rgba: List[np.ndarray] = []
 
     for fi in range(n_frames):
-        stack_inputs: List[CompositeLayerInput] = []
-        for z_ord, (linfo, lname) in enumerate(zip(image_layers, unique_names)):
+        frame_entries: List[Tuple[int, int, int, AsepriteLayerInfo, str, np.ndarray, int]] = []
+        for linfo, lname in zip(image_layers, unique_names):
             canvas_l = np.zeros((height, width, 4), dtype=np.uint8)
             cop = 255
+            cz = 0
             rc = _resolve_cel_rgba(fi, linfo.index)
             if rc is not None:
-                cx, cy, cw, ch, raw_pix, cop = rc
+                cx, cy, cw, ch, raw_pix, cop, cz = rc
                 sx0, sy0 = max(0, -cx), max(0, -cy)
                 dx0, dy0 = max(0, cx), max(0, cy)
                 copy_w = min(cw - sx0, width - dx0)
@@ -802,17 +843,20 @@ def read_aseprite_rgba(path: str | Path, *, flatten_groups: bool = False) -> Ase
                         canvas_l[dy0 : dy0 + copy_h, dx0 : dx0 + copy_w] = src
             layer_rgba[lname].append(canvas_l)
             cel_opacities_out[lname].append(cop)
-            stack_inputs.append(
-                CompositeLayerInput(
-                    id=lname,
-                    rgba=canvas_l,
-                    z=z_ord,
-                    visible=linfo.visible,
-                    opacity=linfo.opacity,
-                    cel_opacity=cop,
-                    blend_mode=BLEND_ID_TO_NAME[linfo.blend_mode],
-                )
+            frame_entries.append((linfo.index + cz, cz, linfo.index, linfo, lname, canvas_l, cop))
+        frame_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+        stack_inputs: List[CompositeLayerInput] = [
+            CompositeLayerInput(
+                id=lname,
+                rgba=canvas_l,
+                z=z_rank,
+                visible=linfo.visible,
+                opacity=linfo.opacity,
+                cel_opacity=cop,
+                blend_mode=BLEND_ID_TO_NAME[linfo.blend_mode],
             )
+            for z_rank, (_ord_sum, _cz, _li, linfo, lname, canvas_l, cop) in enumerate(frame_entries)
+        ]
         composite_rgba.append(composite_rgba_stack(width, height, stack_inputs))
 
     pal_list = [raw_palette[k] for k in sorted(raw_palette.keys()) if 0 <= k < 256]
@@ -1061,7 +1105,7 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                         f"corrupt-aseprite-chunk: cel chunk 0x2005 too short in frame {fi} at offset {c_off}",
                         code="corrupt-aseprite-chunk",
                     )
-                l_idx, cx, cy, c_op, cel_type, _cz, _cfut = struct.unpack_from("<HhhBHh5s", buf, p_start)
+                l_idx, cx, cy, c_op, cel_type, cz, _cfut = struct.unpack_from("<HhhBHh5s", buf, p_start)
                 if c_op != 255:
                     raise AsepriteFormatError(
                         f"unsupported-layer-opacity: cel in frame {fi} layer {l_idx} has opacity={c_op} != 255 at offset {c_off}",
@@ -1075,7 +1119,7 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                             code="corrupt-aseprite-chunk",
                         )
                     (link_frame,) = struct.unpack_from("<H", buf, cp)
-                    cels_this_frame[int(l_idx)] = ("linked", int(link_frame))
+                    cels_this_frame[int(l_idx)] = ("linked", int(link_frame), int(cz))
                 elif cel_type in (CEL_TYPE_RAW, CEL_TYPE_COMPRESSED):
                     if cp + 4 > p_end:
                         raise AsepriteFormatError(
@@ -1104,7 +1148,7 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                             f"corrupt-aseprite-chunk: cel pixel byte count {len(raw_pix)} != {expected_len} in frame {fi} layer {l_idx} at offset {c_off}",
                             code="corrupt-aseprite-chunk",
                         )
-                    cels_this_frame[int(l_idx)] = ("image", int(cx), int(cy), int(cw), int(ch), raw_pix)
+                    cels_this_frame[int(l_idx)] = ("image", int(cx), int(cy), int(cw), int(ch), raw_pix, int(cz))
                 elif cel_type == CEL_TYPE_TILEMAP:
                     raise AsepriteFormatError(
                         f"unsupported-layer-type: tilemap cel in frame {fi} layer {l_idx} at offset {c_off}",
@@ -1171,15 +1215,18 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
         )
 
     # Resolve palette and convert all cels into Pixelsmith Grid arrays
-    def _resolve_cel(fi: int, raw_li: int) -> Optional[Tuple[int, int, int, int, bytes]]:
+    def _resolve_cel(fi: int, raw_li: int) -> Optional[Tuple[int, int, int, int, bytes, int]]:
         seen = set()
         cur_f = fi
+        outer_cz: Optional[int] = None
         while cur_f not in seen:
             seen.add(cur_f)
             c = frame_cels[cur_f].get(raw_li)
             if c is None:
                 return None
             if c[0] == "linked":
+                if outer_cz is None:
+                    outer_cz = int(c[2])
                 cur_f = c[1]
                 if not (0 <= cur_f < n_frames):
                     raise AsepriteFormatError(
@@ -1187,7 +1234,8 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                         code="corrupt-aseprite-chunk",
                     )
                 continue
-            return c[1], c[2], c[3], c[4], c[5]
+            cz_eff = outer_cz if outer_cz is not None else int(c[6])
+            return c[1], c[2], c[3], c[4], c[5], cz_eff
         return None
 
     palette: List[RGB] = []
@@ -1202,7 +1250,7 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                 rc = _resolve_cel(fi, linfo.index)
                 if rc is None:
                     continue
-                _x, _y, _cw, _ch, raw_pix = rc
+                _x, _y, _cw, _ch, raw_pix, _cz = rc
                 arr = np.frombuffer(raw_pix, dtype=np.uint8)
                 for u in np.unique(arr).tolist():
                     if int(u) != transparent_index:
@@ -1238,7 +1286,7 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                 rc = _resolve_cel(fi, linfo.index)
                 if rc is None:
                     continue
-                _x, _y, cw, ch, raw_pix = rc
+                _x, _y, cw, ch, raw_pix, _cz = rc
                 arr = np.frombuffer(raw_pix, dtype=np.uint8).reshape(ch, cw, 4)
                 op_px = arr[arr[..., 3] >= 128, :3]
                 if len(op_px):
@@ -1273,11 +1321,13 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
 
     for fi in range(n_frames):
         comp = np.full((height, width), TRANSPARENT, dtype=np.int16)
+        frame_draw: List[Tuple[int, int, int, AsepriteLayerInfo, np.ndarray]] = []
         for linfo, lname in zip(image_layers, unique_layer_names):
             ldata = np.full((height, width), TRANSPARENT, dtype=np.int16)
+            cz = 0
             rc = _resolve_cel(fi, linfo.index)
             if rc is not None:
-                cx, cy, cw, ch, raw_pix = rc
+                cx, cy, cw, ch, raw_pix, cz = rc
                 # Compute intersection with canvas [0..width) x [0..height)
                 sx0 = max(0, -cx)
                 sy0 = max(0, -cy)
@@ -1306,6 +1356,9 @@ def read_aseprite(path: str | Path, *, flatten_groups: bool = False) -> Aseprite
                                     sub_out[py, px] = rgb_map_32bit[t]
                         ldata[dy0 : dy0 + copy_h, dx0 : dx0 + copy_w] = sub_out
             layer_grids[lname].append(Grid(ldata, list(palette)))
+            frame_draw.append((linfo.index + cz, cz, linfo.index, linfo, ldata))
+        frame_draw.sort(key=lambda item: (item[0], item[1], item[2]))
+        for _ord_sum, _cz, _li, linfo, ldata in frame_draw:
             if linfo.visible:
                 m = ldata >= 0
                 comp[m] = ldata[m]

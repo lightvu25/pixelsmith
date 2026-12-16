@@ -10,7 +10,7 @@ import re
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -55,6 +55,101 @@ PROV_EMPTY = 0
 PROV_BASE_STATIONARY = 1
 PROV_DISPLACED = 2
 PROV_NEWLY_PAINTED = 3
+
+# Shared frame-role & active-deform helpers (used across M1, M2, animlint, and QA)
+_DEFORM_FRAME_ROLES = frozenset({"breakdown_smear", "impact_squash", "overshoot"})
+
+
+def _bp_part_has_transform(
+    bp: Any,
+    part_name: str,
+    *,
+    allow_rigid_3d_rot: bool,
+) -> bool:
+    """Return True if a MoldFrameBlueprint warps or 3D-rotates `part_name`."""
+    if bp is None:
+        return False
+    pts = getattr(bp, "part_transforms", None) or {}
+    xf = pts.get(part_name)
+    if xf is None:
+        for cand in pts.values():
+            if isinstance(cand, Mapping) and cand.get("part") == part_name:
+                xf = cand
+                break
+    if not isinstance(xf, Mapping):
+        return False
+    kind = str(xf.get("kind", "soft"))
+    is_rigid = kind in ("rigid", "rigid_prop")
+    if not is_rigid:
+        s_pts = xf.get("src_pts") or []
+        d_pts = xf.get("dst_pts") or []
+        if len(s_pts) != len(d_pts) or (
+            len(s_pts) > 0
+            and not bool(
+                np.allclose(
+                    np.asarray(s_pts, dtype=np.float64),
+                    np.asarray(d_pts, dtype=np.float64),
+                    atol=1e-6,
+                )
+            )
+        ):
+            return True
+        sq_m = xf.get("squash_matrix")
+        if sq_m is not None and not bool(
+            np.allclose(np.asarray(sq_m, dtype=np.float64), np.eye(2), atol=1e-6)
+        ):
+            return True
+        if abs(float(xf.get("scale_x", 1.0)) - 1.0) > 1e-6 or abs(float(xf.get("scale_y", 1.0)) - 1.0) > 1e-6:
+            return True
+    if allow_rigid_3d_rot or not is_rigid:
+        for key in ("yaw_deg", "pitch_deg", "roll_deg", "rot_deg"):
+            if abs(float(xf.get(key, 0.0))) > 1e-3:
+                return True
+    return False
+
+
+def _is_deform_role_area_drift_exempt(
+    frame_role: Optional[str],
+    *,
+    a0: int,
+    af: int,
+    eff_af: float,
+    has_active_deform: bool,
+) -> bool:
+    """Bounded area-drift exemption on declared deform roles (never exempts erasure af == 0)."""
+    if af <= 0 or a0 <= 0 or not has_active_deform or frame_role not in _DEFORM_FRAME_ROLES:
+        return False
+    if frame_role == "breakdown_smear":
+        return (0.50 * a0) <= eff_af <= (3.5 * a0)
+    return (abs(eff_af - a0) / a0) <= 0.50
+
+
+def _m1_part_has_active_deform(
+    st: "M1FrameState",
+    anat: "AnatomySpec",
+    part_name: str,
+    pdef: Any,
+    *,
+    mold_blueprint: Optional[Any] = None,
+    allow_mold_rigid_rot: bool = False,
+) -> bool:
+    """Return True if visible M1 pixels of `part_name` carry deform, smear, or polish provenance."""
+    if _bp_part_has_transform(mold_blueprint, part_name, allow_rigid_3d_rot=allow_mold_rigid_rot):
+        return True
+    pm = (st.part_grid == pdef.index) & (st.grid.data >= 0)
+    if not pm.any():
+        return False
+    if st.lineage is not None:
+        from .provenance import LINEAGE_LOCAL_DEFORM, LINEAGE_VFX_SMEAR
+
+        cls_vals = st.lineage.lineage_class[pm]
+        return bool(((cls_vals == LINEAGE_LOCAL_DEFORM) | (cls_vals == LINEAGE_VFX_SMEAR)).any())
+    pvals = st.prov[pm]
+    if bool((pvals == PROV_NEWLY_PAINTED).any()):
+        return True
+    if bool((pvals == PROV_DISPLACED).any()) and not st.rigid.get(part_name, True):
+        return True
+    return False
 
 # ---------------------------------------------------------------------------
 # Exceptions (shared hierarchy so PatchError / AnatomyError / LockError -> SpecError)
@@ -105,6 +200,8 @@ _ANAT_OCC_REQ = {"id", "part", "occluded_by", "frames", "region", "coordinate_sp
 _ANAT_OCC_OPT = {"complete_occlusion", "bridges_parent_joint", "bridges_topology"}
 _ANAT_CAV_REQ = {"id", "part", "frames", "region", "coordinate_space"}
 _LOCK_KEYS = {"schema", "mode", "canonicalization", "files"}
+_LOCK_OPT_KEYS = {"mold_rig"}
+_LOCK_MOLD_RIG_KEYS = {"path", "sha256"}
 _FROZEN_PARAM_KEYS = {"schema", *FROZEN_PARAM_DEFAULTS.keys(), "calibration_log_sha256"}
 
 _SPACE_PIN = {"world_master"}
@@ -1171,11 +1268,13 @@ def write_anatomy_lock(
     out_lock_path: Optional[str] = None,
     workspace_root: Optional[Path | str] = None,
     layers_path: Optional[str] = None,
+    mold_rig_path: Optional[str] = None,
 ) -> Path:
     anat = load_anatomy(anatomy_path, workspace_root=workspace_root)
     lock_path = Path(out_lock_path) if out_lock_path else (anat.path.parent / "anatomy.lock.json")
     entries = _lock_file_entries(anat)
     mode = "m1"
+    lspec = None
     if layers_path is not None:
         from .layers import LayerError, load_layers
 
@@ -1207,13 +1306,40 @@ def write_anatomy_lock(
                 raise LockError(f"lock-invalidated: {ep} escapes {anat_dir}") from exc
             validate_rel_posix_syntax(rel, max_leading_up=0, err_cls=LockError)
             entries[rel] = ep
+    mold_rig_entry: Optional[Dict[str, str]] = None
+    if mold_rig_path is not None:
+        from .mold import MoldError, load_mold_spec
+
+        anat_dir = anat.path.parent.resolve(strict=True)
+        mr_p_in = Path(mold_rig_path)
+        if not mr_p_in.is_absolute():
+            rel_cand = anat_dir / mr_p_in
+            mr_cand = rel_cand if (rel_cand.exists() or is_symlink_or_junction(rel_cand)) else mr_p_in
+        else:
+            mr_cand = mr_p_in
+        mr_res, _mr_dir = verify_entry_contained(mr_cand, anat.workspace_root, err_cls=LockError)
+        try:
+            mr_rel = mr_res.relative_to(anat_dir).as_posix()
+        except ValueError as exc:
+            raise LockError(f"lock-invalidated: {mr_res} escapes {anat_dir}") from exc
+        validate_rel_posix_syntax(mr_rel, max_leading_up=0, err_cls=LockError)
+        try:
+            load_mold_spec(mr_res, anatomy_spec=anat, layers_spec=lspec)
+        except (MoldError, SpecError) as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
+        mold_rig_entry = {
+            "path": mr_rel,
+            "sha256": canonical_sha256(mr_res),
+        }
     files_map = {rel: canonical_sha256(p) for rel, p in sorted(entries.items())}
-    payload = {
+    payload: Dict[str, Any] = {
         "schema": "pixelsmith-rig-lock/1",
         "mode": mode,
         "canonicalization": {"text": "utf8-lf", "json": "utf8-sorted-keys-compact"},
         "files": files_map,
     }
+    if mold_rig_entry is not None:
+        payload["mold_rig"] = mold_rig_entry
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return lock_path
@@ -1245,7 +1371,7 @@ def verify_anatomy_lock(
         raise LockError(f"lock-invalidated: bad lock JSON ({exc})") from exc
     check_no_approval_keys(lraw, err_cls=LockError)
     try:
-        check_closed_keys(lraw, _LOCK_KEYS, set(), "anatomy.lock.json", err_cls=LockError)
+        check_closed_keys(lraw, _LOCK_KEYS, _LOCK_OPT_KEYS, "anatomy.lock.json", err_cls=LockError)
     except LockError as exc:
         raise LockError(f"lock-invalidated: {exc}") from exc
     if lraw["schema"] != "pixelsmith-rig-lock/1":
@@ -1327,6 +1453,30 @@ def verify_anatomy_lock(
             load_layers(str(layers_p), workspace_root=w_root, bound_root=sprite_root, anatomy_spec=anat)
         except LayerError as exc:
             raise LockError(f"lock-invalidated: {exc}") from exc
+    if "mold_rig" in lraw:
+        try:
+            mr_obj = check_closed_keys(
+                lraw["mold_rig"], _LOCK_MOLD_RIG_KEYS, set(), "anatomy.lock.json.mold_rig", err_cls=LockError
+            )
+        except LockError as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
+        mr_rel = mr_obj.get("path")
+        mr_sha = mr_obj.get("sha256")
+        if not isinstance(mr_rel, str) or not isinstance(mr_sha, str):
+            raise LockError("lock-invalidated: anatomy.lock.json.mold_rig path and sha256 must be strings")
+        try:
+            mr_p = resolve_contained_file(
+                anat_dir, mr_rel, anat_dir, w_root, max_leading_up=0, err_cls=LockError
+            )
+        except LockError as exc:
+            msg = str(exc)
+            raise LockError(msg if msg.startswith("lock-invalidated") else f"lock-invalidated: {msg}") from exc
+        try:
+            mr_actual_sha = canonical_sha256(mr_p)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise LockError(f"lock-invalidated: unreadable mold_rig ({exc})") from exc
+        if mr_actual_sha != mr_sha:
+            raise LockError(f"lock-invalidated: canonical SHA-256 mismatch on mold_rig {mr_rel}")
 
 
 # ---------------------------------------------------------------------------
@@ -2646,8 +2796,8 @@ def apply_m1_patch(
             root_part, deg = m.group(1), float(m.group(2))
             if root_part not in anat.part_to_idx:
                 raise _perr(lineno, "unknown-part-in-patch", f"unknown part {root_part!r}")
-            around_xy, pivot_joint, wc_opt, over, under = parse_rotate_cmd_suffix(
-                m.group(3), lineno, allow_children_flags=True
+            around_xy, pivot_joint, wc_opt, over, under, rot_method = parse_rotate_cmd_suffix(
+                m.group(3), lineno, allow_children_flags=True, include_method=True
             )
             if pivot_joint is not None and pivot_joint not in anat.joints:
                 raise _perr(lineno, "unknown-joint-in-patch", f"unknown joint {pivot_joint!r}")
@@ -2765,7 +2915,9 @@ def apply_m1_patch(
                     prev_theta = 0.0
 
                 render_deg = rec.theta_deg - rec.base_theta_deg
-                clipped_cnt, first_oob = count_rotated_clipped_pixels(rec.base_mask, render_deg, rec.pivot_xy)
+                clipped_cnt, first_oob = count_rotated_clipped_pixels(
+                    rec.base_mask, render_deg, rec.pivot_xy, method=rot_method
+                )
                 if rotate_bounds_policy == "error" and clipped_cnt > 0:
                     from .motion_plan import MotionPlanError
 
@@ -2775,7 +2927,7 @@ def apply_m1_patch(
                     )
                 clipped_total += clipped_cnt
                 out_c, out_m, dst_to_src = rotate_indexed_mask_with_map(
-                    rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy
+                    rec.base_colors, rec.base_mask, st.grid.palette, render_deg, rec.pivot_xy, method=rot_method
                 )
 
                 # Bounded <=1px joint seam weld against stationary or co-rotated parent
@@ -3420,6 +3572,8 @@ def _eval_contacts_and_structure_for_frame(
     fid: Optional[str],
     is_f0: bool,
     findings: List[Dict[str, Any]],
+    frame_role: Optional[str] = None,
+    mold_blueprint: Optional[Any] = None,
 ) -> None:
     """Run Frame-0 & multi-frame shared M1 checks: occlusions, separations, joints, contacts, topology."""
     h, w = st.height, st.width
@@ -3626,6 +3780,19 @@ def _eval_contacts_and_structure_for_frame(
                         eff_mask = eff_mask | part_masks[occ_cur]
         n_comp = len(connected_components_mask(eff_mask, udef.connectivity))
         limit = 1 if udef.topology_mode == "single" else udef.max_components
+        if (
+            not is_f0
+            and frame_role == "breakdown_smear"
+            and _m1_part_has_active_deform(
+                st,
+                anat,
+                u,
+                udef,
+                mold_blueprint=mold_blueprint,
+                allow_mold_rigid_rot=False,
+            )
+        ):
+            limit = max(limit, 3)
         if n_comp > limit:
             c_pts = [(int(x), int(y)) for y, x in zip(*np.nonzero(mu))]
             _warn(
@@ -3633,6 +3800,9 @@ def _eval_contacts_and_structure_for_frame(
                 f"{prefix}: {u!r} has {n_comp} components (max {limit}).",
                 c_pts,
             )
+
+
+_eval_m1_frame_core = _eval_contacts_and_structure_for_frame
 
 
 def lint_anatomy_frames(
@@ -3691,7 +3861,17 @@ def lint_anatomy_frames(
             findings.append(dict(pw))
 
         # 2. Shared checks (occlusions, separations, joints, contact matrix, topology)
-        _eval_contacts_and_structure_for_frame(st, anat, fid, is_f0, findings)
+        frame_role = getattr(fs_obj.spec, "role", None)
+        bp_f = getattr(fs_obj, "mold_blueprint", None)
+        _eval_contacts_and_structure_for_frame(
+            st,
+            anat,
+            fid,
+            is_f0,
+            findings,
+            frame_role=frame_role,
+            mold_blueprint=bp_f,
+        )
 
         if is_f0:
             continue
@@ -3735,7 +3915,20 @@ def lint_anatomy_frames(
                     cred = occ_credit.get(u, 0)
                     eff_af = af + min(cred, max(0, a0 - af)) if af < a0 else af
                     drift = abs(eff_af - a0) / a0
-                    if drift > tol:
+                    if drift > tol and not _is_deform_role_area_drift_exempt(
+                        frame_role,
+                        a0=a0,
+                        af=af,
+                        eff_af=eff_af,
+                        has_active_deform=_m1_part_has_active_deform(
+                            st,
+                            anat,
+                            u,
+                            udef,
+                            mold_blueprint=bp_f,
+                            allow_mold_rigid_rot=True,
+                        ),
+                    ):
                         pts = [(int(x), int(y)) for y, x in zip(*np.nonzero(mu))]
                         _warn_f(
                             "part-area-drift",

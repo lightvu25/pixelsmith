@@ -353,7 +353,7 @@ def compute_export_bundle_digest(out_dir: str | Path, files: Dict[str, Any]) -> 
     """Compute a deterministic SHA-256 digest over exported animation/asset deliverables (incl. GIF & .aseprite)."""
     root = Path(out_dir).resolve()
     entries: List[Tuple[str, Path]] = []
-    for key in ("sheet", "json", "manifest", "gif", "aseprite", "apng", "composite_png"):
+    for key in ("sheet", "normal_sheet", "json", "manifest", "gif", "aseprite", "apng", "composite_png"):
         fp = files.get(key)
         if fp and Path(fp).is_file():
             entries.append((key, Path(fp)))

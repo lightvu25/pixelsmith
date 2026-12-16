@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 from PIL import Image
 
-from .anatomy import lint_anatomy_frames
+from .anatomy import _DEFORM_FRAME_ROLES, lint_anatomy_frames
 from .anim import STYLES, AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
 from .lint import components, orphan_pixels
@@ -242,22 +242,30 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
     # Metrics per step.
     ratios: List[float] = []
     allow_shift = spec.anchor == "none" or spec.root_motion
+    base_max_changed = spec.check("max_changed_ratio")
     for i in range(1, n):
         r = _changed_ratio(grids[i - 1].data, grids[i].data)
         ratios.append(r)
         nv_r = _changed_ratio(nv_grids[i - 1].data, nv_grids[i].data)
         redraw_r = _aligned_changed_ratio(nv_grids[i - 1].data, nv_grids[i].data) if allow_shift else nv_r
+        curr_role = getattr(frames[i].spec, "role", None)
+        prev_role = getattr(frames[i - 1].spec, "role", None)
+        eff_max_changed = (
+            max(base_max_changed, 0.85)
+            if (curr_role in _DEFORM_FRAME_ROLES or prev_role == "breakdown_smear")
+            else base_max_changed
+        )
         if r == 0.0:
             add(
                 "warn",
                 "duplicate-frame",
                 f"frame {i} ({frames[i].spec.id}) is identical to frame {i - 1}; lengthen duration_ms instead of repeating.",
             )
-        elif redraw_r > spec.check("max_changed_ratio"):
+        elif redraw_r > eff_max_changed:
             add(
                 "warn",
                 "redraw-suspected",
-                f"frame {i - 1}->{i} changes {redraw_r:.0%} of the sprite (budget {spec.check('max_changed_ratio'):.0%}). "
+                f"frame {i - 1}->{i} changes {redraw_r:.0%} of the sprite (budget {eff_max_changed:.0%}). "
                 "Patch only what moves; avoid redrawing the character.",
             )
 
@@ -266,13 +274,20 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
     areas = [_opaque_area(g) for g in nv_grids]
     tol = spec.check("silhouette_tolerance")
     for i in range(1, n):
+        curr_role = getattr(frames[i].spec, "role", None)
+        if curr_role == "breakdown_smear":
+            eff_tol = max(tol, 0.80)
+        elif curr_role in ("impact_squash", "overshoot"):
+            eff_tol = max(tol, 0.50)
+        else:
+            eff_tol = tol
         drift = abs(areas[i] - area0) / area0
-        if drift > tol:
+        if drift > eff_tol:
             add(
                 "warn",
                 "silhouette-drift",
                 f"frame {i} ({frames[i].spec.id}) area is {areas[i]}px vs {area0}px in frame 0 "
-                f"({drift:+.0%}; allowed {tol:.0%}). Character may be growing or shrinking.",
+                f"({drift:+.0%}; allowed {eff_tol:.0%}). Character may be growing or shrinking.",
             )
 
     # Ground contact: lowest opaque row should not move.

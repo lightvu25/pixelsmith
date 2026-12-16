@@ -12,7 +12,7 @@ The owner is a Unity + Aseprite developer. Their feedback on v0.1: *"the art is 
 bad"*. They also want (a) a settings file like an AI sprite tool's "Create Image" dialog that the agent fills in or **asks the user
 for**, and (b) several animation *types/styles* (for example "sketch").
 
-## What exists today (v1.5.0; run `pytest -q` for the current test count)
+## What exists today (v1.6.0; run `pytest -q` for the current test count)
 
 | Module | Purpose |
 |---|---|
@@ -21,6 +21,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `animlint.py` | animation checks, `reversal_frames`, `lint_png_frames` for loose PNG frames |
 | `aseprite_io.py` | binary `.aseprite` writer & importer (`import-aseprite`, `--aseprite`) |
 | `brief.py` | `brief.json` settings: set/ask/check/show/prompt/fill |
+| `cage25d.py` | Mode-M soft-mold vectorized MLS warp, cylinder-yaw UV shift, 3D rigid prop projection, swept smear hulls & analytic Layer-2 normal synthesis |
 | `choreo.py` | Choreography V1 (`pixelsmith-choreography/1`), action-specific QA & key-pose silhouette strips |
 | `clean.py` | noisy image to clean grid: palette snap, `background_mask` (border-connected), `detect_scale`, `downscale_vote` |
 | `cli.py` | all CLI subcommands |
@@ -35,11 +36,14 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `layers.py` | M2 render layers, segments (`pixelsmith-layers/1`), underpainting contracts, isolated replay |
 | `lint.py` | static checks on one sprite (orphan pixels, fragments, near-duplicate colors) |
 | `masks.py` | `pixelsmith-mask` helpers and morphological masks |
-| `motion_ops.py` | Motion Operator System: springs, shear, squash/stretch, ripple, micro-motion & one-way patch bake |
+| `mold.py` | `pixelsmith-mold/1` soft-mold schema, 3-segment Bézier spine, child-propagated squash/stretch, 2-bone IK, dynamic Z-crossing, `pixelsmith mold init/check/inspect/bake` |
+| `motion_ops.py` | Motion Operator System: springs, shear, squash/stretch, ripple, micro-motion, Mode-M & Pass-3 polish dispatch, one-way patch bake |
 | `motion_plan.py` | `pixelsmith-motion-plan/1` schema loading & validation |
+| `normal_map.py` | pure-Python tangent-space normal map synthesis (bounded exact EDT `O(H*W)`, OpenGL/DirectX, `pixelsmith normal-map`), packing & 0px alpha parity check |
 | `output_package.py` | OD-F 3-form output package builder & 9-check `pixelsmith package verify` |
 | `palette.py` | presets (`sweetie16`, `pico8`, `gameboy`, `1bit`), Lab nearest-color, palette extraction (heuristic) |
 | `patch.py` | patch engine: `at move copy shift set fill replace flip x`, `own`, `move_part`, `rotate_part`, `vfx_*`, `deform_clear`, `layer`, `move_segment` |
+| `polish2d.py` | Pass-3 2D Creative Polish DSL (`limb_smear`, `sculpt_ribbon`, `sculpt_contour`, `relight_clusters`, `vfx_speed_lines`, `impact_flash`, `pixel_craft_clean`) via `FrameSpec.override_patch` |
 | `profiles.py` | workflow routing (`pixelsmith plan route`) and complexity/escalation profiles |
 | `provenance.py` | per-pixel lineage tracking (`BuildOpTable`, MC-diff sheets, trace queries) |
 | `qa.py` | four-tier epistemic QA (`pixelsmith-qa-report/1`: Tier 1..4 + `INDETERMINATE` + overrides, anti-stiffness & depth QA) |
@@ -52,6 +56,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `rotate.py` | deterministic palette-locked pixel-art pivot rotation and joint seam welding (`rotate_part` / `rotate_segment`) |
 | `safety.py` | workspace trust-root boundary & isolated export session guards |
 | `scene.py` | declarative multi-layer scenes (`pixelsmith-scene/1`) and unified scene QA/build |
+| `showcase.py` | built-in verified hero-Frame-0 multi-clip showcase reel builder (`pixelsmith showcase`, `--name`, `--normal-side-by-side`, `--verify`) |
 | `spec_compiler.py` | non-blocking EN/VI prompt compiler (`pixelsmith-work-order/1`, `pixelsmith spec compile|resolve`) |
 | `templates.py` | animation templates (`idle walk run jump attack attack_hero attack_enemy hurt death power_up custom`), `scaffold()`, 12+ frame defaults |
 | `vfx_ops.py` | deterministic attack/motion VFX primitives (`vfx_smear_arc`, `vfx_swoosh`, `vfx_impact`, `vfx_dust`, `vfx_clear`) |
@@ -59,7 +64,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 
 Other pieces: `skills/pixelsmith/` (`SKILL.md` <= 110 lines plus `references/`), `unity/` (gitignored local C# importer files),
 `examples/` (`slime/`, `player/`, `player_rigged/`, `tree_enemy/`, `tree_enemy_remediated/`, `cyberpunk_neon_background/`, `golden_hour_valley/`, `greenhouse_demo/`, `clockwork_console_demo/`),
-`evals/` (synthetic corpora `corpus/` including `held_out/` & `held_out_v15/`, `short_prompt_cases.json`, `short_prompt_bench.py`, `blind_pack.py`, `blind_pack_9axis.py`, `score_9axis.py`, `collect.py`, `score_ratings.py`, `benchmark_v3/`),
+`evals/` (synthetic corpora `corpus/` including frozen `held_out/`, `held_out_v15/`, & `held_out_v16/`, `short_prompt_cases.json`, `short_prompt_bench.py`, `blind_pack.py`, `blind_pack_9axis.py`, `score_9axis.py`, `collect.py`, `score_ratings.py`, `benchmark_v3/`),
 `tests/`, `.github/workflows/ci.yml` and `release.yml`.
 
 Animation lint codes: `redraw-suspected baseline-moved sliding silhouette-drift flicker duplicate-frame loop-duplicate loop-seam
@@ -108,8 +113,8 @@ proves little about whether it looks better (Goodhart's law). Nobody has yet wat
 
 ## Known gaps and open problems
 
-- No published blind human 9-axis visual evaluation of live agent runs yet (`evals/corpus/` including `held_out_v15/` holds synthetic calibration/held-out fixtures, `evals/short_prompt_bench.py` is offline deterministic, and `evals/benchmark_v3/` holds partially unmaterialized stubs).
-- Procedural motion operators (`motion_ops.py`), Choreo V1 (`choreo.py`), derived offline kinematic/contact diagnostics (`kinematics.py`), and 2.5D Z-buffered rig presets (`rig25d.py`) exist, while automatic whole-body IK solving across arbitrary custom rigs and interval-scoped contacts remain outside closed V1 schemas.
+- No published blind human 9-axis visual evaluation of live agent runs yet (`evals/corpus/` including `held_out_v15/` and `held_out_v16/` holds synthetic calibration/held-out fixtures, `evals/short_prompt_bench.py` is offline deterministic, and `evals/benchmark_v3/` holds partially unmaterialized stubs).
+- Procedural motion operators (`motion_ops.py`), Mode-M Soft Mold + Pass-3 2D Polish (`mold.py`, `cage25d.py`, `polish2d.py`), Choreo V1 (`choreo.py`), derived offline kinematic/contact diagnostics (`kinematics.py`), and 2.5D Z-buffered rig presets (`rig25d.py`) exist, while Mode S pure-3D SDF sculpting (`v1.6.1`) and interval-scoped contacts remain outside closed V1 schemas.
 - `--despeckle` is blunt; palette extraction is heuristic; the Unity C# importer is uncompiled in Python-only CI; live Aseprite CLI round-trip verification requires external `aseprite` binary.
 - Thresholds (`max_changed_ratio`, `silhouette_tolerance`, `ease_hold_factor`, etc.) should be tested with positive and negative fixtures before hardening into gates.
 - Brief fields `init_image.*`, `general.output`, `general.advanced.*` and `animation.fps` are advisory/metadata unless explicitly consumed by the command invoked.

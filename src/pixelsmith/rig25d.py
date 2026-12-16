@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
+from PIL import Image
 
 from .anatomy import (
     PART_NONE,
@@ -20,21 +23,41 @@ from .anatomy import (
     is_int_strict,
     is_num_strict,
     is_symlink_or_junction,
+    load_anatomy,
     save_parts_grid,
+    verify_entry_contained,
     write_anatomy_lock,
 )
 from .choreo import ACTION_CLASSES, V1_PHASES, validate_choreography
-from .grid import TRANSPARENT, Grid
+from .grid import TRANSPARENT, Grid, load_grid
 from .kinematics import solve_two_bone_2d
-from .layers import SEG_NONE, save_mask_grid, save_segments_grid
+from .layers import SEG_NONE, load_layers, save_mask_grid, save_segments_grid
 from .motion_plan import load_motion_plan
+from .normal_map import NORMAL_Y_CONVENTIONS, encode_normal_rgba, normalize_y_convention
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
+from .rotate import resolve_joint_pivot, rotate_point
 from .visual_plan import new_visual_plan, validate_visual_plan
 
 RIG25D_SCHEMA = "pixelsmith-rig25d/1"
+NORMAL_CACHE_SCHEMA = "pixelsmith-normal-cache/1"
 
 ARCHETYPES: Tuple[str, ...] = ("humanoid", "heavy_boss", "quadruped", "slime_blob")
 CYCLIC_ACTIONS = frozenset({"idle", "walk", "run"})
+SURFACE_DETAIL_PRESETS: Tuple[str, ...] = (
+    "auto",
+    "armored",
+    "organic_muscle",
+    "cloth_draped",
+    "chitin_plates",
+    "slime_translucent",
+    "none",
+)
+_ARCHETYPE_AUTO_SURFACE: Dict[str, str] = {
+    "humanoid": "armored",
+    "heavy_boss": "chitin_plates",
+    "quadruped": "organic_muscle",
+    "slime_blob": "slime_translucent",
+}
 
 
 class Rig25DError(SpecError):
@@ -42,7 +65,9 @@ class Rig25DError(SpecError):
 
 
 _RIG_TOP_REQ = {"schema", "archetype", "canvas_size", "palette", "proportions", "ik_chains", "actions"}
-_RIG_TOP_OPT = {"notes"}
+_RIG_TOP_OPT = {"notes", "surface_detail"}
+_SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides"}
+_SURFACE_PART_OVERRIDE_OPT = {"preset", "bands", "joint_accent", "grit"}
 
 _PROP_REQ = {
     "root_height_px",
@@ -134,9 +159,9 @@ def _humanoid_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="neutral"),
-            _pose(0.25, -24.0, -8.0, {"hand_l": (-12.0, 28.0), "hand_r": (-3.0, 36.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-1.5, -1.0), squash=(1.06, 0.94), phase="anticipation"),
-            _pose(0.5, 30.0, 16.0, {"hand_l": (-10.0, 26.0), "hand_r": (20.0, 33.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(3.0, 0.0), squash=(0.94, 1.06), depth_offset=2.0, phase="strike"),
-            _pose(0.75, 22.0, 10.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 24.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.0, -0.5), phase="follow_through"),
+            _pose(0.25, -26.0, -10.0, {"hand_l": (-13.0, 29.0), "hand_r": (1.0, 44.0), "foot_l": (-7.0, 3.0), "foot_r": (6.0, 4.0)}, root_offset=(-1.5, -1.0), squash=(1.06, 0.94), depth_offset=-1.5, phase="anticipation"),
+            _pose(0.55, 32.0, 18.0, {"hand_l": (-10.0, 26.0), "hand_r": (19.5, 24.5), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 3.0)}, root_offset=(3.0, -1.0), squash=(0.94, 1.06), depth_offset=2.5, phase="strike"),
+            _pose(0.76, 22.0, 12.0, {"hand_l": (-11.0, 24.0), "hand_r": (17.0, 22.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, root_offset=(2.0, -1.0), phase="follow_through"),
             _pose(1.0, 8.0, 2.0, {"hand_l": (-11.0, 23.0), "hand_r": (11.0, 23.0), "foot_l": (-5.0, 3.0), "foot_r": (5.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -198,9 +223,9 @@ def _heavy_boss_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="neutral"),
-            _pose(0.3, -28.0, -10.0, {"hand_l": (-18.0, 30.0), "hand_r": (4.0, 48.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-2.0, -1.5), squash=(1.08, 0.92), phase="anticipation"),
-            _pose(0.55, 32.0, 20.0, {"hand_l": (-14.0, 25.0), "hand_r": (24.0, 22.0), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(3.0, -2.0), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
-            _pose(0.8, 18.0, 10.0, {"hand_l": (-15.0, 22.0), "hand_r": (20.0, 20.0), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, phase="follow_through"),
+            _pose(0.28, -28.0, -10.0, {"hand_l": (-18.0, 32.0), "hand_r": (5.0, 50.0), "foot_l": (-10.0, 3.0), "foot_r": (9.0, 4.0)}, root_offset=(-1.5, -1.5), squash=(1.08, 0.92), depth_offset=-2.0, phase="anticipation"),
+            _pose(0.56, 32.0, 18.0, {"hand_l": (-14.0, 25.0), "hand_r": (25.0, 21.5), "foot_l": (-12.0, 3.0), "foot_r": (11.0, 3.0)}, root_offset=(3.0, -2.0), squash=(1.1, 0.9), depth_offset=3.0, phase="strike"),
+            _pose(0.78, 18.0, 10.0, {"hand_l": (-15.0, 22.0), "hand_r": (21.5, 19.5), "foot_l": (-10.0, 3.0), "foot_r": (10.0, 3.0)}, root_offset=(1.5, -1.0), phase="follow_through"),
             _pose(1.0, 6.0, 3.0, {"hand_l": (-16.0, 21.0), "hand_r": (16.0, 21.0), "foot_l": (-8.0, 3.0), "foot_r": (8.0, 3.0)}, phase="recovery"),
         ],
         "jump": [
@@ -253,16 +278,17 @@ def _quadruped_preset() -> Dict[str, Any]:
             _pose(1.0, 4.0, 2.0, {"fore_l": (6.0, 4.0), "fore_r": (18.0, 5.0), "hind_l": (-6.0, 5.0), "hind_r": (-14.0, 4.0)}, phase="contact"),
         ],
         "run": [
-            _pose(0.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.08, 0.92), phase="apex"),
-            _pose(0.3, 2.0, 4.0, {"fore_l": (5.0, 5.0), "fore_r": (7.0, 5.0), "hind_l": (-4.0, 5.0), "hind_r": (-2.0, 5.0)}, root_offset=(0.0, -1.5), squash=(0.94, 1.06), phase="down"),
-            _pose(0.65, -4.0, 10.0, {"fore_l": (17.0, 7.0), "fore_r": (19.0, 6.0), "hind_l": (-17.0, 7.0), "hind_r": (-15.0, 6.0)}, root_offset=(0.0, 2.0), phase="passing"),
-            _pose(1.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.08, 0.92), phase="apex"),
+            _pose(0.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.06, 0.94), phase="apex"),
+            _pose(0.25, 2.0, 4.0, {"fore_l": (7.0, 4.5), "fore_r": (9.0, 5.0), "hind_l": (-6.0, 4.5), "hind_r": (-4.0, 5.0)}, root_offset=(0.0, -1.5), squash=(0.95, 1.05), phase="down"),
+            _pose(0.50, -5.0, 10.0, {"fore_l": (16.0, 7.5), "fore_r": (18.5, 6.5), "hind_l": (-21.0, 8.0), "hind_r": (-18.5, 7.0)}, root_offset=(0.0, 2.0), squash=(1.08, 0.92), phase="passing"),
+            _pose(0.75, 1.0, 5.0, {"fore_l": (9.5, 5.0), "fore_r": (12.0, 5.5), "hind_l": (-9.5, 5.0), "hind_r": (-7.5, 5.5)}, root_offset=(0.0, -1.0), squash=(0.96, 1.04), phase="contact"),
+            _pose(1.0, 6.0, 8.0, {"fore_l": (19.0, 6.0), "fore_r": (21.0, 7.0), "hind_l": (-19.0, 6.0), "hind_r": (-17.0, 7.0)}, root_offset=(0.0, 1.5), squash=(1.06, 0.94), phase="apex"),
         ],
         "attack": [
             _pose(0.0, 4.0, 0.0, {"fore_l": (11.0, 4.0), "fore_r": (14.0, 4.0), "hind_l": (-12.0, 4.0), "hind_r": (-9.0, 4.0)}, phase="neutral"),
-            _pose(0.3, -12.0, -12.0, {"fore_l": (5.0, 6.0), "fore_r": (8.0, 6.0), "hind_l": (-14.0, 4.0), "hind_r": (-11.0, 4.0)}, root_offset=(-2.5, -1.5), squash=(1.08, 0.92), phase="anticipation"),
-            _pose(0.55, 18.0, 14.0, {"fore_l": (22.0, 12.0), "fore_r": (24.0, 10.0), "hind_l": (-18.0, 5.0), "hind_r": (-15.0, 5.0)}, root_offset=(4.0, 2.0), squash=(0.94, 1.06), phase="strike"),
-            _pose(0.8, 10.0, 6.0, {"fore_l": (15.0, 4.0), "fore_r": (18.0, 4.0), "hind_l": (-13.0, 4.0), "hind_r": (-10.0, 4.0)}, phase="follow_through"),
+            _pose(0.30, -14.0, -14.0, {"fore_l": (8.0, 14.0), "fore_r": (11.0, 19.0), "hind_l": (-14.0, 4.0), "hind_r": (-11.0, 4.0)}, root_offset=(-2.5, 1.0), squash=(1.06, 0.94), depth_offset=-1.0, phase="anticipation"),
+            _pose(0.55, 22.0, 18.0, {"fore_l": (22.0, 6.5), "fore_r": (24.5, 5.0), "hind_l": (-18.0, 5.0), "hind_r": (-15.0, 5.0)}, root_offset=(4.5, -1.0), squash=(0.94, 1.06), depth_offset=2.0, phase="strike"),
+            _pose(0.78, 12.0, 8.0, {"fore_l": (16.0, 4.0), "fore_r": (19.0, 3.5), "hind_l": (-13.0, 4.0), "hind_r": (-10.0, 4.0)}, root_offset=(2.0, -0.5), phase="follow_through"),
             _pose(1.0, 4.0, 0.0, {"fore_l": (11.0, 4.0), "fore_r": (14.0, 4.0), "hind_l": (-12.0, 4.0), "hind_r": (-9.0, 4.0)}, phase="recovery"),
         ],
         "jump": [
@@ -319,9 +345,9 @@ def _slime_blob_preset() -> Dict[str, Any]:
         ],
         "attack": [
             _pose(0.0, 0.0, 0.0, {"pseudopod_l": (-14.0, 2.0), "pseudopod_r": (14.0, 2.0)}, phase="neutral"),
-            _pose(0.25, -14.0, -12.0, {"pseudopod_l": (-16.0, 2.0), "pseudopod_r": (12.0, 3.0)}, root_offset=(-2.0, -2.0), squash=(1.22, 0.78), phase="anticipation"),
-            _pose(0.55, 18.0, 20.0, {"pseudopod_l": (-12.0, 4.0), "pseudopod_r": (19.0, 9.0)}, root_offset=(3.5, 2.0), squash=(0.85, 1.15), depth_offset=2.0, phase="strike"),
-            _pose(0.8, 8.0, 8.0, {"pseudopod_l": (-15.0, 2.0), "pseudopod_r": (17.0, 3.0)}, squash=(1.12, 0.88), phase="follow_through"),
+            _pose(0.28, -16.0, -14.0, {"pseudopod_l": (-15.0, 3.0), "pseudopod_r": (9.5, 17.5)}, root_offset=(-2.0, 2.0), squash=(0.86, 1.16), depth_offset=-1.5, phase="anticipation"),
+            _pose(0.55, 20.0, 22.0, {"pseudopod_l": (-12.0, 4.0), "pseudopod_r": (19.0, 3.5)}, root_offset=(3.5, -1.5), squash=(1.18, 0.84), depth_offset=2.5, phase="strike"),
+            _pose(0.78, 8.0, 8.0, {"pseudopod_l": (-15.0, 2.0), "pseudopod_r": (17.0, 2.5)}, root_offset=(1.5, -0.5), squash=(1.10, 0.90), phase="follow_through"),
             _pose(1.0, 0.0, 0.0, {"pseudopod_l": (-14.0, 2.0), "pseudopod_r": (14.0, 2.0)}, squash=(1.0, 1.0), phase="recovery"),
         ],
         "jump": [
@@ -599,6 +625,71 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
         if not isinstance(raw["notes"], str):
             raise Rig25DError("invalid-field-type: rig25d.notes must be a string", code="invalid-field-type")
         rig_norm["notes"] = raw["notes"]
+    if "surface_detail" in raw:
+        sd_raw = raw["surface_detail"]
+        if not isinstance(sd_raw, dict):
+            raise Rig25DError("invalid-field-type: rig25d.surface_detail must be an object", code="invalid-field-type")
+        check_closed_keys(sd_raw, set(), _SURFACE_DETAIL_OPT, "rig25d.surface_detail", err_cls=Rig25DError)
+        sd_norm: Dict[str, Any] = {}
+        if "preset" in sd_raw:
+            pv = sd_raw["preset"]
+            if not isinstance(pv, str) or pv not in SURFACE_DETAIL_PRESETS:
+                raise Rig25DError(
+                    f"invalid-spec-field: surface_detail.preset must be one of {SURFACE_DETAIL_PRESETS}, got {pv!r}",
+                    code="invalid-spec-field",
+                )
+            sd_norm["preset"] = pv
+        if "ao_strength" in sd_raw:
+            sd_norm["ao_strength"] = _check_finite_num(
+                sd_raw["ao_strength"], "surface_detail.ao_strength", min_val=0.0, max_val=0.6
+            )
+        if "rim_highlight" in sd_raw:
+            if not isinstance(sd_raw["rim_highlight"], bool):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.rim_highlight must be boolean",
+                    code="invalid-field-type",
+                )
+            sd_norm["rim_highlight"] = sd_raw["rim_highlight"]
+        if "uv_lock" in sd_raw:
+            if not isinstance(sd_raw["uv_lock"], bool):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.uv_lock must be boolean",
+                    code="invalid-field-type",
+                )
+            sd_norm["uv_lock"] = sd_raw["uv_lock"]
+        if "part_overrides" in sd_raw:
+            po_raw = sd_raw["part_overrides"]
+            if not isinstance(po_raw, dict):
+                raise Rig25DError(
+                    "invalid-field-type: surface_detail.part_overrides must be an object",
+                    code="invalid-field-type",
+                )
+            po_norm: Dict[str, Dict[str, Any]] = {}
+            for pname, pcfg in po_raw.items():
+                if not isinstance(pname, str) or not pname:
+                    raise Rig25DError("invalid-field-type: part_overrides key must be non-empty string", code="invalid-field-type")
+                if not isinstance(pcfg, dict):
+                    raise Rig25DError(f"invalid-field-type: part_overrides.{pname} must be an object", code="invalid-field-type")
+                check_closed_keys(pcfg, set(), _SURFACE_PART_OVERRIDE_OPT, f"surface_detail.part_overrides.{pname}", err_cls=Rig25DError)
+                entry_p: Dict[str, Any] = {}
+                if "preset" in pcfg:
+                    pp = pcfg["preset"]
+                    if not isinstance(pp, str) or pp not in SURFACE_DETAIL_PRESETS:
+                        raise Rig25DError(f"invalid-spec-field: part_overrides.{pname}.preset invalid: {pp!r}", code="invalid-spec-field")
+                    entry_p["preset"] = pp
+                if "bands" in pcfg:
+                    if not is_int_strict(pcfg["bands"]) or int(pcfg["bands"]) < 1 or int(pcfg["bands"]) > 12:
+                        raise Rig25DError(f"invalid-spec-field: part_overrides.{pname}.bands must be int 1..12", code="invalid-spec-field")
+                    entry_p["bands"] = int(pcfg["bands"])
+                if "joint_accent" in pcfg:
+                    if not isinstance(pcfg["joint_accent"], bool):
+                        raise Rig25DError(f"invalid-field-type: part_overrides.{pname}.joint_accent must be bool", code="invalid-field-type")
+                    entry_p["joint_accent"] = pcfg["joint_accent"]
+                if "grit" in pcfg:
+                    entry_p["grit"] = _check_finite_num(pcfg["grit"], f"part_overrides.{pname}.grit", min_val=0.0, max_val=1.0)
+                po_norm[pname] = entry_p
+            sd_norm["part_overrides"] = po_norm
+        rig_norm["surface_detail"] = sd_norm
 
     ik_diagnostics: List[Dict[str, Any]] = []
     unreachable_count = 0
@@ -798,8 +889,12 @@ def _build_material_ramps(palette_hex: Sequence[str]) -> Dict[str, List[int]]:
     def _q(frac: float) -> int:
         return order[min(n - 1, max(0, int(round(frac * (n - 1)))))]
 
-    limb_bg = _dedup_keep_order([order[0], _q(0.18)])
-    limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
+    if n >= 6:
+        limb_bg = _dedup_keep_order([order[0], _q(0.14), _q(0.30)])
+        limb_fg = _dedup_keep_order([order[0], _q(0.46), _q(0.72), order[n - 1]])
+    else:
+        limb_bg = _dedup_keep_order([order[0], _q(0.18)])
+        limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
     torso = _dedup_keep_order([order[0], _q(0.28), _q(0.56), _q(0.84)])
     head = _dedup_keep_order([order[0], _q(0.38), _q(0.68), _q(0.92)])
     vfx = _dedup_keep_order([_q(0.78), order[n - 1]])
@@ -831,6 +926,161 @@ def _quantize_ramp(ramp: Sequence[int], shade: float) -> int:
     return int(ramp[idx])
 
 
+def _resolve_surface_detail_cfg(rig: Dict[str, Any], part_name: Optional[str] = None) -> Dict[str, Any]:
+    """Resolve effective surface detail settings for a rig/part."""
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    arch = str(rig["archetype"])
+    raw = rig.get("surface_detail") or {}
+    preset = str(raw.get("preset", "auto"))
+    if preset == "auto":
+        preset = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored") if max(w_c, h_c) >= 48 else "none"
+    ao_default = 0.30 if max(w_c, h_c) >= 64 else (0.16 if max(w_c, h_c) >= 48 else 0.0)
+    cfg: Dict[str, Any] = {
+        "preset": preset,
+        "ao_strength": float(raw.get("ao_strength", ao_default)),
+        "rim_highlight": bool(raw.get("rim_highlight", preset != "none")),
+        "uv_lock": bool(raw.get("uv_lock", True)),
+        "bands": 4,
+        "joint_accent": True,
+        "grit": 0.25,
+    }
+    if part_name and isinstance(raw.get("part_overrides"), dict):
+        po = raw["part_overrides"].get(part_name)
+        if isinstance(po, dict):
+            for k, v in po.items():
+                if k == "preset" and v == "auto":
+                    cfg["preset"] = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored")
+                else:
+                    cfg[k] = v
+    return cfg
+
+
+def _eval_uv_detail_vec(
+    u: np.ndarray,
+    v: np.ndarray,
+    *,
+    preset: str,
+    shape_kind: str,
+    bands: int = 4,
+    joint_accent: bool = True,
+    grit: float = 0.25,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute UV-locked `(shade_delta, bump_u, bump_v)` producing 2x2-coherent anatomical clusters."""
+    zeros = np.zeros_like(u, dtype=np.float32)
+    if preset == "none":
+        return zeros, zeros, zeros
+
+    # Snap UV slightly so adjacent pixels form coherent 2x2+ pixel clusters rather than 1px static
+    if shape_kind == "capsule":
+        # u in [0, 1] along bone, v in [-1, 1] around bone circumference
+        s_q = np.floor(u * 10.0) / 10.0
+        v_q = np.floor((v + 1.0) * 6.0) / 6.0 - 1.0
+        delta = np.zeros_like(u, dtype=np.float32)
+        bu = np.zeros_like(u, dtype=np.float32)
+        bv = np.zeros_like(u, dtype=np.float32)
+
+        if preset == "armored":
+            # Joint cuffs & greave plate seams + longitudinal armor bevel flute
+            cuff = ((u >= 0.08) & (u <= 0.22)) | ((u >= 0.44) & (u <= 0.58)) | ((u >= 0.78) & (u <= 0.92))
+            seam = (np.abs(u - 0.23) < 0.045) | (np.abs(u - 0.59) < 0.045) | (np.abs(u - 0.77) < 0.045)
+            flute = np.sin(v_q * math.pi * 3.0)
+            delta = np.where(cuff & joint_accent, 0.24, 0.0) + 0.16 * flute
+            delta = np.where(seam, -0.30, delta)
+            bu = np.where(seam, -0.32, np.where(cuff, 0.18, 0.0))
+            bv = 0.24 * np.cos(v_q * math.pi * 3.0)
+        elif preset == "chitin_plates":
+            # Overlapping chevron chitin segments along limb
+            seg_wave = np.sin((u * (bands + 1.5) + 0.25 * np.abs(v_q)) * 2.0 * math.pi)
+            ridge = np.cos(v_q * math.pi * 2.5)
+            delta = 0.24 * np.sign(seg_wave) * (np.abs(seg_wave) > 0.25) + 0.14 * ridge
+            bu = 0.30 * np.cos((u * (bands + 1.5)) * 2.0 * math.pi)
+            bv = 0.20 * np.sin(v_q * math.pi * 2.5)
+        elif preset == "organic_muscle":
+            # Tendon striations + sculpted joint pads + muscle bulge clusters
+            tendon = np.sin(v_q * math.pi * 3.5 + s_q * 2.2)
+            joint_pad = ((u >= 0.08) & (u <= 0.24)) | ((u >= 0.45) & (u <= 0.60)) | ((u >= 0.80) & (u <= 0.94))
+            crease = (np.abs(u - 0.44) < 0.05) | (np.abs(u - 0.79) < 0.05)
+            delta = 0.22 * tendon + np.where(joint_pad & joint_accent, 0.18, -0.06)
+            delta = np.where(crease, -0.28, delta)
+            bu = np.where(crease, -0.26, 0.12 * np.cos(s_q * math.pi * 4.0))
+            bv = 0.24 * np.cos(v_q * math.pi * 3.5)
+        elif preset == "cloth_draped":
+            fold = np.sin((u * 3.5 + v_q * 2.0) * math.pi)
+            hem = (u >= 0.78) & (u <= 0.92)
+            delta = 0.22 * fold + np.where(hem, 0.20, 0.0)
+            bu = 0.22 * np.cos((u * 3.5 + v_q * 2.0) * math.pi)
+            bv = 0.16 * fold
+        else:  # slime_translucent
+            bubble = (np.sin(s_q * math.pi * 5.0) * np.cos(v_q * math.pi * 3.0)) > 0.42
+            delta = np.where(bubble, 0.26, -0.06 * np.sin(u * math.pi * 3.0))
+            bu = np.where(bubble, 0.15, 0.0)
+            bv = np.where(bubble, 0.15, 0.0)
+
+        # Deterministic coarse UV cluster break so no huge monotone strip survives
+        if grit > 0.0 and preset != "slime_translucent":
+            cell = np.sin(np.floor(u * 6.0) * 12.9898 + np.floor((v + 1.0) * 4.0) * 78.233)
+            delta = delta + float(grit) * 0.36 * np.sign(cell) * (np.abs(cell) > 0.45)
+        return delta.astype(np.float32), bu.astype(np.float32), bv.astype(np.float32)
+
+    # Ellipsoid: u_lon in [-1, 1], v_lat in [-1, 1]
+    u_q = np.floor((u + 1.0) * 5.0) / 5.0 - 1.0
+    v_q = np.floor((v + 1.0) * 5.0) / 5.0 - 1.0
+    delta = np.zeros_like(u, dtype=np.float32)
+    bu = np.zeros_like(u, dtype=np.float32)
+    bv = np.zeros_like(u, dtype=np.float32)
+
+    if preset == "armored":
+        # Breastplate/collar/belt plate breaks + sternum ridge + shoulder trim
+        belt = (v >= -0.35) & (v <= -0.15)
+        collar = (v >= 0.42) & (v <= 0.62)
+        seam = (np.abs(v + 0.14) < 0.055) | (np.abs(v - 0.41) < 0.055) | (np.abs(u) < 0.07)
+        plate_facet = np.sin(u_q * math.pi * 3.0) * np.cos(v_q * math.pi * 2.5)
+        delta = 0.22 * plate_facet + np.where(belt | collar, 0.24, 0.0)
+        delta = np.where(seam, -0.30, delta)
+        bu = np.where(np.abs(u) < 0.07, -0.28, 0.22 * np.cos(u_q * math.pi * 3.0))
+        bv = np.where(seam, -0.28, 0.18 * np.sin(v_q * math.pi * 2.5))
+    elif preset == "chitin_plates":
+        chev = np.sin((v * (bands + 1.0) + 0.35 * np.abs(u_q)) * math.pi * 1.8)
+        spine = np.abs(u) < 0.14
+        delta = 0.26 * np.sign(chev) * (np.abs(chev) > 0.22) + np.where(spine, 0.20, 0.0)
+        bu = 0.22 * np.sin(u_q * math.pi * 3.0)
+        bv = 0.28 * np.cos((v * (bands + 1.0)) * math.pi * 1.8)
+    elif preset == "organic_muscle":
+        ribs = np.sin(v_q * math.pi * 3.5) * np.cos(u_q * math.pi * 2.5)
+        dorsal = (v > 0.30) & (np.abs(u) < 0.45)
+        fur_band = (np.abs(v - 0.15) < 0.09) | (np.abs(v + 0.30) < 0.09)
+        delta = 0.24 * ribs + np.where(dorsal, 0.18, 0.0) + np.where(fur_band, -0.22, 0.0)
+        bu = 0.20 * np.sin(u_q * math.pi * 2.5)
+        bv = 0.24 * np.cos(v_q * math.pi * 3.5)
+    elif preset == "cloth_draped":
+        folds = np.sin((u_q * 3.0 + v_q * 2.2) * math.pi)
+        sash = np.abs(u - v * 0.65) < 0.16
+        delta = 0.22 * folds + np.where(sash, 0.24, 0.0)
+        bu = 0.20 * np.cos((u_q * 3.0 + v_q * 2.2) * math.pi)
+        bv = 0.18 * folds
+    else:  # slime_translucent
+        speck = (np.sin(u_q * math.pi * 4.0) * np.sin(v_q * math.pi * 4.0)) > 0.45
+        delta = np.where(speck, 0.25, 0.0)
+        bu = np.where(speck, 0.15, 0.0)
+        bv = np.where(speck, 0.15, 0.0)
+
+    if grit > 0.0 and preset != "slime_translucent":
+        cell = np.sin(np.floor((u + 1.0) * 5.0) * 17.13 + np.floor((v + 1.0) * 5.0) * 43.71)
+        delta = delta + float(grit) * 0.34 * np.sign(cell) * (np.abs(cell) > 0.45)
+
+    return delta.astype(np.float32), bu.astype(np.float32), bv.astype(np.float32)
+
+
+def _quantize_ramp_vec(ramp: Sequence[int], shade: np.ndarray) -> np.ndarray:
+    ramp_arr = np.asarray(ramp, dtype=np.int16)
+    n_r = len(ramp_arr)
+    if n_r <= 1:
+        return np.full(shade.shape, int(ramp_arr[0]), dtype=np.int16)
+    s = np.clip(shade, 0.0, 0.999999)
+    idx = np.minimum(n_r - 1, (s * float(n_r)).astype(np.int32))
+    return ramp_arr[idx]
+
+
 def _rasterize_ellipsoid(
     zbuf: np.ndarray,
     cbuf: np.ndarray,
@@ -847,8 +1097,11 @@ def _rasterize_ellipsoid(
     ramp: Sequence[int],
     light_dir: Tuple[float, float, float],
     shade_bias: float = 0.0,
+    shbuf: Optional[np.ndarray] = None,
+    nbuf: Optional[np.ndarray] = None,
+    detail_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Analytic 3D oriented ellipsoid rasterizer updating `(zbuf, cbuf, pbuf, sbuf)`."""
+    """Vectorized analytic 3D oriented ellipsoid rasterizer with UV-locked detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
     by_c = h_canvas - 1.0
     cx, cy, cz = center_world
@@ -871,44 +1124,89 @@ def _rasterize_ellipsoid(
     if a_coef <= 1e-12:
         return
 
+    py_g, px_g = np.mgrid[py_min : py_max + 1, px_min : px_max + 1]
+    dx = (px_g.astype(np.float64) - cx_c) - cx
+    dy = (by_c - py_g.astype(np.float64)) - cy
+
+    q0 = (dx * u_ax[0] + dy * u_ax[1]) * inv_rx
+    q1 = (dx * v_ax[0] + dy * v_ax[1]) * inv_ry
+    q2 = (dx * w_ax[0] + dy * w_ax[1]) * inv_rz
+    b_coef = q0 * du + q1 * dv + q2 * dw
+    c_coef = q0 * q0 + q1 * q1 + q2 * q2 - 1.0
+    disc = b_coef * b_coef - a_coef * c_coef
+    hit = disc >= 0.0
+    if not hit.any():
+        return
+
+    z_rel = (-b_coef + np.sqrt(np.maximum(0.0, disc))) / a_coef
+    z_hit = cz + z_rel
+    z_sub = zbuf[py_min : py_max + 1, px_min : px_max + 1]
+    take = hit & (z_hit > z_sub)
+    if not take.any():
+        return
+
+    qh0 = q0 + z_rel * du
+    qh1 = q1 + z_rel * dv
+    qh2 = q2 + z_rel * dw
+    nl0, nl1, nl2 = qh0 * inv_rx, qh1 * inv_ry, qh2 * inv_rz
+    nx = nl0 * u_ax[0] + nl1 * v_ax[0] + nl2 * w_ax[0]
+    ny = nl0 * u_ax[1] + nl1 * v_ax[1] + nl2 * w_ax[1]
+    nz = nl0 * u_ax[2] + nl1 * v_ax[2] + nl2 * w_ax[2]
+    nmag = np.sqrt(nx * nx + ny * ny + nz * nz)
+    safe_n = np.where(nmag > 1e-12, nmag, 1.0)
+    nx = nx / safe_n
+    ny = ny / safe_n
+    nz = nz / safe_n
+
+    dcfg = detail_cfg or {"preset": "none", "rim_highlight": False, "uv_lock": False}
+    preset = str(dcfg.get("preset", "none"))
+    if preset != "none":
+        if bool(dcfg.get("uv_lock", True)):
+            u_uv = np.arctan2(qh0, qh2) / math.pi
+            v_uv = np.arcsin(np.clip(qh1, -1.0, 1.0)) / (0.5 * math.pi)
+        else:
+            u_uv = dx / max(1.0, rx)
+            v_uv = dy / max(1.0, ry)
+        s_delta, bu, bv = _eval_uv_detail_vec(
+            u_uv.astype(np.float32),
+            v_uv.astype(np.float32),
+            preset=preset,
+            shape_kind="ellipsoid",
+            bands=int(dcfg.get("bands", 4)),
+            joint_accent=bool(dcfg.get("joint_accent", True)),
+            grit=float(dcfg.get("grit", 0.25)),
+        )
+        nx = nx + bu * u_ax[0] + bv * v_ax[0]
+        ny = ny + bu * u_ax[1] + bv * v_ax[1]
+        nz = np.maximum(0.05, nz + 0.35 * (bu * u_ax[2] + bv * v_ax[2]))
+        nmag2 = np.sqrt(nx * nx + ny * ny + nz * nz)
+        safe_n2 = np.where(nmag2 > 1e-12, nmag2, 1.0)
+        nx, ny, nz = nx / safe_n2, ny / safe_n2, nz / safe_n2
+    else:
+        s_delta = np.zeros_like(nx, dtype=np.float32)
+
     lx_dir, ly_dir, lz_dir = light_dir
-    for py in range(py_min, py_max + 1):
-        wy = by_c - float(py)
-        dy = wy - cy
-        for px in range(px_min, px_max + 1):
-            wx = float(px) - cx_c
-            dx = wx - cx
-            q0 = (dx * u_ax[0] + dy * u_ax[1]) * inv_rx
-            q1 = (dx * v_ax[0] + dy * v_ax[1]) * inv_ry
-            q2 = (dx * w_ax[0] + dy * w_ax[1]) * inv_rz
-            b_coef = q0 * du + q1 * dv + q2 * dw
-            c_coef = q0 * q0 + q1 * q1 + q2 * q2 - 1.0
-            disc = b_coef * b_coef - a_coef * c_coef
-            if disc < 0.0:
-                continue
-            z_rel = (-b_coef + math.sqrt(disc)) / a_coef
-            z_hit = cz + z_rel
-            if z_hit <= float(zbuf[py, px]):
-                continue
-            qh0 = q0 + z_rel * du
-            qh1 = q1 + z_rel * dv
-            qh2 = q2 + z_rel * dw
-            nl0, nl1, nl2 = qh0 * inv_rx, qh1 * inv_ry, qh2 * inv_rz
-            nx = nl0 * u_ax[0] + nl1 * v_ax[0] + nl2 * w_ax[0]
-            ny = nl0 * u_ax[1] + nl1 * v_ax[1] + nl2 * w_ax[1]
-            nz = nl0 * u_ax[2] + nl1 * v_ax[2] + nl2 * w_ax[2]
-            nmag = math.sqrt(nx * nx + ny * ny + nz * nz)
-            if nmag > 1e-12:
-                nx /= nmag
-                ny /= nmag
-                nz /= nmag
-            ndotl = max(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
-            rim = 0.0 if abs(nz) < 0.24 else 1.0
-            shade = (0.18 + 0.82 * ndotl + shade_bias) * rim
-            zbuf[py, px] = z_hit
-            cbuf[py, px] = _quantize_ramp(ramp, shade)
-            pbuf[py, px] = part_idx
-            sbuf[py, px] = seg_idx
+    ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
+    rim_out = np.where(np.abs(nz) < 0.24, 0.0, 1.0)
+    rim_boost = (
+        np.where((ndotl >= 0.68) & (nz >= 0.24) & (nz <= 0.62), 0.18, 0.0)
+        if bool(dcfg.get("rim_highlight", False))
+        else 0.0
+    )
+    shade = (0.18 + 0.82 * ndotl + shade_bias + s_delta + rim_boost) * rim_out
+    q_col = _quantize_ramp_vec(ramp, shade)
+
+    z_sub[take] = z_hit[take]
+    cbuf[py_min : py_max + 1, px_min : px_max + 1][take] = q_col[take]
+    pbuf[py_min : py_max + 1, px_min : px_max + 1][take] = part_idx
+    sbuf[py_min : py_max + 1, px_min : px_max + 1][take] = seg_idx
+    if shbuf is not None:
+        shbuf[py_min : py_max + 1, px_min : px_max + 1][take] = shade[take].astype(np.float32)
+    if nbuf is not None:
+        n_sub = nbuf[py_min : py_max + 1, px_min : px_max + 1]
+        n_sub[take, 0] = nx[take].astype(np.float32)
+        n_sub[take, 1] = ny[take].astype(np.float32)
+        n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
 
 
 def _rasterize_capsule(
@@ -928,8 +1226,11 @@ def _rasterize_capsule(
     ramp: Sequence[int],
     light_dir: Tuple[float, float, float],
     shade_bias: float = 0.0,
+    shbuf: Optional[np.ndarray] = None,
+    nbuf: Optional[np.ndarray] = None,
+    detail_cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Analytic 3D tapered capsule rasterizer updating `(zbuf, cbuf, pbuf, sbuf)`."""
+    """Vectorized analytic 3D tapered capsule rasterizer with bone-locked UV detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
     by_c = h_canvas - 1.0
     ax, ay, az = p_a
@@ -945,33 +1246,163 @@ def _rasterize_capsule(
     if px_min > px_max or py_min > py_max:
         return
 
+    py_g, px_g = np.mgrid[py_min : py_max + 1, px_min : px_max + 1]
+    wx = px_g.astype(np.float64) - cx_c
+    wy = by_c - py_g.astype(np.float64)
+
+    if ab_len2 <= 1e-12:
+        s = np.zeros_like(wx)
+        tx, ty = 1.0, 0.0
+    else:
+        s = np.clip(((wx - ax) * abx + (wy - ay) * aby) / ab_len2, 0.0, 1.0)
+        ab_len = math.sqrt(ab_len2)
+        tx, ty = abx / ab_len, aby / ab_len
+    px_n, py_n = -ty, tx
+
+    pc_x = ax + s * abx
+    pc_y = ay + s * aby
+    pc_z = az + s * (bz - az)
+    rs = r_a + s * (r_b - r_a)
+    dx = wx - pc_x
+    dy = wy - pc_y
+    d2 = dx * dx + dy * dy
+    hit = d2 <= (rs * rs)
+    if not hit.any():
+        return
+
+    dz = np.sqrt(np.maximum(0.0, rs * rs - d2))
+    z_hit = pc_z + dz
+    z_sub = zbuf[py_min : py_max + 1, px_min : px_max + 1]
+    take = hit & (z_hit > z_sub)
+    if not take.any():
+        return
+
+    inv_r = 1.0 / np.maximum(1e-9, rs)
+    nx = dx * inv_r
+    ny = dy * inv_r
+    nz = dz * inv_r
+
+    dcfg = detail_cfg or {"preset": "none", "rim_highlight": False, "uv_lock": False}
+    preset = str(dcfg.get("preset", "none"))
+    if preset != "none":
+        if bool(dcfg.get("uv_lock", True)):
+            d_perp = dx * px_n + dy * py_n
+            u_uv = s
+            v_uv = np.arctan2(d_perp, dz) / math.pi
+        else:
+            u_uv = (wx - ax) / max(1.0, math.sqrt(ab_len2) + r_a)
+            v_uv = (wy - ay) / max(1.0, r_a + r_b)
+        s_delta, bu, bv = _eval_uv_detail_vec(
+            u_uv.astype(np.float32),
+            v_uv.astype(np.float32),
+            preset=preset,
+            shape_kind="capsule",
+            bands=int(dcfg.get("bands", 4)),
+            joint_accent=bool(dcfg.get("joint_accent", True)),
+            grit=float(dcfg.get("grit", 0.25)),
+        )
+        nx = nx + bu * tx + bv * px_n
+        ny = ny + bu * ty + bv * py_n
+        nz = np.maximum(0.05, nz)
+        nmag = np.sqrt(nx * nx + ny * ny + nz * nz)
+        safe_n = np.where(nmag > 1e-12, nmag, 1.0)
+        nx, ny, nz = nx / safe_n, ny / safe_n, nz / safe_n
+    else:
+        s_delta = np.zeros_like(nx, dtype=np.float32)
+
     lx_dir, ly_dir, lz_dir = light_dir
-    for py in range(py_min, py_max + 1):
-        wy = by_c - float(py)
-        for px in range(px_min, px_max + 1):
-            wx = float(px) - cx_c
-            s = 0.0 if ab_len2 <= 1e-12 else max(0.0, min(1.0, ((wx - ax) * abx + (wy - ay) * aby) / ab_len2))
-            pc_x = ax + s * abx
-            pc_y = ay + s * aby
-            pc_z = az + s * (bz - az)
-            rs = r_a + s * (r_b - r_a)
-            dx, dy = wx - pc_x, wy - pc_y
-            d2 = dx * dx + dy * dy
-            if d2 > rs * rs:
+    ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
+    rim_out = np.where(nz < 0.22, 0.0, 1.0)
+    rim_boost = (
+        np.where((ndotl >= 0.68) & (nz >= 0.22) & (nz <= 0.62), 0.18, 0.0)
+        if bool(dcfg.get("rim_highlight", False))
+        else 0.0
+    )
+    shade = (0.20 + 0.80 * ndotl + shade_bias + s_delta + rim_boost) * rim_out
+    q_col = _quantize_ramp_vec(ramp, shade)
+
+    z_sub[take] = z_hit[take]
+    cbuf[py_min : py_max + 1, px_min : px_max + 1][take] = q_col[take]
+    pbuf[py_min : py_max + 1, px_min : px_max + 1][take] = part_idx
+    sbuf[py_min : py_max + 1, px_min : px_max + 1][take] = seg_idx
+    if shbuf is not None:
+        shbuf[py_min : py_max + 1, px_min : px_max + 1][take] = shade[take].astype(np.float32)
+    if nbuf is not None:
+        n_sub = nbuf[py_min : py_max + 1, px_min : px_max + 1]
+        n_sub[take, 0] = nx[take].astype(np.float32)
+        n_sub[take, 1] = ny[take].astype(np.float32)
+        n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
+
+
+def _apply_depth_ao_pass(
+    lids: Tuple[str, ...],
+    zbufs: Dict[str, np.ndarray],
+    cbufs: Dict[str, np.ndarray],
+    pbufs: Dict[str, np.ndarray],
+    shbufs: Dict[str, np.ndarray],
+    *,
+    part_ramps: Dict[int, List[int]],
+    ao_strength: float,
+    scale: float,
+    light_dir: Tuple[float, float, float],
+) -> None:
+    """Vectorized depth-buffer inter-part AO & overhang cast shadow darkening."""
+    if ao_strength <= 1e-6:
+        return
+    h, w = cbufs[lids[0]].shape
+    # Composite top-visible z and part across limbs_front -> torso_core -> limbs_back
+    z_comp = np.full((h, w), -1e9, dtype=np.float64)
+    p_comp = np.full((h, w), PART_NONE, dtype=np.int16)
+    for lid in reversed(lids):
+        op = cbufs[lid] >= 0
+        take = op & (p_comp == PART_NONE)
+        z_comp[take] = zbufs[lid][take]
+        p_comp[take] = pbufs[lid][take]
+
+    r1 = max(1, int(round(1.5 * scale)))
+    r2 = max(2, int(round(3.0 * scale)))
+    # Biased slightly toward light origin (-lx_screen = +lx_world? light_dir=(-0.6, 0.7) -> top-left means pixels above-left cast shadows)
+    l_dx = -1 if light_dir[0] < 0 else 1
+    l_dy = -1 if light_dir[1] > 0 else 1  # +Y world is up -> -y in screen coords
+    offsets = (
+        (l_dy * r1, l_dx * r1, 1.0),
+        (l_dy * r2, l_dx * r2, 0.85),
+        (l_dy * r1, 0, 0.75),
+        (0, l_dx * r1, 0.75),
+        (-r1, 0, 0.45),
+        (r1, 0, 0.35),
+        (0, -r1, 0.35),
+        (0, r1, 0.35),
+    )
+    z_thresh = 0.35 * scale
+    zp = np.pad(z_comp, r2, mode="constant", constant_values=-1e9)
+    pp = np.pad(p_comp, r2, mode="constant", constant_values=PART_NONE)
+
+    for lid in lids:
+        op_l = cbufs[lid] >= 0
+        if not op_l.any():
+            continue
+        z_cur = zbufs[lid]
+        p_cur = pbufs[lid]
+        occ = np.zeros((h, w), dtype=np.float32)
+        for dy, dx, wt in offsets:
+            zn = zp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
+            pn = pp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
+            occluded = op_l & (pn != PART_NONE) & (pn != p_cur) & ((zn - z_cur) > z_thresh)
+            if occluded.any():
+                occ[occluded] += float(wt)
+        occ = np.clip(occ / 2.2, 0.0, 1.0)
+        affected = op_l & (occ > 0.05)
+        if not affected.any():
+            continue
+        new_sh = np.maximum(0.0, shbufs[lid] - float(ao_strength) * occ)
+        shbufs[lid][affected] = new_sh[affected]
+        for pid in [int(v) for v in np.unique(p_cur[affected]).tolist()]:
+            ramp = part_ramps.get(pid)
+            if ramp is None:
                 continue
-            dz = math.sqrt(max(0.0, rs * rs - d2))
-            z_hit = pc_z + dz
-            if z_hit <= float(zbuf[py, px]):
-                continue
-            inv_r = 1.0 / max(1e-9, rs)
-            nx, ny, nz = dx * inv_r, dy * inv_r, dz * inv_r
-            ndotl = max(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
-            rim = 0.0 if nz < 0.22 else 1.0
-            shade = (0.20 + 0.80 * ndotl + shade_bias) * rim
-            zbuf[py, px] = z_hit
-            cbuf[py, px] = _quantize_ramp(ramp, shade)
-            pbuf[py, px] = part_idx
-            sbuf[py, px] = seg_idx
+            pm = affected & (p_cur == pid)
+            cbufs[lid][pm] = _quantize_ramp_vec(ramp, new_sh[pm])
 
 
 def _fill_tiny_part_holes(cbuf: np.ndarray, pbuf: np.ndarray, sbuf: np.ndarray) -> None:
@@ -1100,6 +1531,13 @@ def _render_pose_m2(
     cbufs = {lid: np.full((h_c, w_c), TRANSPARENT, dtype=np.int16) for lid in lids}
     pbufs = {lid: np.full((h_c, w_c), PART_NONE, dtype=np.int16) for lid in lids}
     sbufs = {lid: np.full((h_c, w_c), SEG_NONE, dtype=np.int16) for lid in lids}
+    shbufs = {lid: np.zeros((h_c, w_c), dtype=np.float32) for lid in lids}
+    nbufs = {lid: np.zeros((h_c, w_c, 3), dtype=np.float32) for lid in lids}
+    for lid in lids:
+        nbufs[lid][..., 2] = 1.0
+
+    part_ramps: Dict[int, List[int]] = {part_to_idx["torso"]: list(ramps["torso"])}
+    base_dcfg = _resolve_surface_detail_cfg(rig)
 
     # Torso + optional head onto torso_core
     _rasterize_ellipsoid(
@@ -1112,8 +1550,12 @@ def _render_pose_m2(
         seg_idx=seg_to_idx["seg_torso"],
         ramp=ramps["torso"],
         light_dir=light_dir,
+        shbuf=shbufs["torso_core"],
+        nbuf=nbufs["torso_core"],
+        detail_cfg=_resolve_surface_detail_cfg(rig, "torso"),
     )
     if has_head:
+        part_ramps[part_to_idx["head"]] = list(ramps["head"])
         _rasterize_ellipsoid(
             zbufs["torso_core"], cbufs["torso_core"], pbufs["torso_core"], sbufs["torso_core"],
             center_world=_to_world(*h_local_c),
@@ -1124,6 +1566,9 @@ def _render_pose_m2(
             seg_idx=seg_to_idx["seg_head"],
             ramp=ramps["head"],
             light_dir=light_dir,
+            shbuf=shbufs["torso_core"],
+            nbuf=nbufs["torso_core"],
+            detail_cfg=_resolve_surface_detail_cfg(rig, "head"),
         )
 
     # Limb radii per archetype
@@ -1181,7 +1626,9 @@ def _render_pose_m2(
         )
 
         limb_ramp = ramps["limb_fg"] if is_fg else ramps["limb_bg"]
-        bias = 0.05 if is_fg else -0.20
+        bias = 0.05 if is_fg else -0.15
+        part_ramps[part_to_idx[cname]] = list(limb_ramp)
+        limb_dcfg = _resolve_surface_detail_cfg(rig, cname)
         _rasterize_capsule(
             zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
             p_a=(ox_w, oy_w, oz_w),
@@ -1193,6 +1640,9 @@ def _render_pose_m2(
             ramp=limb_ramp,
             light_dir=light_dir,
             shade_bias=bias,
+            shbuf=shbufs[lid],
+            nbuf=nbufs[lid],
+            detail_cfg=limb_dcfg,
         )
         _rasterize_capsule(
             zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
@@ -1205,16 +1655,82 @@ def _render_pose_m2(
             ramp=limb_ramp,
             light_dir=light_dir,
             shade_bias=bias,
+            shbuf=shbufs[lid],
+            nbuf=nbufs[lid],
+            detail_cfg=limb_dcfg,
         )
+
+    _apply_depth_ao_pass(
+        lids,
+        zbufs,
+        cbufs,
+        pbufs,
+        shbufs,
+        part_ramps=part_ramps,
+        ao_strength=float(base_dcfg["ao_strength"]),
+        scale=scale,
+        light_dir=light_dir,
+    )
 
     for lid in lids:
         _fill_tiny_part_holes(cbufs[lid], pbufs[lid], sbufs[lid])
         _cleanup_1px_orphans(cbufs[lid], pbufs[lid])
+        _cleanup_1px_orphans(cbufs[lid], pbufs[lid])
+
+    # Composite-level 1px orphan cleanup: remove isolated 1px specks exposed at layer overlap seams
+    comp_c_chk = np.full((h_c, w_c), TRANSPARENT, dtype=np.int16)
+    comp_lid_idx = np.full((h_c, w_c), -1, dtype=np.int16)
+    desc_lids = ("limbs_front", "torso_core", "limbs_back")
+    for l_ord, lid in enumerate(desc_lids):
+        tk = (comp_c_chk < 0) & (cbufs[lid] >= 0)
+        comp_c_chk[tk] = cbufs[lid][tk]
+        comp_lid_idx[tk] = l_ord
+    op_c_chk = comp_c_chk >= 0
+    if op_c_chk.any():
+        pad_cc = np.pad(comp_c_chk, 1, constant_values=-999)
+        same_cc = np.zeros_like(op_c_chk)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                same_cc |= pad_cc[1 + dy : 1 + dy + h_c, 1 + dx : 1 + dx + w_c] == comp_c_chk
+        orph_cc = op_c_chk & (~same_cc)
+        if orph_cc.any():
+            oys, oxs = np.nonzero(orph_cc)
+            for py, px in zip(oys.tolist(), oxs.tolist()):
+                l_ord = int(comp_lid_idx[py, px])
+                if l_ord < 0:
+                    continue
+                lid_own = desc_lids[l_ord]
+                pid_own = int(pbufs[lid_own][py, px])
+                counts: Dict[int, int] = {}
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dy == 0 and dx == 0:
+                            continue
+                        nx, ny = px + dx, py + dy
+                        if 0 <= nx < w_c and 0 <= ny < h_c and int(pbufs[lid_own][ny, nx]) == pid_own and int(comp_lid_idx[ny, nx]) == l_ord:
+                            nv = int(cbufs[lid_own][ny, nx])
+                            if nv >= 0:
+                                counts[nv] = counts.get(nv, 0) + 1
+                if counts:
+                    cbufs[lid_own][py, px] = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+
+    comp_normal = np.zeros((h_c, w_c, 3), dtype=np.float32)
+    comp_normal[..., 2] = 1.0
+    comp_filled = np.zeros((h_c, w_c), dtype=bool)
+    for lid in ("limbs_front", "torso_core", "limbs_back"):
+        take_n = (~comp_filled) & (cbufs[lid] >= 0)
+        if take_n.any():
+            comp_normal[take_n] = nbufs[lid][take_n]
+            comp_filled |= take_n
 
     return {
         "layer_colors": cbufs,
         "layer_parts": pbufs,
         "layer_segs": sbufs,
+        "layer_normals": nbufs,
+        "composite_normal": comp_normal,
         "limb_layers": limb_layers,
         "limb_tips": limb_tips_canvas,
     }
@@ -1240,9 +1756,30 @@ def _resolve_action_class(action: str) -> str:
 
 
 def _frame_durations_with_ease(num_frames: int, action: str, poses: Sequence[Dict[str, Any]]) -> List[int]:
-    """Vary frame timing so extremes hold longer (passes `uniform-timing` & `no-ease`)."""
-    base_ms = 80 if action in ("attack", "run", "jump") else 100
-    hold_ms = 140 if action in ("attack", "run", "jump") else 160
+    """Vary frame timing so extremes & hit-stop hold longer (~2x smear ratio on attacks)."""
+    low_a = action.lower()
+    if low_a in ("attack", "slash", "claw_swipe", "strike"):
+        strike_k = _pick_strike_frame_idx(poses)
+        hit_hold_k = strike_k + 1 if strike_k + 1 < num_frames - 1 else strike_k
+        out_a: List[int] = []
+        for k in range(num_frames):
+            ph = str(poses[k].get("phase", ""))
+            if k == strike_k and strike_k != hit_hold_k:
+                out_a.append(55)  # Explosive smear snap
+            elif k == hit_hold_k:
+                out_a.append(140)  # ~2.5x hit-stop impact hold
+            elif ph == "anticipation":
+                out_a.append(130)  # Readable telegraph hold
+            elif k == 0 or k == num_frames - 1:
+                out_a.append(110)
+            else:
+                out_a.append(75)
+        if len(set(out_a)) == 1 and num_frames >= 2:
+            out_a[0] = 140
+        return out_a
+
+    base_ms = 80 if low_a in ("run", "jump") else 100
+    hold_ms = 140 if low_a in ("run", "jump") else 160
     out: List[int] = []
     for k in range(num_frames):
         ph = str(poses[k].get("phase", ""))
@@ -1296,14 +1833,862 @@ def _assert_safe_path_components(p: Path) -> None:
         cur = cur.parent
 
 
+def _wrap_deg(angle_deg: float) -> float:
+    return ((float(angle_deg) + 180.0) % 360.0) - 180.0
+
+
+def _solve_pose_ik_screen(
+    rig: Dict[str, Any],
+    pose: Dict[str, Any],
+) -> Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]:
+    """Return `(shoulder_scr, elbow_scr, tip_scr)` per IK chain in screen coords (`+x` right, `+y` down)."""
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    scale = min(w_c, h_c) / 64.0
+    arch = str(rig["archetype"])
+    props = rig["proportions"]
+    chains = rig["ik_chains"]
+
+    ro_x, ro_y = float(pose["root_offset"][0]), float(pose["root_offset"][1])
+    sx_sq, sy_sq = float(pose["squash"][0]), float(pose["squash"][1])
+    sz_sq = 1.0 / max(0.35, min(2.5, sx_sq * sy_sq))
+    yaw_rad = math.radians(float(pose["torso_yaw_deg"]))
+    lean_rad = math.radians(float(pose["torso_lean_deg"]))
+    d_off = float(pose.get("depth_offset", 0.0))
+    root_h = float(props["root_height_px"])
+
+    def _to_world(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:
+        rx, ry, rz = _rot_yaw_lean(lx * sx_sq, ly * sy_sq, lz * sz_sq, yaw_rad, lean_rad)
+        return (rx + ro_x, ry + root_h + ro_y, rz + d_off)
+
+    out: Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]] = {}
+    for cname, ch in chains.items():
+        ox_raw, oy_raw = float(ch["origin"][0]), float(ch["origin"][1])
+        lx_sock = ox_raw * 0.80
+        ly_sock = (oy_raw - root_h) * 0.85
+        lz_sock = (-0.35 if cname.endswith("_l") else (0.35 if cname.endswith("_r") else 0.0)) if arch == "quadruped" else 0.0
+        ox_w, oy_w, _oz_w = _to_world(lx_sock, ly_sock, lz_sock)
+        tx_raw, ty_raw = float(pose["ik_targets"][cname][0]), float(pose["ik_targets"][cname][1])
+        tx_w = tx_raw + ro_x
+        ty_w = max(1.5 * scale, ty_raw + ro_y)
+        ik_res = solve_two_bone_2d(
+            (ox_w, oy_w),
+            (tx_w, ty_w),
+            float(ch["l1"]),
+            float(ch["l2"]),
+            bend_sign=int(ch.get("bend_sign", 1)),
+            target_space="root",
+        )
+        ex_w, ey_w = float(ik_res["elbow_xy"][0]), float(ik_res["elbow_xy"][1])
+        sx_t, sy_t = float(ik_res["solved_target"][0]), float(ik_res["solved_target"][1])
+        out[cname] = ((ox_w, -oy_w), (ex_w, -ey_w), (sx_t, -sy_t))
+    return out
+
+
+def _assign_soft_mold_frame_roles(
+    action: str,
+    poses: Sequence[Dict[str, Any]],
+    strike_k: int,
+) -> List[str]:
+    """Map sampled rig25d poses to `pixelsmith-mold/1` frame roles while respecting <=40% deform budget."""
+    n = len(poses)
+    roles = ["neutral"] * n
+    low_a = action.lower().strip()
+    if low_a == "idle" or n < 2:
+        return roles
+
+    deform_budget = max(1, int(0.40 * n)) if n >= 3 else 0
+    used_deform = 0
+
+    def _try_deform(idx: int, role_name: str) -> None:
+        nonlocal used_deform
+        if 0 < idx < n and used_deform < deform_budget and roles[idx] not in ("breakdown_smear", "impact_squash", "overshoot"):
+            roles[idx] = role_name
+            used_deform += 1
+
+    if low_a in ("attack", "slash", "claw_swipe", "strike"):
+        ant_idxs = [k for k in range(1, max(1, strike_k)) if str(poses[k].get("phase", "")) == "anticipation"]
+        if not ant_idxs and strike_k >= 2:
+            ant_idxs = [max(1, strike_k // 2)]
+        for k in ant_idxs:
+            roles[k] = "anticipation"
+        if 0 < strike_k < n:
+            _try_deform(strike_k, "breakdown_smear")
+        if 0 < strike_k + 1 < n - 1:
+            _try_deform(strike_k + 1, "impact_squash")
+        if 0 < strike_k + 2 < n - 1:
+            _try_deform(strike_k + 2, "overshoot")
+        for k in range(strike_k + 3, n - 1):
+            if str(poses[k].get("phase", "")) == "follow_through":
+                roles[k] = "follow_through"
+        roles[n - 1] = "recovery"
+        return roles
+
+    for k in range(1, n):
+        ph = str(poses[k].get("phase", ""))
+        if ph in ("anticipation", "takeoff"):
+            roles[k] = "anticipation"
+        elif ph in ("down", "land"):
+            _try_deform(k, "impact_squash")
+        elif ph in ("apex", "peak"):
+            _try_deform(k, "overshoot")
+        elif ph == "passing":
+            _try_deform(k, "breakdown_smear")
+        elif ph == "follow_through":
+            roles[k] = "follow_through"
+        elif ph in ("recovery", "settle") and k == n - 1:
+            roles[k] = "recovery"
+    return roles
+
+
+def _build_soft_mold_keyframes(
+    mold_rig: Dict[str, Any],
+    *,
+    action: str,
+    poses: Sequence[Dict[str, Any]],
+    ik_by_frame: Sequence[Dict[str, Tuple[Tuple[float, float], Tuple[float, float], Tuple[float, float]]]],
+    resolved_pm: Dict[str, Any],
+    durations: Sequence[int],
+    key_ts: set[float],
+    sx_scale: float,
+    sy_scale: float,
+    ro0_x: float,
+    ro0_y: float,
+    root_sub_mask: np.ndarray,
+    all_occ_f0: np.ndarray,
+    w_c: int,
+    h_c: int,
+    clamp_fn: Any,
+    is_attack: bool,
+    strike_k: int,
+) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    """Translate sampled rig25d poses into `pixelsmith-mold/1` keyframes and Mode M spec frames."""
+    num_frames = len(poses)
+    frame_roles = _assign_soft_mold_frame_roles(action, poses, strike_k)
+    bones_def = mold_rig.get("bones", {})
+    has_spine = "spine" in mold_rig
+
+    if all_occ_f0.any():
+        ys_a, xs_a = np.nonzero(all_occ_f0)
+        sq_anchor = [round(float(xs_a.mean()), 2), round(float(ys_a.max()), 2)]
+    elif has_spine:
+        sq_anchor = list(mold_rig["spine"]["pelvis_xy"])
+    else:
+        sq_anchor = [round(w_c * 0.5, 2), round(float(h_c - 1), 2)]
+
+    yaw0 = float(poses[0]["torso_yaw_deg"])
+    lean0 = float(poses[0]["torso_lean_deg"])
+    hyaw0 = float(poses[0].get("head_yaw_deg", 0.0))
+    sq0_x = max(1e-4, float(poses[0]["squash"][0]))
+    sq0_y = max(1e-4, float(poses[0]["squash"][1]))
+    head_bones = [bid for bid, bdef in bones_def.items() if bdef.get("kind") == "rigid" and any(t in bid.lower() for t in ("head", "skull", "jaw"))]
+    prop_bones = [bid for bid, bdef in bones_def.items() if bdef.get("kind") == "rigid_prop"]
+
+    keyframes: Dict[str, Dict[str, Any]] = {"f0": {"role": frame_roles[0]}}
+    frame_entries: List[Dict[str, Any]] = [
+        {
+            "id": "f0",
+            "base": "master",
+            "duration_ms": durations[0],
+            "kind": "key",
+            "role": frame_roles[0],
+            "events": [],
+        }
+    ]
+
+    for k in range(1, num_frames):
+        fid = f"f{k}"
+        role = frame_roles[k]
+        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+        root_dx, root_dy = clamp_fn(root_sub_mask, raw_dx, raw_dy)
+
+        d_yaw = float(poses[k]["torso_yaw_deg"]) - yaw0
+        d_lean = float(poses[k]["torso_lean_deg"]) - lean0
+        d_hyaw = float(poses[k].get("head_yaw_deg", 0.0)) - hyaw0
+        sqk_x = max(1e-4, float(poses[k]["squash"][0]))
+        sqk_y = max(1e-4, float(poses[k]["squash"][1]))
+        sq_factor = math.sqrt((sqk_y / sqk_x) / (sq0_y / sq0_x))
+
+        kf_entry: Dict[str, Any] = {"role": role}
+        if root_dx != 0 or root_dy != 0:
+            kf_entry["root_offset_xy"] = [float(root_dx), float(root_dy)]
+        if has_spine and (abs(d_lean) > 1e-3 or abs(d_yaw) > 1e-3):
+            kf_entry["spine"] = {
+                "pelvis_pitch_deg": round(-0.35 * d_lean, 3),
+                "chest_pitch_deg": round(0.85 * d_lean, 3),
+                "torso_yaw_deg": round(d_yaw, 3),
+            }
+        if abs(sq_factor - 1.0) > 1e-4:
+            kf_entry["squash"] = {
+                "axis_deg": 90.0,
+                "factor": round(float(sq_factor), 4),
+                "anchor_xy": list(sq_anchor),
+                "propagate_children": True,
+            }
+
+        kf_bones: Dict[str, Dict[str, Any]] = {}
+        for h_bid in head_bones:
+            eff_hy = 0.5 * d_yaw + d_hyaw
+            if abs(eff_hy) > 1e-3:
+                kf_bones[h_bid] = {"yaw_deg": round(eff_hy, 3)}
+
+        for cname, target_spec in resolved_pm.items():
+            s0, e0, t0 = ik_by_frame[0][cname]
+            sk, ek, tk = ik_by_frame[k][cname]
+            if isinstance(target_spec, str):
+                pid = target_spec
+                if pid in bones_def:
+                    ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
+                    angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
+                    delta = _wrap_deg(angk - ang0)
+                    if abs(delta) >= 0.25:
+                        kf_bones.setdefault(pid, {})["rot_deg"] = round(delta, 3)
+            else:
+                u_part, l_part = target_spec[0], target_spec[1]
+                ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+                ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
+                delta_u = _wrap_deg(ang_uk - ang_u0)
+                ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
+                ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
+                delta_elbow = _wrap_deg(_wrap_deg(ang_lk - ang_l0) - delta_u)
+                if u_part in bones_def and abs(delta_u) >= 0.25:
+                    kf_bones.setdefault(u_part, {})["rot_deg"] = round(delta_u, 3)
+                if l_part in bones_def and abs(delta_elbow) >= 0.25:
+                    kf_bones.setdefault(l_part, {})["rot_deg"] = round(delta_elbow, 3)
+
+        if abs(d_yaw) > 1e-3:
+            for p_bid in prop_bones:
+                kf_bones.setdefault(p_bid, {})["yaw_deg"] = round(d_yaw, 3)
+
+        if kf_bones:
+            kf_entry["bones"] = kf_bones
+        keyframes[fid] = kf_entry
+
+        is_key = (
+            k == num_frames - 1
+            or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
+            or role in ("anticipation", "breakdown_smear", "impact_squash", "overshoot", "recovery")
+        )
+        f_evs = ["hit"] if (is_attack and k == strike_k) else []
+        frame_entries.append({
+            "id": fid,
+            "base": "master",
+            "duration_ms": durations[k],
+            "kind": "key" if is_key else "inbetween",
+            "role": role,
+            "events": f_evs,
+        })
+
+    return keyframes, frame_entries
+
+
+def _draft_skin_master_animation(
+    rig: Dict[str, Any],
+    *,
+    rp: Path,
+    action: str,
+    out_p: Path,
+    num_frames: int,
+    norm_conv: str,
+    normal_maps: bool,
+    skin_master: str | Path,
+    skin_anatomy: Optional[str | Path],
+    skin_layers: Optional[str | Path],
+    part_map: Optional[Dict[str, Any] | str | Path],
+    skin_mode: str = "rigid",
+) -> Dict[str, Any]:
+    """Drive a hand-crafted 2D master (M1 or M2) from a rig25d IK motion curve (`rigid` or `soft-mold`)."""
+    if not isinstance(skin_mode, str) or skin_mode not in ("rigid", "soft-mold"):
+        raise Rig25DError(
+            f"invalid skin_mode {skin_mode!r}; expected 'rigid' or 'soft-mold'",
+            code="invalid-spec-field",
+        )
+    w_root = _standalone_workspace_fallback(rp)
+
+    sm_p = Path(skin_master)
+    _assert_safe_path_components(sm_p)
+    verify_entry_contained(sm_p, w_root, err_cls=Rig25DError)
+    if not sm_p.exists():
+        raise FileNotFoundError(f"skin_master file not found: {sm_p}")
+    if not sm_p.is_file():
+        raise Rig25DError(f"skin_master is not a file: {sm_p}", code="invalid-relative-path")
+
+    sa_p = Path(skin_anatomy) if skin_anatomy is not None else (sm_p.parent / "anatomy.json")
+    _assert_safe_path_components(sa_p)
+    verify_entry_contained(sa_p, w_root, err_cls=Rig25DError)
+    if not sa_p.exists() or not sa_p.is_file():
+        raise Rig25DError(f"skin_anatomy file not found: {sa_p}", code="missing-reference-file")
+
+    sl_p: Optional[Path]
+    if skin_layers is not None:
+        sl_p = Path(skin_layers)
+        _assert_safe_path_components(sl_p)
+        verify_entry_contained(sl_p, w_root, err_cls=Rig25DError)
+        if not sl_p.exists() or not sl_p.is_file():
+            raise Rig25DError(f"skin_layers file not found: {sl_p}", code="missing-reference-file")
+    else:
+        cand_layers = sm_p.parent / "layers.json"
+        if cand_layers.exists():
+            _assert_safe_path_components(cand_layers)
+            verify_entry_contained(cand_layers, w_root, err_cls=Rig25DError)
+            sl_p = cand_layers
+        else:
+            sl_p = None
+
+    if skin_mode == "soft-mold" and sl_p is None:
+        raise Rig25DError(
+            "mold-requires-layers: --mode soft-mold requires M2 layers.json",
+            code="mold-requires-layers",
+        )
+
+    raw_pm: Optional[Dict[str, Any]] = None
+    if part_map is not None:
+        if isinstance(part_map, dict):
+            raw_pm = dict(part_map)
+        elif isinstance(part_map, (str, Path)):
+            pm_s = str(part_map).strip()
+            if isinstance(part_map, str) and pm_s.startswith("{"):
+                try:
+                    loaded_pm = json.loads(pm_s)
+                except json.JSONDecodeError as exc:
+                    raise Rig25DError(f"invalid inline part_map JSON: {exc}", code="invalid-spec-field") from exc
+                if not isinstance(loaded_pm, dict):
+                    raise Rig25DError("part_map must be a JSON object", code="invalid-spec-field")
+                raw_pm = loaded_pm
+            else:
+                pm_p = Path(part_map)
+                _assert_safe_path_components(pm_p)
+                verify_entry_contained(pm_p, w_root, err_cls=Rig25DError)
+                if not pm_p.exists() or not pm_p.is_file():
+                    raise Rig25DError(f"part_map file not found: {pm_p}", code="missing-reference-file")
+                try:
+                    loaded_pm = json.loads(pm_p.read_text(encoding="utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise Rig25DError(f"{pm_p}: invalid JSON ({exc})", code="invalid-spec-field") from exc
+                if not isinstance(loaded_pm, dict):
+                    raise Rig25DError(f"{pm_p}: part_map must be a JSON object", code="invalid-spec-field")
+                raw_pm = loaded_pm
+        else:
+            raise Rig25DError("part_map must be a dict or path to JSON object", code="invalid-spec-field")
+
+    anat = load_anatomy(str(sa_p), workspace_root=w_root)
+    lspec = load_layers(str(sl_p), workspace_root=w_root) if sl_p is not None else None
+
+    # Validate & resolve part_map against rig IK chains and master anatomy parts
+    chains = rig["ik_chains"]
+    resolved_pm: Dict[str, Any] = {}
+    if raw_pm is None:
+        for cname in chains:
+            if cname in anat.parts:
+                resolved_pm[cname] = cname
+            elif f"{cname}_upper" in anat.parts and f"{cname}_lower" in anat.parts:
+                resolved_pm[cname] = [f"{cname}_upper", f"{cname}_lower"]
+    else:
+        for cname, val in raw_pm.items():
+            if cname not in chains:
+                raise Rig25DError(
+                    f"part_map key {cname!r} is not an IK chain in rig ({sorted(chains)})",
+                    code="unknown-reference-id",
+                )
+            if isinstance(val, str):
+                if val not in anat.parts:
+                    raise Rig25DError(
+                        f"part_map[{cname!r}] references unknown anatomy part {val!r}",
+                        code="unknown-reference-id",
+                    )
+                resolved_pm[cname] = val
+            elif isinstance(val, (list, tuple)) and len(val) == 2 and all(isinstance(x, str) for x in val):
+                u_p, l_p = val[0], val[1]
+                if u_p not in anat.parts or l_p not in anat.parts:
+                    raise Rig25DError(
+                        f"part_map[{cname!r}] references unknown anatomy part in {list(val)!r}",
+                        code="unknown-reference-id",
+                    )
+                resolved_pm[cname] = [u_p, l_p]
+            else:
+                raise Rig25DError(
+                    f"part_map[{cname!r}] must be a part name string or [upper, lower] pair, got {val!r}",
+                    code="invalid-spec-field",
+                )
+
+    out_p.mkdir(parents=True, exist_ok=True)
+
+    # Copy master.pgrid, master.parts, anatomy.json, and optional layers.json / segments / underpaint verbatim
+    src_master_g = load_grid(str(sm_p))
+    w_c, h_c = src_master_g.width, src_master_g.height
+    if (w_c, h_c) != (anat.width, anat.height):
+        raise Rig25DError(
+            f"skin_master size {(w_c, h_c)} does not match anatomy size {(anat.width, anat.height)}",
+            code="canvas-mismatch",
+        )
+    pal_rgb = list(src_master_g.palette)
+    pal_hex = [to_hex(rgb) for rgb in pal_rgb]
+
+    shutil.copyfile(sm_p, out_p / "master.pgrid")
+    src_anat_raw = json.loads(sa_p.read_text(encoding="utf-8"))
+    src_parts_p = (sa_p.parent / src_anat_raw["parts_grid"]).resolve()
+    verify_entry_contained(src_parts_p, w_root, err_cls=Rig25DError)
+    shutil.copyfile(src_parts_p, out_p / "master.parts")
+
+    out_anat_raw = copy.deepcopy(src_anat_raw)
+    out_anat_raw["master"] = "master.pgrid"
+    out_anat_raw["parts_grid"] = "master.parts"
+    anat_p = out_p / "anatomy.json"
+    anat_p.write_text(json.dumps(out_anat_raw, indent=2) + "\n", encoding="utf-8")
+
+    layers_p: Optional[Path] = None
+    if sl_p is not None and lspec is not None:
+        src_layers_raw = json.loads(sl_p.read_text(encoding="utf-8"))
+        src_segs_p = (sl_p.parent / src_layers_raw["segments_grid"]).resolve()
+        verify_entry_contained(src_segs_p, w_root, err_cls=Rig25DError)
+        shutil.copyfile(src_segs_p, out_p / "master.segments")
+
+        out_layers_raw = copy.deepcopy(src_layers_raw)
+        out_layers_raw["anatomy"] = "anatomy.json"
+        out_layers_raw["segments_grid"] = "master.segments"
+        if out_layers_raw.get("underpaint_contracts"):
+            up_out = out_p / "underpaint"
+            up_out.mkdir(parents=True, exist_ok=True)
+            for uc in out_layers_raw["underpaint_contracts"]:
+                for fk in ("underpaint_grid", "underpaint_segments", "expected_coverage_mask"):
+                    rel_val = uc.get(fk)
+                    if isinstance(rel_val, str) and rel_val:
+                        src_f = (sl_p.parent / rel_val).resolve()
+                        verify_entry_contained(src_f, w_root, err_cls=Rig25DError)
+                        dst_rel = f"underpaint/{src_f.name}"
+                        shutil.copyfile(src_f, out_p / dst_rel)
+                        uc[fk] = dst_rel
+        layers_p = out_p / "layers.json"
+        layers_p.write_text(json.dumps(out_layers_raw, indent=2) + "\n", encoding="utf-8")
+
+    # Reload copied anatomy/layers so pivot/bbox checks run on exact output files
+    out_anat = load_anatomy(str(anat_p), workspace_root=w_root)
+    out_lspec = load_layers(str(layers_p), workspace_root=w_root) if layers_p is not None else None
+
+    # Compute Frame-0 part masks & joint pivots
+    def _part_mask_f0(pid: str) -> np.ndarray:
+        pidx = out_anat.part_to_idx[pid]
+        if out_lspec is not None:
+            from .layers import init_m2_frame0
+
+            m2_0 = init_m2_frame0(out_lspec)
+            m = np.zeros((h_c, w_c), dtype=bool)
+            for ld in out_lspec.layers:
+                m |= m2_0.layer_parts[ld.id] == pidx
+            return m
+        return out_anat.parts_grid == pidx
+
+    part_masks_f0: Dict[str, np.ndarray] = {pid: _part_mask_f0(pid) for pid in out_anat.parts}
+    all_occ_f0 = np.zeros((h_c, w_c), dtype=bool)
+    for m_p in part_masks_f0.values():
+        all_occ_f0 |= m_p
+
+    def _subtree_mask_f0(pid: str) -> np.ndarray:
+        m = part_masks_f0[pid].copy()
+        for ch in out_anat.children_by_part.get(pid, ()):
+            m |= _subtree_mask_f0(ch)
+        return m
+
+    def _clamp_delta(mask: np.ndarray, dx: int, dy: int) -> Tuple[int, int]:
+        if not mask.any():
+            return 0, 0
+        ys, xs = np.nonzero(mask)
+        min_x, max_x = int(xs.min()), int(xs.max())
+        min_y, max_y = int(ys.min()), int(ys.max())
+        cdx = max(-min_x, min((w_c - 1) - max_x, int(dx)))
+        cdy = max(-min_y, min((h_c - 1) - max_y, int(dy)))
+        return cdx, cdy
+
+    piv0: Dict[str, Tuple[float, float]] = {}
+    for pid in out_anat.parts:
+        j_c = out_anat.joint_by_child.get(pid)
+        if j_c is not None:
+            piv0[pid] = resolve_joint_pivot(out_anat, j_c.id)
+        elif part_masks_f0[pid].any():
+            ys, xs = np.nonzero(part_masks_f0[pid])
+            piv0[pid] = (float(xs.mean()), float(ys.mean()))
+        else:
+            piv0[pid] = (w_c * 0.5, h_c * 0.5)
+
+    root_part = "torso" if "torso" in out_anat.parts else next(
+        (pid for pid, pdef in out_anat.parts.items() if pdef.parent is None),
+        next(iter(out_anat.parts)),
+    )
+    root_sub_mask = _subtree_mask_f0(root_part)
+
+    arch = str(rig["archetype"])
+    is_loop = action in CYCLIC_ACTIONS
+    keyframes = rig["actions"][action]
+    poses = sample_action_poses(rig, action, num_frames, loop=is_loop, easing="smoothstep")
+    ik_by_frame = [_solve_pose_ik_screen(rig, pose) for pose in poses]
+    durations = _frame_durations_with_ease(num_frames, action, poses)
+    key_ts = {round(float(kf["t"]), 6) for kf in keyframes}
+
+    sx_scale = float(w_c) / float(rig["canvas_size"][0])
+    sy_scale = float(h_c) / float(rig["canvas_size"][1])
+    ro0_x, ro0_y = float(poses[0]["root_offset"][0]), float(poses[0]["root_offset"][1])
+
+    is_attack = action.lower() in ("attack", "slash", "claw_swipe", "strike")
+    strike_k = _pick_strike_frame_idx(poses) if is_attack else -1
+
+    mold_p: Optional[Path] = None
+    patch_paths: List[Path] = []
+
+    if skin_mode == "soft-mold":
+        from .mold import MOLD_SCHEMA, _build_mold_rig_from_m2, validate_mold_spec
+
+        assert out_lspec is not None
+        part_pairs = [
+            (val[0], val[1])
+            for val in resolved_pm.values()
+            if isinstance(val, list) and len(val) == 2
+        ]
+        mold_rig = _build_mold_rig_from_m2(out_anat, out_lspec, preset=arch, part_pairs=part_pairs)
+        mold_kfs, frame_entries = _build_soft_mold_keyframes(
+            mold_rig,
+            action=action,
+            poses=poses,
+            ik_by_frame=ik_by_frame,
+            resolved_pm=resolved_pm,
+            durations=durations,
+            key_ts=key_ts,
+            sx_scale=sx_scale,
+            sy_scale=sy_scale,
+            ro0_x=ro0_x,
+            ro0_y=ro0_y,
+            root_sub_mask=root_sub_mask,
+            all_occ_f0=all_occ_f0,
+            w_c=w_c,
+            h_c=h_c,
+            clamp_fn=_clamp_delta,
+            is_attack=is_attack,
+            strike_k=strike_k,
+        )
+        mold_raw = {
+            "schema": MOLD_SCHEMA,
+            "mode": "master_cage25d",
+            "bounds_policy": "clip",
+            "interpolation": "ease_in_out",
+            "defaults": {"max_depth_px": 8.0, "mls_alpha": 1.5, "micro_normal_strength": 0.35},
+            "rig": mold_rig,
+            "keyframes": mold_kfs,
+        }
+        mold_norm = validate_mold_spec(mold_raw, anatomy_spec=out_anat, layers_spec=out_lspec)
+        mold_p = out_p / "mold.json"
+        mold_p.write_text(json.dumps(mold_norm, indent=2) + "\n", encoding="utf-8")
+    else:
+        frame_entries = [
+            {
+                "id": "f0",
+                "base": "master",
+                "duration_ms": durations[0],
+                "kind": "key",
+                "events": [],
+            }
+        ]
+
+        for k in range(1, num_frames):
+            fid = f"f{k}"
+            raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+            raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+            root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
+
+            lines: List[str] = [f"# skin-master {arch}.{action} frame {fid} (base=f0, t={poses[k]['t']:.3f})"]
+            if root_dx != 0 or root_dy != 0:
+                root_flag = "--with-children" if out_anat.children_by_part.get(root_part) else "--self-only"
+                lines.append(f"move_part {root_part} by {root_dx},{root_dy} {root_flag} --over")
+
+            for cname, target_spec in resolved_pm.items():
+                s0, e0, t0 = ik_by_frame[0][cname]
+                sk, ek, tk = ik_by_frame[k][cname]
+                if isinstance(target_spec, str):
+                    pid = target_spec
+                    ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
+                    angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
+                    delta = _wrap_deg(angk - ang0)
+                    if abs(delta) >= 0.25:
+                        px, py = piv0[pid][0] + root_dx, piv0[pid][1] + root_dy
+                        pflag = "--with-children" if out_anat.children_by_part.get(pid) else "--self-only"
+                        lines.append(
+                            f"rotate_part {pid} by {delta:.2f} around {px:.2f},{py:.2f} method rotsprite {pflag} --over"
+                        )
+                else:
+                    u_part, l_part = target_spec[0], target_spec[1]
+                    ang_u0 = math.degrees(math.atan2(e0[1] - s0[1], e0[0] - s0[0]))
+                    ang_uk = math.degrees(math.atan2(ek[1] - sk[1], ek[0] - sk[0]))
+                    delta_u = _wrap_deg(ang_uk - ang_u0)
+
+                    ang_l0 = math.degrees(math.atan2(t0[1] - e0[1], t0[0] - e0[0]))
+                    ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
+                    delta_l_world = _wrap_deg(ang_lk - ang_l0)
+
+                    sh_x, sh_y = piv0[u_part][0] + root_dx, piv0[u_part][1] + root_dy
+                    el_x0, el_y0 = piv0[l_part][0] + root_dx, piv0[l_part][1] + root_dy
+                    other_children = [c for c in out_anat.children_by_part.get(u_part, ()) if c != l_part]
+                    low_flag = "--with-children" if out_anat.children_by_part.get(l_part) else "--self-only"
+
+                    if not other_children:
+                        if abs(delta_u) >= 0.25:
+                            lines.append(
+                                f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --self-only --over"
+                            )
+                        el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                        raw_edx = int(round(el_rx - el_x0))
+                        raw_edy = int(round(el_ry - el_y0))
+                        # Shift lower mask by root delta first to compute valid clamp
+                        low_sub_m = _subtree_mask_f0(l_part)
+                        if low_sub_m.any():
+                            lys, lxs = np.nonzero(low_sub_m)
+                            cur_min_x = int(lxs.min()) + root_dx
+                            cur_max_x = int(lxs.max()) + root_dx
+                            cur_min_y = int(lys.min()) + root_dy
+                            cur_max_y = int(lys.max()) + root_dy
+                            edx = max(-cur_min_x, min((w_c - 1) - cur_max_x, raw_edx))
+                            edy = max(-cur_min_y, min((h_c - 1) - cur_max_y, raw_edy))
+                        else:
+                            edx, edy = 0, 0
+                        if edx != 0 or edy != 0:
+                            lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
+                        if abs(delta_l_world) >= 0.25:
+                            lines.append(
+                                f"rotate_part {l_part} by {delta_l_world:.2f} around {el_x0 + edx:.2f},{el_y0 + edy:.2f} method rotsprite {low_flag} --over"
+                            )
+                    else:
+                        if abs(delta_u) >= 0.25:
+                            lines.append(
+                                f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --with-children --over"
+                            )
+                        el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
+                        delta_elbow = _wrap_deg(delta_l_world - delta_u)
+                        if abs(delta_elbow) >= 0.25:
+                            lines.append(
+                                f"rotate_part {l_part} by {delta_elbow:.2f} around {el_rx:.2f},{el_ry:.2f} method rotsprite {low_flag} --over"
+                            )
+
+            patch_name = f"{fid}.patch"
+            patch_p = out_p / patch_name
+            patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+            patch_paths.append(patch_p)
+
+            is_key = k == num_frames - 1 or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
+            f_evs = ["hit"] if (is_attack and k == strike_k) else []
+            frame_entries.append({
+                "id": fid,
+                "base": "f0",
+                "patch": patch_name,
+                "duration_ms": durations[k],
+                "kind": "key" if is_key else "inbetween",
+                "events": f_evs,
+            })
+
+    spec_name = f"{arch}_{action}"
+    need_root_motion = action in ("attack", "run", "jump", "death")
+    anchor_mode = "none" if action in ("jump", "death") else "bottom"
+    spec_obj: Dict[str, Any] = {
+        "name": spec_name,
+        "master": "master.pgrid",
+        "anatomy": "anatomy.json",
+        "choreography": "choreography.json",
+        "motion_plan": "motion_plan.json",
+        "loop": is_loop,
+        "direction": "forward",
+        "anchor": anchor_mode,
+        "root_motion": need_root_motion,
+        "ppu": 16,
+        "pivot": "bottom",
+        "style": "smooth",
+        "frames": frame_entries,
+    }
+    if layers_p is not None:
+        spec_obj["layers"] = "layers.json"
+    if mold_p is not None:
+        spec_obj["mold"] = "mold.json"
+    if action in ("walk", "run", "attack"):
+        spec_obj["checks"] = {"baseline_tolerance": 3, "centroid_tolerance": 4.0}
+    if normal_maps:
+        spec_obj["normal_maps"] = True
+        spec_obj["normal_y_convention"] = norm_conv
+    spec_p = out_p / "spec.json"
+    spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8")
+
+    # visual_plan.json covering every part in master anatomy
+    all_used_chars = [
+        CHARSET[int(v)]
+        for v in sorted(set(np.unique(src_master_g.data[src_master_g.data >= 0]).tolist()))
+    ] or [CHARSET[0]]
+    non_vfx_parts = [pid for pid, pd in out_anat.parts.items() if not pd.ephemeral_vfx]
+    vfx_parts = [pid for pid, pd in out_anat.parts.items() if pd.ephemeral_vfx]
+    materials_vp: Dict[str, Any] = {
+        "body": {
+            "surface_class": "slime" if arch == "slime_blob" else "leather",
+            "palette_chars": all_used_chars,
+            "assigned_parts": non_vfx_parts,
+        }
+    }
+    if vfx_parts:
+        materials_vp["vfx"] = {
+            "surface_class": "vfx",
+            "palette_chars": all_used_chars[: min(2, len(all_used_chars))],
+            "assigned_parts": vfx_parts,
+        }
+    vp_obj = new_visual_plan(
+        subject=f"{arch} {action} (skin-master)",
+        canvas=[w_c, h_c],
+        palette_source=",".join(pal_hex),
+        light_dir="top-left",
+        outline_mode="selective",
+        plane_mode="layered" if out_lspec is not None else "flat",
+        anatomy_mode="rigged",
+        form_mode="volumetric_2d",
+        motion_mode="animated",
+        materials=materials_vp,
+        anatomy_ref="anatomy.json",
+        layers_ref="layers.json" if out_lspec is not None else None,
+    )
+    if out_lspec is not None:
+        vp_obj["planes"]["depth_order"] = [ld.id for ld in out_lspec.layers]
+    vp_obj["motion"]["choreography_ref"] = "choreography.json"
+    vp_p = out_p / "visual_plan.json"
+    validate_visual_plan(vp_obj, plan_dir=out_p, palette=pal_rgb, anatomy_parts=list(out_anat.parts), workspace_root=w_root)
+    vp_p.write_text(json.dumps(vp_obj, indent=2) + "\n", encoding="utf-8")
+
+    # choreography.json
+    action_cls = _resolve_action_class(action)
+    mapped_parts: List[str] = []
+    for val in resolved_pm.values():
+        if isinstance(val, str):
+            mapped_parts.append(val)
+        else:
+            mapped_parts.extend(val)
+    drv_part = mapped_parts[0] if mapped_parts else root_part
+    part_roles: Dict[str, str] = {}
+    for pid in non_vfx_parts:
+        if pid == drv_part:
+            part_roles[pid] = "primary_driver"
+        elif pid == root_part:
+            part_roles[pid] = "supporting"
+        elif pid in mapped_parts:
+            part_roles[pid] = "counterbalance"
+        else:
+            part_roles[pid] = "secondary_lag"
+    traj_kind = "arc" if action_cls in ("slash", "claw_swipe", "attack_hero", "attack_enemy", "jump", "death") else (
+        "oscillatory" if action_cls in ("idle", "walk", "run") else "minimal"
+    )
+    mc_obj: Dict[str, Any] = {
+        "trajectory_kind": traj_kind,
+        "expected_key_iou_max": 0.99 if action_cls == "idle" else 0.96,
+        "body_participation_min": 0.0 if action_cls in ("idle", "stoic_cast") else 0.40,
+        "grip_contacts": [],
+    }
+    default_phase = "contact" if is_loop else "neutral"
+    beats = []
+    for k, fe in enumerate(frame_entries):
+        ph = str(poses[k].get("phase", default_phase))
+        if ph not in V1_PHASES:
+            ph = default_phase
+        beats.append({"frame_id": fe["id"], "phase": ph, "intent": f"{action_cls} {ph}"})
+    choreo_obj: Dict[str, Any] = {
+        "schema": "pixelsmith-choreography/1",
+        "spec": "spec.json",
+        "anatomy": "anatomy.json",
+        "visual_plan": "visual_plan.json",
+        "action_class": action_cls,
+        "motion_mode": "hybrid_discrete",
+        "motion_contract": mc_obj,
+        "part_roles": part_roles,
+        "beats": beats,
+    }
+    if layers_p is not None:
+        choreo_obj["layers"] = "layers.json"
+    validate_choreography(choreo_obj)
+    choreo_p = out_p / "choreography.json"
+    choreo_p.write_text(json.dumps(choreo_obj, indent=2) + "\n", encoding="utf-8")
+
+    # motion_plan.json
+    part_compliance: Dict[str, Any] = {}
+    for pid, pd in out_anat.parts.items():
+        if pd.ephemeral_vfx:
+            vfx_lid = "vfx"
+            if out_lspec is not None:
+                for sd in out_lspec.segments.values():
+                    if sd.part == pid:
+                        vfx_lid = sd.layer
+                        break
+            part_compliance[pid] = {"class": "vfx_emissive", "layer": vfx_lid}
+        else:
+            part_compliance[pid] = {"class": "elastic_body" if arch == "slime_blob" else "rigid_skeleton"}
+    mp_obj = {
+        "schema": "pixelsmith-motion-plan/1",
+        "execution_profile": "character_cyclic" if is_loop else "character_action",
+        "part_compliance": part_compliance,
+        "operators": [],
+    }
+    mp_p = out_p / "motion_plan.json"
+    mp_p.write_text(json.dumps(mp_obj, indent=2) + "\n", encoding="utf-8")
+    load_motion_plan(mp_p, visual_plan=vp_obj)
+
+    lock_p = write_anatomy_lock(
+        str(anat_p),
+        workspace_root=w_root,
+        layers_path=str(layers_p) if layers_p is not None else None,
+        mold_rig_path=str(mold_p) if mold_p is not None else None,
+    )
+
+    if mold_p is not None:
+        from .anim import load_spec, resolve_frames
+
+        loaded_sp = load_spec(str(spec_p), workspace_root=str(w_root))
+        resolve_frames(loaded_sp)
+
+    out_rep: Dict[str, Any] = {
+        "schema": RIG25D_SCHEMA,
+        "skin_mode": True,
+        "skin_driver": skin_mode,
+        "part_map": resolved_pm,
+        "archetype": arch,
+        "action": action,
+        "frames": num_frames,
+        "out_dir": str(out_p),
+        "spec": str(spec_p),
+        "anatomy": str(anat_p),
+        "anatomy_lock": str(lock_p),
+        "visual_plan": str(vp_p),
+        "choreography": str(choreo_p),
+        "motion_plan": str(mp_p),
+        "patches": [str(p) for p in patch_paths],
+        "depth_swaps": [],
+        "vfx_frames": [],
+    }
+    if layers_p is not None:
+        out_rep["layers"] = str(layers_p)
+    if mold_p is not None:
+        out_rep["mold"] = str(mold_p)
+    return out_rep
+
+
 def draft_rig25d_animation(
     rig_path: str | Path,
     *,
     action: str,
     out_dir: str | Path,
     frames: Optional[int] = None,
+    normal_maps: bool = False,
+    normal_y_convention: str = "opengl",
+    skin_master: Optional[str | Path] = None,
+    skin_anatomy: Optional[str | Path] = None,
+    skin_layers: Optional[str | Path] = None,
+    part_map: Optional[Dict[str, Any] | str | Path] = None,
+    skin_mode: str = "rigid",
 ) -> Dict[str, Any]:
-    """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project with `--deform` / `deform_clear`."""
+    """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project, or drive a 2D `--skin-master`."""
+    if not isinstance(skin_mode, str) or skin_mode not in ("rigid", "soft-mold"):
+        raise Rig25DError(
+            f"invalid skin_mode {skin_mode!r}; expected 'rigid' or 'soft-mold'",
+            code="invalid-spec-field",
+        )
+    if skin_master is None and skin_mode != "rigid":
+        raise Rig25DError("--mode soft-mold requires --skin-master", code="invalid-spec-field")
+    norm_conv = normalize_y_convention(normal_y_convention)
     rp = Path(rig_path)
     _assert_safe_path_components(rp)
     if not rp.exists():
@@ -1337,6 +2722,23 @@ def draft_rig25d_animation(
     _assert_safe_path_components(out_p)
     if out_p.exists() and not out_p.is_dir():
         raise Rig25DError(f"output path {out_p} exists and is not a directory", code="invalid-relative-path")
+
+    if skin_master is not None:
+        return _draft_skin_master_animation(
+            rig,
+            rp=rp,
+            action=action,
+            out_p=out_p,
+            num_frames=num_frames,
+            norm_conv=norm_conv,
+            normal_maps=normal_maps,
+            skin_master=skin_master,
+            skin_anatomy=skin_anatomy,
+            skin_layers=skin_layers,
+            part_map=part_map,
+            skin_mode=skin_mode,
+        )
+
     out_p.mkdir(parents=True, exist_ok=True)
 
     arch = str(rig["archetype"])
@@ -1545,11 +2947,16 @@ def draft_rig25d_animation(
         if sid != "seg_vfx"
     ]
 
-    # Track strike VFX frames for attack actions
+    # Track 3-frame crunchy attack smear decay lifecycle
     is_attack = action.lower() in ("attack", "slash", "claw_swipe", "strike")
     strike_k = _pick_strike_frame_idx(poses) if is_attack else -1
     follow_k = strike_k + 1 if (is_attack and strike_k + 1 < num_frames - 1) else -1
-    clear_k = (follow_k + 1) if follow_k > 0 else (strike_k + 1 if is_attack and strike_k + 1 < num_frames else -1)
+    follow2_k = follow_k + 1 if (follow_k > 0 and follow_k + 1 < num_frames - 1) else -1
+    clear_k = (
+        (follow2_k + 1)
+        if (follow2_k > 0 and follow2_k + 1 < num_frames)
+        else ((follow_k + 1) if (follow_k > 0 and follow_k + 1 < num_frames) else (strike_k + 1 if is_attack and strike_k + 1 < num_frames else -1))
+    )
     drv_limb = _primary_driver_limb(rig)
     vfx_frames: List[str] = []
 
@@ -1620,21 +3027,54 @@ def draft_rig25d_animation(
                 lines.append("".join(row_chars))
             lines.append("")
 
-        # Step 3: Ephemeral VFX slash arc on attack
-        vfx_c_str = f"{CHARSET[ramps['vfx'][0]]},{CHARSET[ramps['vfx'][-1]]}"
+        # Step 3: 3-frame crunchy attack smear decay (vfx_smear_fan + pushoff dust -> decaying serrated arc + splash -> slash_hit -> clear)
+        v_ramp = list(ramps["vfx"])
+        v_hot = CHARSET[v_ramp[-1]]
+        v_mid = CHARSET[v_ramp[len(v_ramp) // 2]]
+        v_tail = CHARSET[v_ramp[0]]
+        vfx_hot_to_tail = f"{v_hot},{v_mid},{v_tail}"
+        vfx_tail_cols = f"{v_mid},{v_tail}"
+        scale_vfx = min(w_c, h_c) / 64.0
         if is_attack and k == strike_k:
-            p0 = prev_r["limb_tips"][drv_limb]
-            p_mid = cur_r["limb_tips"][drv_limb]
-            p1 = rendered[min(num_frames - 1, k + 1)]["limb_tips"][drv_limb]
-            if p0 == p1:
-                p1 = (min(w_c - 2, p0[0] + max(4, int(round(6 * min(w_c, h_c) / 64.0)))), max(1, p0[1] - 3))
-            lines.append(f"vfx_swoosh {p0[0]},{p0[1]} to {p1[0]},{p1[1]} via {p_mid[0]},{p_mid[1]} width 2 colors {vfx_c_str} layer vfx")
+            tip_now = cur_r["limb_tips"][drv_limb]
+            cx_fan = max(4, min(w_c - 5, int(round(tip_now[0] - 8.0 * scale_vfx))))
+            cy_fan = max(4, min(h_c - 5, int(round(tip_now[1] - 4.0 * scale_vfx))))
+            r_in_f = max(4, int(round(6.0 * scale_vfx)))
+            r_out_f = max(r_in_f + 8, int(round(20.0 * scale_vfx)))
+            lines.append(
+                f"vfx_smear_fan {cx_fan},{cy_fan} r_in {r_in_f} r_out {r_out_f} "
+                f"from -115 to 28 colors {vfx_hot_to_tail} style serrated serration 5 layer vfx"
+            )
+            dust_x = max(4, min(w_c - 5, int(round(w_c * 0.42))))
+            dust_y = max(4, min(h_c - 3, int(round(h_c - 4.0 * scale_vfx))))
+            dust_r = max(3, int(round(5.0 * scale_vfx)))
+            lines.append(
+                f"vfx_dust {dust_x},{dust_y} r {dust_r} dir left style pushoff colors {vfx_tail_cols} seed 1 layer vfx"
+            )
             vfx_frames.append(fid)
         elif is_attack and k == follow_k:
             p_imp = cur_r["limb_tips"][drv_limb]
-            rad = max(2, int(round(3 * min(w_c, h_c) / 64.0)))
+            cx_dec = max(4, min(w_c - 5, int(round(p_imp[0] - 8.0 * scale_vfx))))
+            cy_dec = max(4, min(h_c - 5, int(round(p_imp[1] - 3.0 * scale_vfx))))
+            r_dec = max(8, int(round(17.0 * scale_vfx)))
+            ir_dec = max(4, int(round(11.0 * scale_vfx)))
+            imp_r = max(4, int(round(7.0 * scale_vfx)))
             lines.append("vfx_clear layer vfx")
-            lines.append(f"vfx_impact {p_imp[0]},{p_imp[1]} r {rad} colors {vfx_c_str} layer vfx")
+            lines.append(
+                f"vfx_smear_arc {cx_dec},{cy_dec} r {r_dec} inner_radius {ir_dec} "
+                f"from -55 to 36 thickness {max(2, int(round(4.0 * scale_vfx)))} colors {vfx_hot_to_tail} style serrated layer vfx"
+            )
+            lines.append(
+                f"vfx_impact {p_imp[0]},{p_imp[1]} r {imp_r} rays 7 style splash angle 25 colors {vfx_hot_to_tail} seed 2 layer vfx"
+            )
+            vfx_frames.append(fid)
+        elif is_attack and k == follow2_k:
+            p_imp2 = cur_r["limb_tips"][drv_limb]
+            small_r = max(3, int(round(5.0 * scale_vfx)))
+            lines.append("vfx_clear layer vfx")
+            lines.append(
+                f"vfx_impact {p_imp2[0]},{p_imp2[1]} r {small_r} rays 4 style slash_hit angle -35 colors {vfx_tail_cols} seed 3 layer vfx"
+            )
             vfx_frames.append(fid)
         elif is_attack and k == clear_k:
             lines.append("vfx_clear layer vfx")
@@ -1682,6 +3122,9 @@ def draft_rig25d_animation(
     }
     if checks_cfg:
         spec_obj["checks"] = checks_cfg
+    if normal_maps:
+        spec_obj["normal_maps"] = True
+        spec_obj["normal_y_convention"] = norm_conv
     spec_p = out_p / "spec.json"
     spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8")
 
@@ -1690,12 +3133,20 @@ def draft_rig25d_animation(
     torso_chars = [CHARSET[i] for i in sorted(set(ramps["torso"]))]
     head_chars = [CHARSET[i] for i in sorted(set(ramps["head"]))]
     vfx_chars = [CHARSET[i] for i in sorted(set(ramps["vfx"]))]
-    materials_vp = {
-        "torso": {"surface_class": "cloth", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
-        "head": {"surface_class": "skin", "palette_chars": head_chars, "assigned_parts": ["head"]},
-        "limb": {"surface_class": "leather", "palette_chars": limb_chars, "assigned_parts": limb_names},
-        "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
-    }
+    if arch == "slime_blob":
+        materials_vp = {
+            "torso": {"surface_class": "slime", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
+            "head": {"surface_class": "slime", "palette_chars": head_chars, "assigned_parts": ["head"]},
+            "limb": {"surface_class": "slime", "palette_chars": limb_chars, "assigned_parts": limb_names},
+            "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
+        }
+    else:
+        materials_vp = {
+            "torso": {"surface_class": "cloth", "palette_chars": torso_chars, "assigned_parts": ["torso"]},
+            "head": {"surface_class": "skin", "palette_chars": head_chars, "assigned_parts": ["head"]},
+            "limb": {"surface_class": "leather", "palette_chars": limb_chars, "assigned_parts": limb_names},
+            "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
+        }
     vp_obj = new_visual_plan(
         subject=f"{arch} {action}",
         canvas=[w_c, h_c],
@@ -1784,7 +3235,46 @@ def draft_rig25d_animation(
         layers_path=str(layers_p),
     )
 
-    return {
+    normal_cache_p: Optional[Path] = None
+    if normal_maps:
+        from .anim import load_spec, resolve_frames
+
+        spec_loaded = load_spec(str(spec_p), workspace_root=str(w_root))
+        resolved_frames = resolve_frames(spec_loaded)
+        norm_dir = out_p / "normals"
+        norm_dir.mkdir(parents=True, exist_ok=True)
+        cache_frames: Dict[str, Dict[str, str]] = {}
+        for k, rf in enumerate(resolved_frames):
+            fid = rf.spec.id
+            op = rf.grid.data >= 0
+            n_xyz = rendered[k]["composite_normal"].copy()
+            # Ephemeral VFX pixels always face viewer (0, 0, 1)
+            if rf.m2_state is not None and "vfx" in rf.m2_state.layer_colors:
+                vm = rf.m2_state.layer_colors["vfx"] >= 0
+                if vm.any():
+                    n_xyz[vm, 0] = 0.0
+                    n_xyz[vm, 1] = 0.0
+                    n_xyz[vm, 2] = 1.0
+            norm_rgba = encode_normal_rgba(n_xyz, op, y_convention=norm_conv)
+            rel_norm = f"normals/{fid}_normal.png"
+            Image.fromarray(norm_rgba, mode="RGBA").save(out_p / rel_norm, format="PNG")
+            frame_sha = hashlib.sha256(np.ascontiguousarray(rf.grid.data, dtype=np.int16).tobytes()).hexdigest()
+            cache_frames[fid] = {"sha256": frame_sha, "normal_png": rel_norm}
+        normal_cache_p = norm_dir / "normal_cache.json"
+        normal_cache_p.write_text(
+            json.dumps(
+                {
+                    "schema": NORMAL_CACHE_SCHEMA,
+                    "y_convention": norm_conv,
+                    "frames": cache_frames,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    out_rep: Dict[str, Any] = {
         "schema": RIG25D_SCHEMA,
         "archetype": arch,
         "action": action,
@@ -1801,3 +3291,6 @@ def draft_rig25d_animation(
         "depth_swaps": depth_swaps,
         "vfx_frames": vfx_frames,
     }
+    if normal_cache_p is not None:
+        out_rep["normal_cache"] = str(normal_cache_p)
+    return out_rep
