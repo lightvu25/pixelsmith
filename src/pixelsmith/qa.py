@@ -1685,7 +1685,7 @@ def _evaluate_motion_qa(
     indet: List[Dict[str, Any]] = []
 
     if motion_plan is not None:
-        veto_f, veto_ind = check_rigid_material_vetoes(motion_plan, visual_plan)
+        veto_f, veto_ind = check_rigid_material_vetoes(motion_plan, visual_plan, spec=spec)
         findings.extend(veto_f)
         indet.extend(veto_ind)
 

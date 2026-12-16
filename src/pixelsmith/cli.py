@@ -33,6 +33,7 @@ from .anim import (
     resolve_frames,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
+    spec_uses_layered_pipeline,
 )
 from .motion_ops import bake_motion_to_patches
 from .motion_plan import MotionPlanError, load_motion_plan, validate_motion_plan
@@ -782,6 +783,7 @@ def cmd_anatomy_lock(a: argparse.Namespace) -> int:
         out_lock_path=a.out,
         workspace_root=a.workspace_root,
         layers_path=a.layers,
+        mold_rig_path=a.mold,
     )
     _print(f"locked {lp}")
     return 0
@@ -1178,7 +1180,7 @@ def cmd_qa(a: argparse.Namespace) -> int:
                 )
 
         motion_ctx = None
-        if spec.motion_plan_spec is not None:
+        if spec_uses_layered_pipeline(spec):
             op_table = _make_op_table(spec)
             frames, motion_ctx = resolve_frames_with_motion_context(
                 spec, trace_enabled=True, op_table=op_table, visual_plan=vp_obj
@@ -1327,7 +1329,15 @@ def cmd_choreo_silhouettes(a: argparse.Namespace) -> int:
 
 def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
     spec = load_spec(a.spec, workspace_root=a.workspace_root)
-    all_frames, op_table = resolve_frames_with_trace(spec)
+    vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
+    motion_ctx = None
+    if spec_uses_layered_pipeline(spec):
+        op_table = _make_op_table(spec)
+        all_frames, motion_ctx = resolve_frames_with_motion_context(
+            spec, trace_enabled=True, op_table=op_table, visual_plan=vp
+        )
+    else:
+        all_frames, op_table = resolve_frames_with_trace(spec)
     only_keys = bool(getattr(a, "keys_only", False))
     # Filter viewed frames post-resolution; QA/choreo/hash binding still evaluate against full spec inputs
     view_frames = keys_only(all_frames) if only_keys else all_frames
@@ -1338,9 +1348,8 @@ def cmd_choreo_review_pack(a: argparse.Namespace) -> int:
         if cand.is_file():
             choreo_p = cand
             choreo = load_choreography(cand, anatomy_spec=spec.anatomy_spec, valid_frame_ids={rf.spec.id for rf in all_frames})
-    vp = load_visual_plan(a.visual_plan, workspace_root=a.workspace_root) if a.visual_plan else None
     grips = (choreo or {}).get("motion_contract", {}).get("grip_contacts") if choreo else None
-    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips)
+    qa_rep = evaluate_anim_qa(spec, all_frames, op_table=op_table, visual_plan=vp, grip_contracts=grips, motion_ctx=motion_ctx)
     if choreo is not None:
         ch_rep = evaluate_choreo_qa(choreo, spec, all_frames, op_table=op_table)
         seen_ch = {
@@ -2230,6 +2239,7 @@ def build_parser() -> argparse.ArgumentParser:
     x = ans.add_parser("lock", help="write Policy B canonical SHA-256 anatomy.lock.json")
     x.add_argument("anatomy")
     x.add_argument("--layers", help="optional layers.json (M2)")
+    x.add_argument("--mold", help="optional mold.json / mold_rig.json (Mode M)")
     x.add_argument("-o", "--out", help="output lock file path")
     x.add_argument("--workspace-root", help="trusted workspace root directory")
     x.set_defaults(func=cmd_anatomy_lock)

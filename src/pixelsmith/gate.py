@@ -35,6 +35,7 @@ from .anim import (
     load_spec,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
+    spec_uses_layered_pipeline,
 )
 from .choreo import evaluate_choreo_qa, load_choreography
 from .export_layers import verify_standalone_manifest
@@ -495,15 +496,15 @@ def _evaluate_animation_target(
             anatomy_spec=spec.anatomy_spec,
             valid_frame_ids={f.id for f in spec.frames},
         )
-    if choreo_obj is None and spec.motion_plan_spec is None:
-        _add("missing-motion-contract", f"{spec.name}: missing choreography.json or motion_plan.json contract.")
+    if choreo_obj is None and spec.motion_plan_spec is None and spec.mold_spec is None:
+        _add("missing-motion-contract", f"{spec.name}: missing choreography.json, motion_plan.json, or mold.json contract.")
         t2_state = _worst_state([t2_state, "INDETERMINATE"], _T12_SEVERITY)
 
     # 5. Resolve frames & run Four-Tier QA + Choreo QA (purely in-memory)
     op_table = _make_op_table(spec)
     frames_ok = True
     try:
-        if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        if spec_uses_layered_pipeline(spec):
             frames, motion_ctx = resolve_frames_with_motion_context(
                 spec, trace_enabled=True, op_table=op_table, visual_plan=vp_obj
             )

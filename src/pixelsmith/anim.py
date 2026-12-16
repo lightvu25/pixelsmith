@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -104,6 +104,7 @@ class FrameSpec:
     between: Optional[List[str]] = None  # for in-betweens: the two key ids it sits between
     parts: Optional[str] = None
     layer_z_override: Optional[Dict[str, int]] = None
+    role: Optional[str] = None
 
 
 @dataclass
@@ -124,11 +125,13 @@ class AnimSpec:
     layers: Optional[str] = None
     choreography: Optional[str] = None
     motion_plan: Optional[str] = None
+    mold: Optional[str] = None
     workspace_root: Optional[Path] = None
     anatomy_spec: Optional[AnatomySpec] = None
     layers_spec: Optional[object] = None
     sprite_root: Optional[Path] = None
     motion_plan_spec: Optional[dict] = None
+    mold_spec: Optional[Dict[str, Any]] = None
     normal_maps: bool = False
     normal_y_convention: str = "opengl"
 
@@ -158,6 +161,7 @@ class ResolvedFrame:
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
     lineage: Optional[object] = None
+    mold_blueprint: Optional[Any] = None
 
 
 def _resolve_flat_master(
@@ -222,8 +226,13 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
     had_layers_decl = raw.get("layers") is not None
     anat_rel = None if ignore_anatomy else raw.get("anatomy")
     layers_rel = None if ignore_anatomy else raw.get("layers")
+    mold_rel = None if ignore_anatomy else raw.get("mold")
     if layers_rel is not None and anat_rel is None:
         raise SpecError("layers-requires-anatomy: 'layers' requires 'anatomy' in spec.json", code="layers-requires-anatomy")
+    if mold_rel is not None and layers_rel is None:
+        raise SpecError("mold-requires-layers: 'mold' requires M2 'layers' in spec.json", code="mold-requires-layers")
+    if mold_rel is not None and (not isinstance(mold_rel, str) or not mold_rel.strip()):
+        raise SpecError(f"{p}: 'mold' must be a non-empty string path", code="invalid-field-type")
 
     anatomy_mode = anat_rel is not None or layers_rel is not None
     if anatomy_mode:
@@ -279,6 +288,17 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                         code="invalid-spec-field",
                     )
                 parsed_lzo[lzo_k] = int(lzo_v)
+        raw_role = f.get("role")
+        parsed_role: Optional[str] = None
+        if raw_role is not None:
+            from .mold import FRAME_ROLES
+
+            if not isinstance(raw_role, str) or raw_role not in FRAME_ROLES:
+                raise SpecError(
+                    f"{p}: frame {fid!r} role must be one of {', '.join(FRAME_ROLES)} (got {raw_role!r})",
+                    code="invalid-spec-field",
+                )
+            parsed_role = raw_role
         frames.append(
             FrameSpec(
                 id=fid,
@@ -293,6 +313,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 between=list(f["between"]) if f.get("between") else None,
                 parts=f.get("parts"),
                 layer_z_override=parsed_lzo,
+                role=parsed_role,
             )
         )
         if frames[-1].kind not in ("key", "inbetween"):
@@ -339,6 +360,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         layers=layers_rel,
         choreography=raw.get("choreography"),
         motion_plan=raw.get("motion_plan"),
+        mold=mold_rel,
         normal_maps=raw_norm_maps,
         normal_y_convention=norm_conv_val,
     )
@@ -362,7 +384,7 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         master_p = resolve_contained_file(res_dir_early, raw["master"], w_root, w_root, max_leading_up=2, err_cls=SpecError)
         sprite_root = master_p.parent.resolve(strict=True)
         for fs in frames:
-            for ref_val in (fs.grid, fs.patch, fs.parts):
+            for ref_val in (fs.grid, fs.patch, fs.override_patch, fs.parts):
                 if ref_val is not None:
                     resolve_contained_file(res_dir_early, ref_val, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
         anat_p = resolve_contained_file(res_dir_early, anat_rel, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
@@ -403,6 +425,25 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                                 code="invalid-spec-field",
                             )
             spec.layers_spec = layers_spec
+        if spec.mold is not None:
+            from .mold import MoldError, load_mold_spec
+
+            mold_p = resolve_contained_file(
+                res_dir_early, spec.mold, sprite_root, w_root, max_leading_up=2, err_cls=SpecError
+            )
+            spec.mold_spec = load_mold_spec(
+                mold_p,
+                spec=spec,
+                anatomy_spec=anat_spec,
+                layers_spec=spec.layers_spec,
+            )
+            f0_id = frames[0].id
+            for k_f, fs in enumerate(frames):
+                if k_f >= 1 and fs.base not in ("master", f0_id):
+                    raise MoldError(
+                        f"frame {fs.id!r}: Mode M requires base 'master' or {f0_id!r} (got {fs.base!r})",
+                        code="invalid-spec-field",
+                    )
         spec.workspace_root = w_root
         spec.anatomy_spec = anat_spec
         spec.sprite_root = sprite_root
@@ -412,9 +453,6 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             from .motion_plan import load_motion_plan
 
             mp_p = resolve_contained_file(res_dir_early, spec.motion_plan, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
-            for fs in frames:
-                if fs.override_patch is not None:
-                    resolve_contained_file(res_dir_early, fs.override_patch, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
             vp_obj: Optional[dict] = None
             vp_cand = sprite_root / "visual_plan.json"
             if vp_cand.is_file():
@@ -486,6 +524,15 @@ def resolve_frames_with_trace(spec: AnimSpec) -> Tuple[List[ResolvedFrame], Buil
     return frames, op_table
 
 
+def spec_uses_layered_pipeline(spec: AnimSpec) -> bool:
+    """Return True when `spec` activates Mold, MotionPlan, or Pass-3 `override_patch` evaluation."""
+    return (
+        (getattr(spec, "mold_spec", None) is not None)
+        or (getattr(spec, "motion_plan_spec", None) is not None)
+        or any(getattr(fs, "override_patch", None) is not None for fs in spec.frames)
+    )
+
+
 def resolve_frames_with_motion_context(
     spec: AnimSpec,
     *,
@@ -494,7 +541,7 @@ def resolve_frames_with_motion_context(
     visual_plan: Optional[dict] = None,
 ) -> Tuple[List[ResolvedFrame], Optional[object]]:
     """Resolve frames and also return `MotionEvalContext` when motion ops are active."""
-    has_motion = (spec.motion_plan_spec is not None) or any(fs.override_patch is not None for fs in spec.frames)
+    has_motion = spec_uses_layered_pipeline(spec)
     if not has_motion:
         return resolve_frames(spec, trace_enabled=trace_enabled, op_table=op_table), None
     if trace_enabled and op_table is None:
@@ -524,7 +571,7 @@ def resolve_frames(
 ) -> List[ResolvedFrame]:
     if trace_enabled and op_table is None:
         op_table = _make_op_table(spec)
-    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+    if spec_uses_layered_pipeline(spec):
         frames, _mctx = resolve_frames_with_motion_context(spec, trace_enabled=trace_enabled, op_table=op_table)
         return frames
     if spec.layers_spec is not None:
@@ -760,6 +807,7 @@ def keys_only(frames: List[ResolvedFrame]) -> List[ResolvedFrame]:
                     m1_state=f.m1_state,
                     m2_state=f.m2_state,
                     lineage=f.lineage,
+                    mold_blueprint=getattr(f, "mold_blueprint", None),
                 )
             )
         elif out:
@@ -889,6 +937,7 @@ def _resolve_frame_normal_bytes(
     import hashlib
     from .anatomy import is_symlink_or_junction
     from .normal_map import (
+        encode_normal_rgba,
         normalize_y_convention,
         pack_normal_sheet,
         resolve_frame_normal_masks,
@@ -954,12 +1003,34 @@ def _resolve_frame_normal_bytes(
 
         if not used_cache:
             part_g, vfx_m = resolve_frame_normal_masks(spec, rf)
-            n_rgba = synthesize_normal_map_2d(
-                rf.grid,
-                part_grid=part_g,
-                vfx_mask=vfx_m,
-                y_convention=conv,
-            )
+            bp_obj = getattr(rf, "mold_blueprint", None)
+            bp_norms = getattr(bp_obj, "analytic_normals", None) if bp_obj is not None else None
+            if bp_norms is not None:
+                op = rf.grid.data >= 0
+                vm = (np.asarray(vfx_m, dtype=bool) & op) if vfx_m is not None else np.zeros(op.shape, dtype=bool)
+                bp_arr = np.asarray(bp_norms, dtype=np.float32)
+                bp_valid = (np.linalg.norm(bp_arr, axis=-1) > 0.1) & op & (~vm)
+                need_fb = op & (~vm) & (~bp_valid)
+                final_normals = np.zeros((op.shape[0], op.shape[1], 3), dtype=np.float32)
+                final_normals[..., 2] = 1.0
+                if bp_valid.any():
+                    final_normals[bp_valid] = bp_arr[bp_valid]
+                if need_fb.any():
+                    fb_rgba = synthesize_normal_map_2d(
+                        rf.grid, part_grid=part_g, vfx_mask=vfx_m, y_convention="opengl"
+                    )
+                    fb_xyz = (fb_rgba[..., :3].astype(np.float32) / 255.0) * 2.0 - 1.0
+                    final_normals[need_fb] = fb_xyz[need_fb]
+                if vm.any():
+                    final_normals[vm] = (0.0, 0.0, 1.0)
+                n_rgba = encode_normal_rgba(final_normals, op, y_convention=conv)
+            else:
+                n_rgba = synthesize_normal_map_2d(
+                    rf.grid,
+                    part_grid=part_g,
+                    vfx_mask=vfx_m,
+                    y_convention=conv,
+                )
             frame_norm_bytes.append(png_bytes(Image.fromarray(n_rgba, mode="RGBA")))
             frame_norm_arrays.append(n_rgba)
 
@@ -1101,7 +1172,7 @@ def build_with_resolved(
     op_table: Optional[BuildOpTable] = None
     motion_ctx: Optional[object] = None
     need_trace = bool(trace_enabled or eff_normal_maps)
-    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+    if spec_uses_layered_pipeline(spec):
         internal_op_table = _make_op_table(spec) if need_trace else None
         frames, motion_ctx = resolve_frames_with_motion_context(
             spec, trace_enabled=need_trace, op_table=internal_op_table

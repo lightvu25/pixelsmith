@@ -4262,9 +4262,9 @@ def verify_isolated_layer_replay(
 
     iso_states: List[M2FrameState] = []
     findings: List[Dict[str, Any]] = []
-    has_motion = (getattr(spec, "motion_plan_spec", None) is not None) or any(
-        getattr(fobj.spec, "override_patch", None) for fobj in full_frames
-    )
+    from .anim import spec_uses_layered_pipeline
+
+    has_motion = spec_uses_layered_pipeline(spec)
     if has_motion:
         from .motion_ops import evaluate_motion_pipeline
 

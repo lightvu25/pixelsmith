@@ -61,6 +61,7 @@ COMPLIANCE_CLASSES = (
     "elastic_body",
     "pinned_anchor",
     "vfx_emissive",
+    "articulated_armor",
 )
 
 TRAJECTORY_SOURCES = ("auto", "rigid_transform", "joint_socket", "silhouette_centroid")
@@ -327,9 +328,57 @@ def _part_material_map(visual_plan: Optional[Dict[str, Any]]) -> Dict[str, str]:
     return out
 
 
+_DEFORM_EXEMPT_ROLES = frozenset({"breakdown_smear", "impact_squash", "overshoot"})
+
+
+def _is_non_identity_scale(val: Any) -> bool:
+    if isinstance(val, (list, tuple)) and len(val) == 2:
+        return abs(float(val[0]) - 1.0) > 1e-6 or abs(float(val[1]) - 1.0) > 1e-6
+    return abs(float(val) - 1.0) > 1e-6
+
+
+def _op_active_target_frames(op: Dict[str, Any], spec: Any) -> List[str]:
+    spec_frames = list(getattr(spec, "frames", []) or [])
+    all_fids = [fs.id for fs in spec_frames]
+    scoped = [str(f) for f in op["frames"]] if op.get("frames") is not None else all_fids
+
+    if isinstance(op.get("frame_scales"), dict):
+        fscales = op["frame_scales"]
+        return [fid for fid in scoped if fid in fscales and _is_non_identity_scale(fscales[fid])]
+    if isinstance(op.get("frame_q"), dict) and not op.get("source_spring_id") and not op.get("field_id"):
+        fq = op["frame_q"]
+        return [fid for fid in scoped if fid in fq and int(fq[fid]) != 0]
+    if isinstance(op.get("frame_angles"), dict) and not op.get("source_spring_id") and not op.get("field_id"):
+        fa = op["frame_angles"]
+        return [fid for fid in scoped if fid in fa and abs(float(fa[fid])) > 1e-6]
+    if isinstance(op.get("frame_offsets"), dict):
+        fo = op["frame_offsets"]
+        return [
+            fid
+            for fid in scoped
+            if fid in fo and isinstance(fo[fid], (list, tuple)) and any(abs(float(v)) > 1e-6 for v in fo[fid])
+        ]
+    return scoped
+
+
+def _op_exempt_by_frame_roles(op: Dict[str, Any], spec: Optional[Any]) -> bool:
+    if spec is None:
+        return False
+    spec_frames = list(getattr(spec, "frames", []) or [])
+    if not spec_frames:
+        return False
+    role_by_fid = {fs.id: getattr(fs, "role", None) for fs in spec_frames}
+    active_fids = _op_active_target_frames(op, spec)
+    if not active_fids:
+        return False
+    return all(role_by_fid.get(fid) in _DEFORM_EXEMPT_ROLES for fid in active_fids)
+
+
 def check_rigid_material_vetoes(
     plan: Dict[str, Any],
     visual_plan: Optional[Dict[str, Any]],
+    *,
+    spec: Optional[Any] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Check `visual_plan.materials` hard-rigid vetoes against deformable operators."""
     if visual_plan is None:
@@ -340,6 +389,8 @@ def check_rigid_material_vetoes(
         }]
 
     part_mats = _part_material_map(visual_plan)
+    part_comp = plan.get("part_compliance")
+    comp_map = part_comp if isinstance(part_comp, dict) else {}
     findings: List[Dict[str, Any]] = []
     deform_kinds = {"anchored_shear", "squash_stretch", "wave_ripple"}
     for op in plan.get("operators", []):
@@ -350,6 +401,11 @@ def check_rigid_material_vetoes(
             continue
         scls = part_mats.get(target_part)
         if scls in RIGID_MATERIAL_CLASSES:
+            pc_entry = comp_map.get(target_part)
+            if isinstance(pc_entry, dict) and pc_entry.get("class") == "articulated_armor":
+                continue
+            if _op_exempt_by_frame_roles(op, spec):
+                continue
             if op.get("allow_rigid_override") is True and str(op.get("reason", "")).strip():
                 continue
             findings.append({
@@ -1061,7 +1117,7 @@ def validate_motion_plan(
     obj["operators"] = norm_ops
 
     if strict_rigid_veto and visual_plan is not None:
-        veto_f, _ = check_rigid_material_vetoes(obj, visual_plan)
+        veto_f, _ = check_rigid_material_vetoes(obj, visual_plan, spec=spec)
         if veto_f:
             raise MotionPlanError(veto_f[0]["message"], code="material-deform-violation")
 

@@ -105,6 +105,8 @@ _ANAT_OCC_REQ = {"id", "part", "occluded_by", "frames", "region", "coordinate_sp
 _ANAT_OCC_OPT = {"complete_occlusion", "bridges_parent_joint", "bridges_topology"}
 _ANAT_CAV_REQ = {"id", "part", "frames", "region", "coordinate_space"}
 _LOCK_KEYS = {"schema", "mode", "canonicalization", "files"}
+_LOCK_OPT_KEYS = {"mold_rig"}
+_LOCK_MOLD_RIG_KEYS = {"path", "sha256"}
 _FROZEN_PARAM_KEYS = {"schema", *FROZEN_PARAM_DEFAULTS.keys(), "calibration_log_sha256"}
 
 _SPACE_PIN = {"world_master"}
@@ -1171,11 +1173,13 @@ def write_anatomy_lock(
     out_lock_path: Optional[str] = None,
     workspace_root: Optional[Path | str] = None,
     layers_path: Optional[str] = None,
+    mold_rig_path: Optional[str] = None,
 ) -> Path:
     anat = load_anatomy(anatomy_path, workspace_root=workspace_root)
     lock_path = Path(out_lock_path) if out_lock_path else (anat.path.parent / "anatomy.lock.json")
     entries = _lock_file_entries(anat)
     mode = "m1"
+    lspec = None
     if layers_path is not None:
         from .layers import LayerError, load_layers
 
@@ -1207,13 +1211,40 @@ def write_anatomy_lock(
                 raise LockError(f"lock-invalidated: {ep} escapes {anat_dir}") from exc
             validate_rel_posix_syntax(rel, max_leading_up=0, err_cls=LockError)
             entries[rel] = ep
+    mold_rig_entry: Optional[Dict[str, str]] = None
+    if mold_rig_path is not None:
+        from .mold import MoldError, load_mold_spec
+
+        anat_dir = anat.path.parent.resolve(strict=True)
+        mr_p_in = Path(mold_rig_path)
+        if not mr_p_in.is_absolute():
+            rel_cand = anat_dir / mr_p_in
+            mr_cand = rel_cand if (rel_cand.exists() or is_symlink_or_junction(rel_cand)) else mr_p_in
+        else:
+            mr_cand = mr_p_in
+        mr_res, _mr_dir = verify_entry_contained(mr_cand, anat.workspace_root, err_cls=LockError)
+        try:
+            mr_rel = mr_res.relative_to(anat_dir).as_posix()
+        except ValueError as exc:
+            raise LockError(f"lock-invalidated: {mr_res} escapes {anat_dir}") from exc
+        validate_rel_posix_syntax(mr_rel, max_leading_up=0, err_cls=LockError)
+        try:
+            load_mold_spec(mr_res, anatomy_spec=anat, layers_spec=lspec)
+        except (MoldError, SpecError) as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
+        mold_rig_entry = {
+            "path": mr_rel,
+            "sha256": canonical_sha256(mr_res),
+        }
     files_map = {rel: canonical_sha256(p) for rel, p in sorted(entries.items())}
-    payload = {
+    payload: Dict[str, Any] = {
         "schema": "pixelsmith-rig-lock/1",
         "mode": mode,
         "canonicalization": {"text": "utf8-lf", "json": "utf8-sorted-keys-compact"},
         "files": files_map,
     }
+    if mold_rig_entry is not None:
+        payload["mold_rig"] = mold_rig_entry
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return lock_path
@@ -1245,7 +1276,7 @@ def verify_anatomy_lock(
         raise LockError(f"lock-invalidated: bad lock JSON ({exc})") from exc
     check_no_approval_keys(lraw, err_cls=LockError)
     try:
-        check_closed_keys(lraw, _LOCK_KEYS, set(), "anatomy.lock.json", err_cls=LockError)
+        check_closed_keys(lraw, _LOCK_KEYS, _LOCK_OPT_KEYS, "anatomy.lock.json", err_cls=LockError)
     except LockError as exc:
         raise LockError(f"lock-invalidated: {exc}") from exc
     if lraw["schema"] != "pixelsmith-rig-lock/1":
@@ -1327,6 +1358,26 @@ def verify_anatomy_lock(
             load_layers(str(layers_p), workspace_root=w_root, bound_root=sprite_root, anatomy_spec=anat)
         except LayerError as exc:
             raise LockError(f"lock-invalidated: {exc}") from exc
+    if "mold_rig" in lraw:
+        try:
+            mr_obj = check_closed_keys(
+                lraw["mold_rig"], _LOCK_MOLD_RIG_KEYS, set(), "anatomy.lock.json.mold_rig", err_cls=LockError
+            )
+        except LockError as exc:
+            raise LockError(f"lock-invalidated: {exc}") from exc
+        mr_rel = mr_obj.get("path")
+        mr_sha = mr_obj.get("sha256")
+        if not isinstance(mr_rel, str) or not isinstance(mr_sha, str):
+            raise LockError("lock-invalidated: anatomy.lock.json.mold_rig path and sha256 must be strings")
+        try:
+            mr_p = resolve_contained_file(
+                anat_dir, mr_rel, anat_dir, w_root, max_leading_up=0, err_cls=LockError
+            )
+        except LockError as exc:
+            msg = str(exc)
+            raise LockError(msg if msg.startswith("lock-invalidated") else f"lock-invalidated: {msg}") from exc
+        if canonical_sha256(mr_p) != mr_sha:
+            raise LockError(f"lock-invalidated: canonical SHA-256 mismatch on mold_rig {mr_rel}")
 
 
 # ---------------------------------------------------------------------------

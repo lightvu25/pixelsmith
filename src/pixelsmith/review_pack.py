@@ -105,6 +105,11 @@ def compute_build_input_hashes(
         mp_file = (spec.dir / mp_rel).resolve()
         if mp_file.is_file():
             hashes["motion_plan.json"] = canonical_sha256(mp_file)
+    mold_rel = getattr(spec, "mold", None)
+    if mold_rel:
+        mold_file = (spec.dir / mold_rel).resolve()
+        if mold_file.is_file():
+            hashes["mold.json"] = canonical_sha256(mold_file)
     return hashes
 
 
