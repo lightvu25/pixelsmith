@@ -150,7 +150,9 @@ _ERA2_MELEE_ACTION_TOKENS = frozenset({
     "attack", "slash", "swipe", "strike", "swing", "finisher", "combo",
     "special", "claw", "bite", "slam", "lunge",
 })
-_ERA2_STOIC_EXEMPT_TOKENS = frozenset({"stoic", "idle", "breathe", "breath", "blink", "rest", "stand", "wait"})
+_ERA2_NON_MELEE_TOKENS = frozenset({
+    "thrust", "jab", "projectile", "cast", "ranged", "shoot", "bow", "magic", "beam",
+})
 _ERA2_MIN_FRAMES = 10
 _ERA2_MIN_CANVAS_DIM = 48
 _ERA2_SPINE_CURVATURE_MULTI_MIN_DEG = 8.0
@@ -4115,7 +4117,6 @@ def _evaluate_v160_intent_and_antistiffness_qa(
     ac_toks = set(re.split(r"[_\-\s]+", ac_str))
     is_dynamic_action = (
         bool(ac_toks & _ERA2_DYNAMIC_ACTION_TOKENS)
-        and not bool(ac_toks & _ERA2_STOIC_EXEMPT_TOKENS)
         and not _is_idle_action_clip(spec, choreo)
     )
     max_dim = max(frames[0].grid.width, frames[0].grid.height)
@@ -4138,7 +4139,7 @@ def _evaluate_v160_intent_and_antistiffness_qa(
     out.extend(spine_f)
     overridden.extend(spine_ov)
 
-    is_melee_attack = bool(ac_toks & _ERA2_MELEE_ACTION_TOKENS) and not bool(ac_toks & _EXCLUDED_MELEE_TOKENS)
+    is_melee_attack = bool(ac_toks & _ERA2_MELEE_ACTION_TOKENS) and not bool(ac_toks & _ERA2_NON_MELEE_TOKENS)
     if not is_melee_attack:
         return out, overridden
 

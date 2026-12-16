@@ -844,3 +844,54 @@ def test_weapon_drift_elbow_token_guard_foreshorten_and_single_torso_curve(tmp_p
     for ot in (ops_b, None):
         rep_b = evaluate_anim_qa(sp_b, fr_b, op_table=ot, visual_plan=vp_bend, choreo=ch_bend, strict_anti_stiffness=True)
         assert not any(f["code"] == "rigid-spine-in-dynamic-motion" for f in rep_b["findings"]), rep_b["findings"]
+
+
+@pytest.mark.parametrize("clip_name", ["stoic_golem_attack", "stand_slash", "standing_slash", "idle_to_attack"])
+def test_no_choreo_stoic_or_compound_idle_stand_tokens_cannot_silently_bypass_era2(tmp_path: Path, clip_name: str):
+    """Ruling 4 scope guard: token prefixes ('stoic', 'stand', 'idle') without choreography.json must NOT bypass Era-2."""
+    import shutil
+
+    ws = tmp_path / clip_name
+    shutil.copytree(HELD_OUT_V16 / "defect_era2_rigid_spine_and_detached_smear", ws)
+    (ws / ".git").mkdir(exist_ok=True)
+    ch_p = ws / "choreography.json"
+    if ch_p.is_file():
+        ch_p.unlink()
+
+    spec_raw = json.loads((ws / "spec.json").read_text(encoding="utf-8"))
+    spec_raw.pop("choreography", None)
+    spec_raw["name"] = clip_name
+    for fe in spec_raw["frames"]:
+        if fe["id"] in ("f3", "f5", "f6", "f8", "f10"):
+            fe["role"] = None
+            fe["duration_ms"] = 70
+            fe.pop("events", None)
+    (ws / "spec.json").write_text(json.dumps(spec_raw, indent=2), encoding="utf-8")
+
+    mold_raw = json.loads((ws / "mold.json").read_text(encoding="utf-8"))
+    mold_raw["keyframes"] = {
+        "f0": {"role": "neutral"},
+        "f4": {"role": "breakdown_smear", "root_offset_xy": [1.0, 0.0], "bones": {"arm_r": {"roll_deg": 4.0}, "sword": {"roll_deg": 4.0}}},
+        "f5": {"role": "neutral", "root_offset_xy": [1.0, 0.0], "bones": {"arm_r": {"roll_deg": 4.0}, "sword": {"roll_deg": 4.0}}},
+        "f11": {"role": "recovery"},
+    }
+    (ws / "mold.json").write_text(json.dumps(mold_raw, indent=2), encoding="utf-8")
+
+    spec = load_spec(str(ws / "spec.json"), workspace_root=str(ws))
+    frames, ops = resolve_frames_with_trace(spec)
+    vp = json.loads((ws / "visual_plan.json").read_text(encoding="utf-8"))
+
+    for ot in (ops, None):
+        rep = evaluate_anim_qa(spec, frames, op_table=ot, visual_plan=vp, choreo=None, strict_anti_stiffness=True)
+        found_era2 = {
+            f["code"] for f in rep["findings"] if f["code"] in ERA2_CODES and f["tier"] == "tier2_contracts" and f["level"] == "fail"
+        }
+        assert found_era2 == {
+            "rigid-spine-in-dynamic-motion",
+            "disconnected-attack-smear",
+            "weak-attack-anticipation-or-impact",
+        }, f"{clip_name} silently bypassed Era-2 checks: got {found_era2} from {rep['findings']}"
+        assert not any(
+            (o.get("check") or o.get("key")) == "rigid-spine-in-dynamic-motion"
+            for o in rep["overridden_checks"]
+        )
