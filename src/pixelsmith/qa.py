@@ -17,11 +17,12 @@ import math
 import re
 from hashlib import blake2b
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 import numpy as np
 
 from .anatomy import (
+    _DEFORM_FRAME_ROLES,
     AnatomySpec,
     SpecError,
     check_anatomy_f0,
@@ -113,7 +114,109 @@ _TIER2_CODES = {
     "static-detail-drift",
     "frozen-torso-in-active-motion",
     "single-limb-only-motion",
+    "excessive-deform-role-ratio",
 }
+
+_POLISH_DEFORM_CMDS = frozenset({
+    "ground_squash",
+    "exaggerate_part",
+    "limb_smear",
+    "sculpt_ribbon",
+    "sculpt_contour",
+})
+_POLISH_RECOLOR_CMDS = frozenset({"relight_clusters", "pixel_craft_clean"})
+_POLISH_DEFORM_OP_KINDS = frozenset(f"polish:{c}" for c in _POLISH_DEFORM_CMDS)
+_RE_AT_BODY_ROW = re.compile(r"^[0-9a-zA-Z.~]+$")
+
+
+def _scan_patch_cmd_flags(text: str) -> Dict[str, bool]:
+    """Classify patch/override_patch commands cleanly, ignoring comments and `at` grid rows."""
+    flags = {
+        "has_polish_deform": False,
+        "has_polish_recolor": False,
+        "has_raw_paint": False,
+        "has_raw_recolor": False,
+        "has_raw_deform": False,
+    }
+    in_at_block = False
+    for raw_ln in text.splitlines():
+        code_ln = raw_ln.split("#", 1)[0].strip()
+        if not code_ln:
+            in_at_block = False
+            continue
+        toks = code_ln.split()
+        cmd0 = toks[0]
+        if in_at_block and len(toks) == 1 and _RE_AT_BODY_ROW.fullmatch(cmd0):
+            continue
+        in_at_block = cmd0 == "at"
+        if cmd0 in _POLISH_DEFORM_CMDS:
+            flags["has_polish_deform"] = True
+        elif cmd0 in _POLISH_RECOLOR_CMDS:
+            flags["has_polish_recolor"] = True
+        elif cmd0 == "deform_clear":
+            flags["has_raw_deform"] = True
+        elif cmd0 in ("set", "fill", "at"):
+            if "--deform" in toks[1:]:
+                flags["has_raw_deform"] = True
+            else:
+                flags["has_raw_paint"] = True
+                flags["has_raw_recolor"] = True
+        elif cmd0 == "replace":
+            flags["has_raw_recolor"] = True
+        elif cmd0 == "copy":
+            flags["has_raw_paint"] = True
+    return flags
+
+
+def _frame_own_patch_flags(spec: AnimSpec, rf: ResolvedFrame) -> Dict[str, bool]:
+    """Scan only `rf`'s own `patch` and `override_patch` files (no ancestor propagation)."""
+    merged = {
+        "has_polish_deform": False,
+        "has_polish_recolor": False,
+        "has_raw_paint": False,
+        "has_raw_recolor": False,
+        "has_raw_deform": False,
+    }
+    for rel in (rf.spec.patch, rf.spec.override_patch):
+        if not rel:
+            continue
+        p = spec.dir / rel
+        if not p.is_file():
+            continue
+        f_sub = _scan_patch_cmd_flags(p.read_text(encoding="utf-8", errors="ignore"))
+        for k, v in f_sub.items():
+            if v:
+                merged[k] = True
+    return merged
+
+
+def _frame_chain_patch_flags(
+    spec: AnimSpec,
+    rf: ResolvedFrame,
+    frames_by_id: Mapping[str, ResolvedFrame],
+    f0_id: str,
+) -> Dict[str, bool]:
+    """Aggregate patch/override_patch command flags along `rf`'s non-master base chain."""
+    merged = {
+        "has_polish_deform": False,
+        "has_polish_recolor": False,
+        "has_raw_paint": False,
+        "has_raw_recolor": False,
+        "has_raw_deform": False,
+    }
+    visited: Set[str] = set()
+    cur: Optional[ResolvedFrame] = rf
+    while cur is not None and cur.spec.id not in visited:
+        visited.add(cur.spec.id)
+        f_cur = _frame_own_patch_flags(spec, cur)
+        for k, v in f_cur.items():
+            if v:
+                merged[k] = True
+        base_id = cur.spec.base
+        if not base_id or base_id == "master" or base_id == f0_id:
+            break
+        cur = frames_by_id.get(base_id)
+    return merged
 
 
 def _luminance_lut(palette: Sequence[Tuple[int, int, int]]) -> np.ndarray:
@@ -1212,7 +1315,7 @@ def evaluate_anim_qa(
             base_rf = next((x for x in frames if x.spec.id == rf.spec.base), f0)
             # 1) Isolated PATCH_PAINT / PATCH_COPY painted via set/at onto a rigged or rigidly-displaced frame
             # Catches 1-4px stray clusters AND disconnected 5-24px stray blobs (no arbitrary <=6px total cap).
-            # Excludes ephemeral VFX and explicit `--deform` (`LINEAGE_LOCAL_DEFORM = 10`).
+            # Excludes ephemeral VFX, explicit `--deform` (`LINEAGE_LOCAL_DEFORM = 10`), and `polish:*` / `mold:*`.
             eph_mask_cur = ephemeral_vfx_mask(rf, spec)
             paint_mask = (
                 op
@@ -1220,6 +1323,17 @@ def evaluate_anim_qa(
                 & (cls != LINEAGE_LOCAL_DEFORM)
                 & (~eph_mask_cur)
             )
+            if has_rig_or_disp and paint_mask.any():
+                if op_table is not None:
+                    pys_p, pxs_p = np.nonzero(paint_mask)
+                    for py, px in zip(pys_p.tolist(), pxs_p.tolist()):
+                        rec_p = op_table.get(int(lin.op_id_grid[py, px]))
+                        if rec_p is not None and str(rec_p.op_kind).startswith(("polish:", "mold:")):
+                            paint_mask[py, px] = False
+                else:
+                    c_flags = _frame_chain_patch_flags(spec, rf, by_fid, f0.spec.id)
+                    if (c_flags["has_polish_deform"] or c_flags["has_polish_recolor"]) and not c_flags["has_raw_paint"]:
+                        paint_mask[:, :] = False
             if has_rig_or_disp and paint_mask.any():
                 p_comps = connected_components_mask(paint_mask, 8)
                 tiny_paints: List[Tuple[int, int]] = []
@@ -1273,20 +1387,33 @@ def evaluate_anim_qa(
                         "message": f"frame ({fid}): {len(stat_erases)} isolated stationary pixel(s) erased at {stat_erases[:6]}.",
                     })
 
-            # 3) Isolated in-place recolor on stationary pixels (exempting palette-locked motion/micro_motion ops)
+            # 3) Isolated in-place recolor on stationary pixels (exempting motion:*, polish:*, and mold:* ops)
             recol = op & (cls == LINEAGE_PATCH_RECOLOR)
             if has_rig_or_disp and recol.any():
                 rys, rxs = np.nonzero(recol)
                 rcoords: List[Tuple[int, int]] = []
-                for py, px in zip(rys.tolist(), rxs.tolist()):
-                    if op_table is not None:
+                if op_table is not None:
+                    for py, px in zip(rys.tolist(), rxs.tolist()):
                         oid_r = int(lin.op_id_grid[py, px])
                         rec_r = op_table.get(oid_r)
                         if rec_r is not None and (
-                            rec_r.motion_op_id is not None or str(rec_r.op_kind).startswith("motion:")
+                            rec_r.motion_op_id is not None
+                            or str(rec_r.op_kind).startswith(("motion:", "polish:", "mold:"))
                         ):
                             continue
-                    rcoords.append((int(px), int(py)))
+                        rcoords.append((int(px), int(py)))
+                else:
+                    # Condition C5 (op_table=None parity): exempt Polish/motion recolor frames without raw set/replace
+                    c_flags = _frame_chain_patch_flags(spec, rf, by_fid, f0.spec.id)
+                    eff_motion = (
+                        getattr(spec, "motion_plan_spec", None) is not None
+                        or motion_plan is not None
+                        or motion_ctx is not None
+                    )
+                    pure_polish_recolor = c_flags["has_polish_recolor"] and not c_flags["has_raw_recolor"]
+                    pure_motion_recolor = eff_motion and not c_flags["has_raw_recolor"]
+                    if not (pure_polish_recolor or pure_motion_recolor):
+                        rcoords = [(int(px), int(py)) for py, px in zip(rys.tolist(), rxs.tolist())]
                 max_recol_total = max(24, int(0.15 * max(1, int(op.sum()))))
                 if 1 <= len(rcoords) <= max_recol_total:
                     oid0 = int(lin.op_id_grid[rcoords[0][1], rcoords[0][0]])
@@ -1419,6 +1546,13 @@ def evaluate_anim_qa(
                 visual_plan=visual_plan,
                 choreo=eff_choreo,
                 op_table=op_table,
+            )
+        )
+        findings.extend(
+            _check_excessive_deform_role_ratio(
+                spec,
+                frames,
+                choreo=eff_choreo,
             )
         )
 
@@ -1820,6 +1954,60 @@ _ACTIVE_ACTION_TOKENS = frozenset({
     "claw", "thrust", "lunge", "punch", "kick", "hurt", "hit", "damage", "death", "die", "fall",
     "power", "cast", "shoot", "fire", "swing", "dash", "dodge", "roll", "climb", "swim",
 })
+
+
+def _is_idle_action_clip(spec: AnimSpec, choreo: Optional[Dict[str, Any]] = None) -> bool:
+    """Return True if choreography or spec name/dir classifies the clip as idle-like."""
+    if choreo is not None:
+        ac = str(choreo.get("action_class", "")).lower()
+        if ac:
+            return ac in ("idle", "stoic_cast")
+    name_toks = set(re.split(r"[_\-\s]+", spec.name.lower()))
+    dir_toks = set(re.split(r"[_\-\s]+", spec.dir.name.lower()))
+    if name_toks & (_IDLE_ACTION_TOKENS | _ACTIVE_ACTION_TOKENS):
+        return bool(name_toks & _IDLE_ACTION_TOKENS) and not bool(name_toks & _ACTIVE_ACTION_TOKENS)
+    return bool(dir_toks & _IDLE_ACTION_TOKENS) and not bool(dir_toks & _ACTIVE_ACTION_TOKENS)
+
+
+def _check_excessive_deform_role_ratio(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    choreo: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Tier-2 anti-gaming guard: reject excessive or idle deform-role declarations."""
+    n = len(frames)
+    if n == 0:
+        return []
+    deform_frames = [
+        rf.spec.id
+        for rf in frames
+        if getattr(rf.spec, "role", None) in _DEFORM_FRAME_ROLES
+    ]
+    deform_cnt = len(deform_frames)
+    if deform_cnt == 0:
+        return []
+    is_idle = _is_idle_action_clip(spec, choreo)
+    ratio = deform_cnt / float(n)
+    if is_idle or (n >= 4 and ratio > 0.40):
+        reason = (
+            f"idle clip declares {deform_cnt}/{n} deform-role frame(s) ({deform_frames})"
+            if is_idle
+            else f"{deform_cnt}/{n} frames ({ratio:.0%} > 40%) declare deform roles ({deform_frames})"
+        )
+        return [{
+            "level": "fail",
+            "tier": "tier2_contracts",
+            "code": "excessive-deform-role-ratio",
+            "frame": deform_frames[0],
+            "deform_frames": deform_frames,
+            "deform_count": deform_cnt,
+            "frame_count": n,
+            "deform_ratio": round(ratio, 4),
+            "is_idle": is_idle,
+            "message": f"{spec.name!r}: excessive deform-role ratio: {reason}.",
+        }]
+    return []
 
 
 def _resolve_anim_choreo(
@@ -2664,11 +2852,20 @@ def _evaluate_v151_craft_anim_qa(
         shimmer_rate = (fl_cnt + po_cnt) / float(n)
 
         deform_op_ids_by_frame: Dict[str, set[int]] = {}
+        frames_by_id_c = {rf.spec.id: rf for rf in frames}
         if op_table is not None:
             for rec in op_table.ops:
                 ok = str(rec.op_kind or "")
-                if ok in ("deform_clear", "direct_grid") or ":deform" in ok or ok.startswith("deform"):
-                    deform_op_ids_by_frame.setdefault(str(rec.frame_id), set()).add(int(rec.op_id))
+                fid_r = str(rec.frame_id)
+                rf_r = frames_by_id_c.get(fid_r)
+                is_decl_def = rf_r is not None and getattr(rf_r.spec, "role", None) in _DEFORM_FRAME_ROLES
+                if ok.startswith("mold:"):
+                    continue
+                if ok.startswith("polish:"):
+                    if (not is_decl_def) and ok in _POLISH_DEFORM_OP_KINDS:
+                        deform_op_ids_by_frame.setdefault(fid_r, set()).add(int(rec.op_id))
+                elif ok in ("deform_clear", "direct_grid") or ":deform" in ok or ok.startswith("deform"):
+                    deform_op_ids_by_frame.setdefault(fid_r, set()).add(int(rec.op_id))
 
         deform_redraw_frames = 0
         deform_heavy_frames = 0
@@ -2686,28 +2883,20 @@ def _evaluate_v151_craft_anim_qa(
                     if traced_px > 0:
                         frame_has_deform_op = True
                         def_px = max(def_px, traced_px)
-                elif op_table is None and not frame_has_deform_op and rf.spec.patch:
-                    pp = spec.dir / rf.spec.patch
-                    if pp.is_file():
-                        ptxt = pp.read_text(encoding="utf-8", errors="ignore")
-                        has_deform_cmd = any(
-                            (
-                                code_ln == "deform_clear"
-                                or code_ln.startswith("deform_clear ")
-                                or "--deform" in code_ln.split()
-                            )
-                            for raw_ln in ptxt.splitlines()
-                            for code_ln in (raw_ln.split("#", 1)[0].strip(),)
-                            if code_ln
-                        )
-                        if has_deform_cmd:
-                            frame_has_deform_op = True
-                            if lin_r is not None:
-                                def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())
-                            else:
-                                chg = int((nv_grids[idx_f] != nv_grids[idx_f - 1]).sum())
-                                if chg >= int(0.35 * f0_nv_area):
-                                    def_px = int(0.75 * f0_nv_area)
+                elif op_table is None and not frame_has_deform_op and (rf.spec.patch or rf.spec.override_patch):
+                    own_flags = _frame_own_patch_flags(spec, rf)
+                    is_decl_def_f = getattr(rf.spec, "role", None) in _DEFORM_FRAME_ROLES
+                    has_deform_cmd = own_flags["has_raw_deform"] or (
+                        (not is_decl_def_f) and own_flags["has_polish_deform"]
+                    )
+                    if has_deform_cmd:
+                        frame_has_deform_op = True
+                        if lin_r is not None and not is_decl_def_f and spec.mold_spec is None:
+                            def_px = int((nv_masks[idx_f] & (lin_r.lineage_class == LINEAGE_LOCAL_DEFORM)).sum())
+                        else:
+                            chg = int((nv_grids[idx_f] != nv_grids[idx_f - 1]).sum())
+                            if chg >= int(0.35 * f0_nv_area):
+                                def_px = int(0.75 * f0_nv_area)
                 if frame_has_deform_op:
                     deform_redraw_frames += 1
                     if is_idle and def_px >= int(0.70 * f0_nv_area):

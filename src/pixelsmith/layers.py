@@ -36,10 +36,13 @@ from .anatomy import (
     PatchError,
     SpecError,
     _check_rect_box,
+    _DEFORM_FRAME_ROLES,
+    _bp_part_has_transform,
     _d_cell,
     _dilate_mask,
     _distinct_colors,
     _extract_enclosed_holes,
+    _is_deform_role_area_drift_exempt,
     _match_frame,
     _match_holes_exact,
     _r_eff_coords,
@@ -3575,6 +3578,52 @@ def _m2_pair_contact_edges_and_set(
     return edges, hit_p
 
 
+def _m2_part_has_active_deform(
+    st: M2FrameState,
+    lspec: LayersSpec,
+    part_name: str,
+    pdef: Any,
+    *,
+    mold_blueprint: Optional[Any] = None,
+    allow_mold_rigid_rot: bool = False,
+) -> bool:
+    """Return True if visible M2 pixels of `part_name` carry deform, smear, or polish provenance."""
+    if _bp_part_has_transform(mold_blueprint, part_name, allow_rigid_3d_rot=allow_mold_rigid_rot):
+        return True
+    pidx = pdef.index
+    if st.layer_lineage is not None:
+        from .provenance import LINEAGE_LOCAL_DEFORM, LINEAGE_VFX_SMEAR
+
+        for ldef in lspec.vis_layers_desc:
+            ll = st.layer_lineage.get(ldef.id)
+            if ll is None:
+                continue
+            pm = (st.layer_parts[ldef.id] == pidx) & (st.layer_colors[ldef.id] >= 0)
+            if pm.any():
+                cls_vals = ll.lineage_class[pm]
+                if bool(((cls_vals == LINEAGE_LOCAL_DEFORM) | (cls_vals == LINEAGE_VFX_SMEAR)).any()):
+                    return True
+        return False
+
+    has_newly_painted = False
+    has_displaced = False
+    for ldef in lspec.vis_layers_desc:
+        pm = (st.layer_parts[ldef.id] == pidx) & (st.layer_colors[ldef.id] >= 0)
+        if not pm.any():
+            continue
+        pvals = st.layer_prov[ldef.id][pm]
+        if bool((pvals == PROV_NEWLY_PAINTED).any()):
+            has_newly_painted = True
+            break
+        if bool((pvals == PROV_DISPLACED).any()):
+            has_displaced = True
+    if has_newly_painted:
+        return True
+    if has_displaced and not st.rigid.get(part_name, True):
+        return True
+    return False
+
+
 def _eval_m2_frame_core(
     st: M2FrameState,
     lspec: LayersSpec,
@@ -3583,6 +3632,8 @@ def _eval_m2_frame_core(
     is_f0: bool,
     r_def_nodes_by_part: Dict[str, Set[Tuple[str, int, int]]],
     findings: List[Dict[str, Any]],
+    frame_role: Optional[str] = None,
+    mold_blueprint: Optional[Any] = None,
 ) -> None:
     anat = lspec.anatomy_spec
     h, w = st.height, st.width
@@ -3876,6 +3927,19 @@ def _eval_m2_frame_core(
             )
         )
         limit = 1 if udef.topology_mode == "single" else udef.max_components
+        if (
+            not is_f0
+            and frame_role == "breakdown_smear"
+            and _m2_part_has_active_deform(
+                st,
+                lspec,
+                u,
+                udef,
+                mold_blueprint=mold_blueprint,
+                allow_mold_rigid_rot=False,
+            )
+        ):
+            limit = max(limit, 3)
         if n_comp > limit:
             c_pts = [(x, y) for _l, x, y in sorted(u_nodes, key=lambda t: (t[2], t[1]))]
             _warn("topology-change", f"{prefix}: {u!r} has {n_comp} depth-unshielded components (max {limit}).", c_pts)
@@ -3956,6 +4020,8 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
     for idx_f, (fs_obj, st) in enumerate(zip(frames, m2_states)):
         fid = fs_obj.spec.id
         is_f0 = idx_f == 0
+        frame_role = getattr(fs_obj.spec, "role", None)
+        bp_f = getattr(fs_obj, "mold_blueprint", None)
         union_f = _m2_union_masks(st, lspec)
         for pw in st.patch_warnings:
             findings.append(dict(pw))
@@ -4019,7 +4085,20 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                     cred = occ_credit.get(u, 0)
                     eff_af = af + min(cred, max(0, a0 - af)) if af < a0 else af
                     drift = abs(eff_af - a0) / a0
-                    if drift > tol:
+                    if drift > tol and not _is_deform_role_area_drift_exempt(
+                        frame_role,
+                        a0=a0,
+                        af=af,
+                        eff_af=eff_af,
+                        has_active_deform=_m2_part_has_active_deform(
+                            st,
+                            lspec,
+                            u,
+                            udef,
+                            mold_blueprint=bp_f,
+                            allow_mold_rigid_rot=True,
+                        ),
+                    ):
                         pts = [(int(x), int(y)) for y, x in zip(*np.nonzero(mu))]
                         _warn_f("part-area-drift", f"frame ({fid}): {u!r} union area {af}px vs {a0}px at f0 ({drift:.0%} > {tol:.0%}).", pts)
 
@@ -4237,7 +4316,17 @@ def lint_m2_frames(spec: Any, frames: Sequence[Any]) -> List[Dict[str, Any]]:
                         pts_bad = sorted({(x, y) for _l, x, y in bad_nodes}, key=lambda t: (t[1], t[0]))
                         _warn_f("partial-left-behind", f"frame ({fid}): {u!r} detached stationary remnant at {pts_bad[0]}.", pts_bad)
 
-        _eval_m2_frame_core(st, lspec, union_f, fid, is_f0, r_def_nodes_by_part, findings)
+        _eval_m2_frame_core(
+            st,
+            lspec,
+            union_f,
+            fid,
+            is_f0,
+            r_def_nodes_by_part,
+            findings,
+            frame_role=frame_role,
+            mold_blueprint=bp_f,
+        )
 
     return findings
 
