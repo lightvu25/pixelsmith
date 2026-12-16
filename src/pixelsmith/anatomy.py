@@ -66,12 +66,9 @@ def _bp_part_has_transform(
     *,
     allow_rigid_3d_rot: bool,
 ) -> bool:
-    """Return True if a MoldFrameBlueprint warps, smears, or 3D-rotates `part_name`."""
+    """Return True if a MoldFrameBlueprint warps or 3D-rotates `part_name`."""
     if bp is None:
         return False
-    smear_masks = getattr(bp, "smear_masks", None) or {}
-    if part_name in smear_masks and bool(np.any(smear_masks[part_name])):
-        return True
     pts = getattr(bp, "part_transforms", None) or {}
     xf = pts.get(part_name)
     if xf is None:

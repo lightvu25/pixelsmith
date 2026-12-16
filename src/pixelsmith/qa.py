@@ -126,19 +126,83 @@ _POLISH_DEFORM_CMDS = frozenset({
 })
 _POLISH_RECOLOR_CMDS = frozenset({"relight_clusters", "pixel_craft_clean"})
 _POLISH_DEFORM_OP_KINDS = frozenset(f"polish:{c}" for c in _POLISH_DEFORM_CMDS)
+_PATCH_CMD_FLAG_KEYS: Tuple[str, ...] = (
+    "has_polish_deform",
+    "has_polish_recolor",
+    "has_raw_paint",
+    "has_raw_recolor",
+    "has_raw_deform",
+)
 _RE_AT_BODY_ROW = re.compile(r"^[0-9a-zA-Z.~]+$")
+_RE_PATCH_LAYER = re.compile(r"^layer\s+(\S+)(.*)$")
+_RE_PATCH_OWN = re.compile(r"^own\s+([A-Za-z0-9_.\-]+)(.*)$")
+_RE_PATCH_SET = re.compile(r"^set\s+-?\d+\s*,\s*-?\d+\s+(\S)(.*)$")
+_RE_PATCH_FILL = re.compile(r"^fill\s+-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s*,\s*-?\d+\s+(\S)(.*)$")
+_RE_PATCH_REPLACE = re.compile(r"^replace\s+(\S)\s+(\S)(.*)$")
+_RE_PATCH_AT = re.compile(r"^at\s+-?\d+\s*,\s*-?\d+(.*)$")
 
 
-def _scan_patch_cmd_flags(text: str) -> Dict[str, bool]:
-    """Classify patch/override_patch commands cleanly, ignoring comments and `at` grid rows."""
-    flags = {
-        "has_polish_deform": False,
-        "has_polish_recolor": False,
-        "has_raw_paint": False,
-        "has_raw_recolor": False,
-        "has_raw_deform": False,
-    }
+def _spec_ephemeral_targets(spec: AnimSpec) -> Tuple[Set[str], Set[str], Set[Tuple[str, str]]]:
+    """Return `(ephemeral_layers, ephemeral_parts, ephemeral_part_layers)` declared on `spec`."""
+    eph_layers: Set[str] = set()
+    eph_parts: Set[str] = set()
+    eph_part_layers: Set[Tuple[str, str]] = set()
+    anat = getattr(spec, "anatomy_spec", None)
+    if anat is not None:
+        for pname, pdef in anat.parts.items():
+            if getattr(pdef, "ephemeral_vfx", False):
+                eph_parts.add(pname)
+    lspec = getattr(spec, "layers_spec", None)
+    if lspec is not None:
+        for ldef in lspec.layers:
+            lid_low = ldef.id.lower()
+            segs_on_l = [s for s in lspec.segments.values() if s.layer == ldef.id]
+            if ("vfx" in lid_low) or ("smear" in lid_low) or (segs_on_l and all(s.ephemeral_vfx for s in segs_on_l)):
+                eph_layers.add(ldef.id)
+        for sdef in lspec.segments.values():
+            if sdef.ephemeral_vfx:
+                eph_part_layers.add((sdef.part, sdef.layer))
+    return eph_layers, eph_parts, eph_part_layers
+
+
+def _is_ephemeral_cursor(
+    active_layer: Optional[str],
+    active_own: Optional[str],
+    ephemeral_layers: Set[str],
+    ephemeral_parts: Set[str],
+    ephemeral_part_layers: Set[Tuple[str, str]],
+) -> bool:
+    """Match runtime VFX classification in `layers.py`/`anatomy.py` for active `layer`/`own` cursor."""
+    if active_layer is not None:
+        lid_low = active_layer.lower()
+        if ("vfx" in lid_low) or ("smear" in lid_low) or (active_layer in ephemeral_layers):
+            return True
+    if active_own is not None and active_own in ephemeral_parts:
+        return True
+    if active_layer is not None and active_own is not None and (active_own, active_layer) in ephemeral_part_layers:
+        return True
+    return False
+
+
+def _scan_patch_cmd_flags(
+    text: str,
+    *,
+    ephemeral_layers: Optional[Set[str]] = None,
+    ephemeral_parts: Optional[Set[str]] = None,
+    ephemeral_part_layers: Optional[Set[Tuple[str, str]]] = None,
+) -> Dict[str, bool]:
+    """Classify patch/override_patch commands cleanly, ignoring comments, `.` clears, and VFX writes."""
+    flags = {k: False for k in _PATCH_CMD_FLAG_KEYS}
+    eph_l = ephemeral_layers if ephemeral_layers is not None else set()
+    eph_p = ephemeral_parts if ephemeral_parts is not None else set()
+    eph_pl = ephemeral_part_layers if ephemeral_part_layers is not None else set()
+
+    active_layer: Optional[str] = None
+    active_own: Optional[str] = None
     in_at_block = False
+    at_is_deform = False
+    at_is_vfx = False
+
     for raw_ln in text.splitlines():
         code_ln = raw_ln.split("#", 1)[0].strip()
         if not code_ln:
@@ -147,43 +211,96 @@ def _scan_patch_cmd_flags(text: str) -> Dict[str, bool]:
         toks = code_ln.split()
         cmd0 = toks[0]
         if in_at_block and len(toks) == 1 and _RE_AT_BODY_ROW.fullmatch(cmd0):
+            if (not at_is_deform) and (not at_is_vfx) and any(ch not in (".", "~") for ch in cmd0):
+                flags["has_raw_paint"] = True
+                flags["has_raw_recolor"] = True
             continue
-        in_at_block = cmd0 == "at"
+        in_at_block = False
+
+        m_layer = _RE_PATCH_LAYER.match(code_ln)
+        if m_layer:
+            lid_arg = m_layer.group(1)
+            active_layer = None if lid_arg == "-" else lid_arg
+            continue
+        m_own = _RE_PATCH_OWN.match(code_ln)
+        if m_own:
+            pid_arg = m_own.group(1)
+            active_own = None if pid_arg == "-" else pid_arg
+            continue
+
+        cur_is_vfx = _is_ephemeral_cursor(active_layer, active_own, eph_l, eph_p, eph_pl)
+
         if cmd0 in _POLISH_DEFORM_CMDS:
             flags["has_polish_deform"] = True
-        elif cmd0 in _POLISH_RECOLOR_CMDS:
+            continue
+        if cmd0 in _POLISH_RECOLOR_CMDS:
             flags["has_polish_recolor"] = True
-        elif cmd0 == "deform_clear":
+            continue
+        if cmd0 == "deform_clear":
             flags["has_raw_deform"] = True
-        elif cmd0 in ("set", "fill", "at"):
-            if "--deform" in toks[1:]:
+            continue
+
+        m_set = _RE_PATCH_SET.match(code_ln)
+        if m_set:
+            ch_t, rest_t = m_set.group(1), m_set.group(2)
+            if ch_t == "." or cur_is_vfx:
+                continue
+            if "--deform" in rest_t.split():
                 flags["has_raw_deform"] = True
             else:
                 flags["has_raw_paint"] = True
                 flags["has_raw_recolor"] = True
-        elif cmd0 == "replace":
-            flags["has_raw_recolor"] = True
-        elif cmd0 == "copy":
+            continue
+
+        m_fill = _RE_PATCH_FILL.match(code_ln)
+        if m_fill:
+            ch_t, rest_t = m_fill.group(1), m_fill.group(2)
+            if ch_t == "." or cur_is_vfx:
+                continue
+            if "--deform" in rest_t.split():
+                flags["has_raw_deform"] = True
+            else:
+                flags["has_raw_paint"] = True
+                flags["has_raw_recolor"] = True
+            continue
+
+        m_rep = _RE_PATCH_REPLACE.match(code_ln)
+        if m_rep:
+            cb_t = m_rep.group(2)
+            if cb_t != ".":
+                flags["has_raw_recolor"] = True
+            continue
+
+        m_at = _RE_PATCH_AT.match(code_ln)
+        if m_at:
+            in_at_block = True
+            at_is_vfx = cur_is_vfx
+            at_is_deform = ("--deform" in m_at.group(1).split()) and (not cur_is_vfx)
+            if at_is_deform:
+                flags["has_raw_deform"] = True
+            continue
+
+        if cmd0 == "copy" and not cur_is_vfx:
             flags["has_raw_paint"] = True
     return flags
 
 
 def _frame_own_patch_flags(spec: AnimSpec, rf: ResolvedFrame) -> Dict[str, bool]:
     """Scan only `rf`'s own `patch` and `override_patch` files (no ancestor propagation)."""
-    merged = {
-        "has_polish_deform": False,
-        "has_polish_recolor": False,
-        "has_raw_paint": False,
-        "has_raw_recolor": False,
-        "has_raw_deform": False,
-    }
+    merged = {k: False for k in _PATCH_CMD_FLAG_KEYS}
+    eph_l, eph_p, eph_pl = _spec_ephemeral_targets(spec)
     for rel in (rf.spec.patch, rf.spec.override_patch):
         if not rel:
             continue
         p = spec.dir / rel
         if not p.is_file():
             continue
-        f_sub = _scan_patch_cmd_flags(p.read_text(encoding="utf-8", errors="ignore"))
+        f_sub = _scan_patch_cmd_flags(
+            p.read_text(encoding="utf-8", errors="ignore"),
+            ephemeral_layers=eph_l,
+            ephemeral_parts=eph_p,
+            ephemeral_part_layers=eph_pl,
+        )
         for k, v in f_sub.items():
             if v:
                 merged[k] = True
@@ -197,13 +314,7 @@ def _frame_chain_patch_flags(
     f0_id: str,
 ) -> Dict[str, bool]:
     """Aggregate patch/override_patch command flags along `rf`'s non-master base chain."""
-    merged = {
-        "has_polish_deform": False,
-        "has_polish_recolor": False,
-        "has_raw_paint": False,
-        "has_raw_recolor": False,
-        "has_raw_deform": False,
-    }
+    merged = {k: False for k in _PATCH_CMD_FLAG_KEYS}
     visited: Set[str] = set()
     cur: Optional[ResolvedFrame] = rf
     while cur is not None and cur.spec.id not in visited:

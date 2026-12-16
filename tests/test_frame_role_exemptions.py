@@ -746,3 +746,121 @@ def test_excessive_deform_role_ratio_blocks_qa_gaming(tmp_path: Path):
     fr_30, ops_30 = resolve_frames_with_trace(sp_30)
     rep_30 = evaluate_anim_qa(sp_30, fr_30, visual_plan=vp_30, op_table=ops_30)
     assert not any(f.get("code") == "excessive-deform-role-ratio" for f in rep_30["findings"])
+
+
+# ---------------------------------------------------------------------------
+# 5. Review Fix Round 1 regressions: Condition C5 clear/VFX parity & smear_masks rigid check
+# ---------------------------------------------------------------------------
+
+
+def test_condition_c5_polish_with_transparent_clears_and_vfx_at_parity(tmp_path: Path):
+    """Condition C5 parity holds when a Polish frame combines `.` clears & VFX-layer `at`/`fill` with `relight_clusters`."""
+    f4_raw = "\n".join([
+        "layer body",
+        "fill 2,2,2,2 .",
+        "set 3,3 .",
+        "replace 6 .",
+        "layer vfx_fx",
+        "own vfx",
+        "at 57,36",
+        "55",
+        "55",
+        "fill 57,39,2,1 7",
+    ]) + "\n"
+    f4_ov = "\n".join([
+        "relight_clusters torso strength 0.8 light_dir top-left ramp 2,3,4",
+        "pixel_craft_clean all",
+    ]) + "\n"
+
+    sp_p, vp = _make_10f_m2_ws(
+        tmp_path / "ws_c5_vfx_clear",
+        name="knight_attack",
+        style="smooth",
+        frame_roles={
+            "f0": "neutral",
+            "f3": "anticipation",
+            "f4": "breakdown_smear",
+            "f5": "impact_squash",
+            "f9": "recovery",
+        },
+        raw_patches={"f4": f4_raw},
+        override_patches={"f4": f4_ov},
+        with_mold=True,
+    )
+    sp = load_spec(str(sp_p), workspace_root=str(tmp_path / "ws_c5_vfx_clear"))
+    frames, ops = resolve_frames_with_trace(sp)
+
+    rep_with_ops = evaluate_anim_qa(sp, frames, visual_plan=vp, op_table=ops)
+    rep_no_ops = evaluate_anim_qa(sp, frames, visual_plan=vp, op_table=None)
+
+    for label, rep in (("op_table=ops", rep_with_ops), ("op_table=None", rep_no_ops)):
+        pca = [f for f in rep["findings"] if f.get("code") == "pixel-conservation-anomaly"]
+        assert not pca, f"{label} falsely emitted pixel-conservation-anomaly: {pca}"
+    assert rep_with_ops["tier1_invariants"]["state"] == rep_no_ops["tier1_invariants"]["state"]
+    assert rep_with_ops["tier2_contracts"]["state"] == rep_no_ops["tier2_contracts"]["state"]
+    assert rep_with_ops["tier3_heuristics"]["state"] == rep_no_ops["tier3_heuristics"]["state"]
+    assert sorted(f["code"] for f in rep_with_ops["findings"]) == sorted(f["code"] for f in rep_no_ops["findings"])
+
+
+def test_rigid_translating_part_with_smear_mask_not_exempted_from_topology_change(tmp_path: Path):
+    """Purely translating rigid part with auto-populated `bp.smear_masks[part]` MUST still fail `topology-change`."""
+    from pixelsmith.mold import MoldFrameBlueprint
+
+    # M2 + mold.json: sword translates rigidly by (4, 0) on f4 (|vel| >= 2 populates bp.smear_masks["sword"])
+    # and is split in two without limb_smear / --deform / MLS warp.
+    f4_split_patch = "layer fg_weapon\nfill 52,40,2,4 .\n"
+    ws_m2 = tmp_path / "ws_rigid_smear_m2"
+    sp_p, _vp = _make_10f_m2_ws(
+        ws_m2,
+        name="knight_attack",
+        style="smooth",
+        frame_roles={"f0": "neutral", "f3": "anticipation", "f4": "breakdown_smear", "f5": "impact_squash", "f9": "recovery"},
+        raw_patches={"f4": f4_split_patch},
+        with_mold=True,
+    )
+    mold_raw = json.loads((ws_m2 / "mold.json").read_text(encoding="utf-8"))
+    mold_raw["keyframes"]["f3"] = {"role": "anticipation", "bones": {"sword": {"roll_deg": 0.0, "dx": -2.0, "dy": 0.0}}}
+    mold_raw["keyframes"]["f4"] = {"role": "breakdown_smear", "bones": {"sword": {"roll_deg": 0.0, "dx": 4.0, "dy": 0.0}}}
+    (ws_m2 / "mold.json").write_text(json.dumps(mold_raw, indent=2), encoding="utf-8")
+
+    sp = load_spec(str(sp_p), workspace_root=str(ws_m2))
+    frames, _ops = resolve_frames_with_trace(sp)
+    rf4 = next(f for f in frames if f.spec.id == "f4")
+    assert rf4.mold_blueprint is not None
+    assert "sword" in rf4.mold_blueprint.smear_masks and bool(np.any(rf4.mold_blueprint.smear_masks["sword"]))
+
+    m2_topo = [
+        f for f in lint_m2_frames(sp, frames)
+        if f.get("frame") == "f4" and f.get("code") == "topology-change" and "'sword'" in f.get("message", "")
+    ]
+    assert m2_topo, "purely rigid translating sword with bp.smear_masks must NOT be exempted from topology-change"
+
+    # M1 parity: purely translating sword + non-empty MoldFrameBlueprint.smear_masks["sword"] STILL fails topology-change
+    sp_m1_p = _make_m1_ws(
+        tmp_path / "ws_rigid_smear_m1",
+        frames=[
+            {"id": "f0", "base": "master", "kind": "key", "role": "neutral"},
+            {"id": "f1", "base": "f0", "patch": "f1.patch", "kind": "key", "role": "breakdown_smear"},
+        ],
+        patches={"f1.patch": "move_part sword by 4,0 --self-only --over\nfill 30,17,2,4 .\n"},
+    )
+    sp_m1 = load_spec(str(sp_m1_p), workspace_root=str(tmp_path / "ws_rigid_smear_m1"))
+    fr_m1, _ = resolve_frames_with_trace(sp_m1)
+    fr_m1[1].mold_blueprint = MoldFrameBlueprint(
+        frame_id="f1",
+        role="breakdown_smear",
+        landmarks_2d={},
+        landmarks_3d={},
+        spine_curve_2d=[],
+        spine_flex_deg=0.0,
+        layer_z_override={},
+        part_transforms={"sword": {"kind": "rigid_prop", "part": "sword", "translate_xy": [4.0, 0.0]}},
+        part_velocities_2d={"sword": (4.0, 0.0)},
+        smear_masks={"sword": np.ones((40, 40), dtype=bool)},
+        analytic_normals=None,
+    )
+    m1_topo = [
+        f for f in lint_anatomy_frames(sp_m1, fr_m1)
+        if f.get("frame") == "f1" and f.get("code") == "topology-change" and "'sword'" in f.get("message", "")
+    ]
+    assert m1_topo, "M1 purely rigid sword with bp.smear_masks must NOT be exempted from topology-change"
