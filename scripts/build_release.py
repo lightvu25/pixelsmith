@@ -54,6 +54,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.layers",
     "pixelsmith.lint",
     "pixelsmith.masks",
+    "pixelsmith.mold",
     "pixelsmith.motion_ops",
     "pixelsmith.motion_plan",
     "pixelsmith.normal_map",
