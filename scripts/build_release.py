@@ -40,6 +40,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.anim",
     "pixelsmith.animlint",
     "pixelsmith.aseprite_io",
+    "pixelsmith.blender_bridge",
     "pixelsmith.brief",
     "pixelsmith.choreo",
     "pixelsmith.clean",
