@@ -30,6 +30,7 @@ from .anatomy import (
 from .anim import DEFAULT_CHECKS, STYLE_CHECKS, AnimSpec, ResolvedFrame
 from .animlint import lint_animation
 from .grid import Grid
+from .ground import evaluate_ground_plane
 from .layers import LayersSpec, check_layers_f0, compute_composite_stack
 from .lint import lint_grid
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
@@ -69,6 +70,7 @@ _TIER1_CODES = {
     "empty-sprite",
     "empty-composite",
     "deform-hole-created",
+    "locked-body-layer-mutated",
 }
 
 _TIER2_CODES = {
@@ -113,6 +115,8 @@ _TIER2_CODES = {
     "static-detail-drift",
     "frozen-torso-in-active-motion",
     "single-limb-only-motion",
+    "ground-plane-penetration",
+    "suite-ground-plane-mismatch",
 }
 
 
@@ -984,6 +988,8 @@ def evaluate_anim_qa(
 
     legacy_rep = lint_animation(spec, list(frames))
     for f in legacy_rep["findings"]:
+        if f.get("code") == "ground-plane-penetration":
+            continue  # Replaced by canonical Tier-2 ground.evaluate_ground_plane below (zero duplicates)
         if f.get("code") == "new-orphans" and f.get("frame") in by_fid:
             rf_o = by_fid[f["frame"]]
             lin_o = _frame_composite_lineage(rf_o)
@@ -1008,6 +1014,9 @@ def evaluate_anim_qa(
             if not unexempted_new:
                 continue
         findings.append(_classify_legacy_finding(f))
+
+    resolved_ground_y, gp_findings = evaluate_ground_plane(spec, frames)
+    findings.extend(gp_findings)
 
     _, f0_cl_metrics = check_cluster_and_silhouette(g0, visual_plan, frame_id=f0.spec.id)
     base_lone_ratio = float(f0_cl_metrics["lone_ratio"])
@@ -1468,6 +1477,7 @@ def evaluate_anim_qa(
         tier4_record=tier4,
         metrics={
             "frames": len(frames),
+            "ground_y": resolved_ground_y,
             "legacy_metrics": legacy_rep.get("metrics", {}),
             "master_clusters": f0_cl_metrics,
             "repair_scope": repair_report["history_entry"] if repair_report else None,

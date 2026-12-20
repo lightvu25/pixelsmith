@@ -307,11 +307,19 @@ def build_showcase(
 
     spec_paths = _discover_spec_paths(targets, w_root)
 
+    from .ground import evaluate_suite_ground_parity, is_fixed_floor_enforced, resolve_ground_y
+
     loaded_clips: List[Tuple[Any, List[Any], List[np.ndarray], Optional[List[np.ndarray]]]] = []
+    ground_y_by_clip: Dict[str, Optional[int]] = {}
+    clip_ground_map: Dict[str, Tuple[bool, Optional[int]]] = {}
     max_w, max_h = 0, 0
     for sp in spec_paths:
         spec = load_spec(str(sp), workspace_root=str(w_root))
         rfs = resolve_frames_with_trace(spec)[0] if normal_side_by_side else resolve_frames(spec)
+        gy = resolve_ground_y(spec, rfs)
+        clip_key = spec.name if spec.name not in ground_y_by_clip else f"{spec.name}_{len(ground_y_by_clip)}"
+        ground_y_by_clip[clip_key] = gy
+        clip_ground_map[clip_key] = (is_fixed_floor_enforced(spec), gy)
         diff_list = [np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8) for rf in rfs]
         norm_list = (
             [_frame_normal_rgba(spec, rf, i) for i, rf in enumerate(rfs)]
@@ -321,6 +329,7 @@ def build_showcase(
         max_w = max(max_w, rfs[0].grid.width)
         max_h = max(max_h, rfs[0].grid.height)
         loaded_clips.append((spec, rfs, diff_list, norm_list))
+    suite_ground_ok = len(evaluate_suite_ground_parity(clip_ground_map)) == 0
 
     # Compact HUD layout so sprite occupies central HUD-free band (y=18%..82%) on Frame 0 even for 16x16 sprites!
     pad_x = 12
@@ -421,6 +430,8 @@ def build_showcase(
         "scale": sc,
         "bg_rgb": [int(bg_rgb[0]), int(bg_rgb[1]), int(bg_rgb[2])],
         "normal_side_by_side": bool(normal_side_by_side),
+        "ground_y_by_clip": ground_y_by_clip,
+        "suite_ground_ok": suite_ground_ok,
         "gif": str(out_p / f"{stem}.gif"),
         "contact": str(out_p / f"{stem}_contact.png"),
     }

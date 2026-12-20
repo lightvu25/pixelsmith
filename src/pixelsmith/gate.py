@@ -19,6 +19,7 @@ from .anatomy import (
     LockError,
     SpecError,
     _longest_workspace_prefix,
+    _walk_contained_dir,
     check_anatomy_f0,
     check_no_approval_keys,
     establish_trusted_workspace_root,
@@ -39,6 +40,7 @@ from .anim import (
 from .choreo import evaluate_choreo_qa, load_choreography
 from .export_layers import verify_standalone_manifest
 from .grid import GridError, load_grid
+from .ground import evaluate_suite_ground_parity, is_fixed_floor_enforced
 from .layers import check_layers_f0, load_layers
 from .normal_map import verify_normal_map_parity
 from .output_package import verify_output_package
@@ -136,6 +138,56 @@ def _establish_root_with_standalone_fallback(
         return entry_abs.parent.resolve(strict=True), True
 
 
+def _discover_character_dir_anim_specs(
+    char_dir: Path,
+    w_root: Optional[Path] = None,
+) -> List[Path]:
+    """Discover `anims/*/spec.json` under `char_dir`, rejecting symlinks/junctions."""
+    anims_dir = char_dir / "anims"
+    if is_symlink_or_junction(anims_dir):
+        raise SpecError(
+            f"path-escapes-trusted-root: symlink/junction {anims_dir}",
+            code="path-escapes-trusted-root",
+        )
+    if not anims_dir.exists() or not anims_dir.is_dir():
+        return []
+    if w_root is not None:
+        _verify_contained_dir(anims_dir, char_dir, w_root)
+    found: List[Path] = []
+    for child in sorted(anims_dir.iterdir(), key=lambda p: p.name.lower()):
+        if is_symlink_or_junction(child):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction {child}",
+                code="path-escapes-trusted-root",
+            )
+        if not child.is_dir():
+            continue
+        cand = child / "spec.json"
+        if is_symlink_or_junction(cand):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction {cand}",
+                code="path-escapes-trusted-root",
+            )
+        if cand.is_file():
+            if w_root is not None:
+                res_sp, _ = verify_entry_contained(cand, w_root, err_cls=SpecError)
+                found.append(res_sp)
+            else:
+                found.append(cand)
+    return found
+
+
+def _verify_contained_entry_dir(dir_path: Path, w_root: Path) -> Path:
+    abs_dir = Path(os.path.abspath(dir_path))
+    if is_symlink_or_junction(abs_dir):
+        raise SpecError(
+            f"path-escapes-trusted-root: symlink/junction {abs_dir}",
+            code="path-escapes-trusted-root",
+        )
+    p0 = _longest_workspace_prefix(abs_dir, w_root, SpecError)
+    return _walk_contained_dir(abs_dir, p0, w_root, w_root, SpecError)
+
+
 def _resolve_target_entry(target_path: str | Path) -> Path:
     raw = Path(target_path)
     if is_symlink_or_junction(raw):
@@ -155,8 +207,10 @@ def _resolve_target_entry(target_path: str | Path) -> Path:
                 )
             if cand.is_file():
                 return cand
+        if _discover_character_dir_anim_specs(raw):
+            return raw
         raise SpecError(
-            f"missing-referenced-file: no work_order.json, spec.json, scene.json, or visual_plan.json in {raw}",
+            f"missing-referenced-file: no work_order.json, spec.json, scene.json, visual_plan.json, or anims/*/spec.json in {raw}",
             code="missing-referenced-file",
         )
     return raw
@@ -411,6 +465,8 @@ def _evaluate_animation_target(
     expected_normal_maps: bool = False,
     deliverable_id: Optional[str] = None,
     deliverable_kind: str = "animation",
+    ground_info_out: Optional[Dict[str, Tuple[bool, Optional[int]]]] = None,
+    ground_info_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     codes: List[str] = []
     tier3_warnings: List[str] = []
@@ -532,6 +588,11 @@ def _evaluate_animation_target(
             motion_ctx=motion_ctx,
             choreo=choreo_obj,
         )
+        if ground_info_out is not None:
+            ground_info_out[ground_info_key or did] = (
+                is_fixed_floor_enforced(spec),
+                qa_rep.get("metrics", {}).get("ground_y"),
+            )
         t1_state, t2_state, t3_state = _merge_qa_report(
             qa_rep,
             t1_state=t1_state,
@@ -850,6 +911,118 @@ def _evaluate_scene_target(
     )
 
 
+def _evaluate_character_suite_target(
+    char_dir: Path,
+    w_root: Path,
+    *,
+    anim_specs: Sequence[Path],
+    profile: str,
+    build_missing: bool,
+    require_human_acceptance: bool,
+    visual_plan_path: Optional[Path] = None,
+    deliverable_id: Optional[str] = None,
+    deliverable_kind: str = "character_suite",
+) -> Dict[str, Any]:
+    """Evaluate all `anims/*/spec.json` clips in `<character_dir>` and enforce suite-wide `ground_y` parity."""
+    vp_obj = None
+    if visual_plan_path is not None:
+        vp_obj = load_visual_plan(visual_plan_path, workspace_root=str(w_root))
+    did = deliverable_id or (
+        str((vp_obj.get("intent") or {}).get("subject") or char_dir.name)
+        if isinstance(vp_obj, dict)
+        else char_dir.name
+    )
+
+    sub_reports: List[Dict[str, Any]] = []
+    agg_codes: List[str] = []
+    agg_t3: List[str] = []
+    agg_msgs: List[str] = []
+    clip_ground_map: Dict[str, Tuple[bool, Optional[int]]] = {}
+
+    for sp in anim_specs:
+        clip_name = sp.parent.name
+        gkey = clip_name if clip_name not in clip_ground_map else f"{clip_name}_{len(clip_ground_map)}"
+        clip_vp = sp.parent / "visual_plan.json"
+        if is_symlink_or_junction(clip_vp):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction {clip_vp}",
+                code="path-escapes-trusted-root",
+            )
+        eff_vp_override = None if clip_vp.is_file() else visual_plan_path
+        try:
+            sub_reports.append(
+                _evaluate_animation_target(
+                    sp,
+                    w_root,
+                    profile=profile,
+                    build_missing=build_missing,
+                    require_human_acceptance=require_human_acceptance,
+                    visual_plan_override=eff_vp_override,
+                    deliverable_id=f"{did}:{clip_name}",
+                    deliverable_kind=deliverable_kind,
+                    ground_info_out=clip_ground_map,
+                    ground_info_key=gkey,
+                )
+            )
+        except (SpecError, GridError) as exc:
+            _reraises_security_error(exc)
+            ecode = _exc_code(exc)
+            sub_reports.append(
+                _make_deliverable_record(
+                    did=f"{did}:{clip_name}",
+                    kind=deliverable_kind,
+                    path=sp,
+                    passed=False,
+                    t1_state="FAIL",
+                    t2_state="FAIL" if ecode == "production-frame-floor-unmet" else "INDETERMINATE",
+                    t3_state="PASS",
+                    t4_state="PENDING_HUMAN_REVIEW",
+                    codes=[ecode],
+                    tier3_warnings=[],
+                    messages=[str(exc)],
+                    build_performed=False,
+                    manifest_verified=False,
+                )
+            )
+
+    t1 = _worst_state([r["tier1_state"] for r in sub_reports], _T12_SEVERITY)
+    t2 = _worst_state([r["tier2_state"] for r in sub_reports], _T12_SEVERITY)
+    t3 = _worst_state([r["tier3_state"] for r in sub_reports], _T3_SEVERITY)
+    t4 = _worst_state([r["tier4_state"] for r in sub_reports], _T4_SEVERITY, default="PENDING_HUMAN_REVIEW")
+    for r in sub_reports:
+        for c in r["codes"]:
+            _append_unique(agg_codes, c)
+        for w in r["tier3_warnings"]:
+            _append_unique(agg_t3, w)
+        for m in r["messages"]:
+            _append_unique(agg_msgs, m)
+
+    parity_findings = evaluate_suite_ground_parity(clip_ground_map)
+    for pf in parity_findings:
+        t2 = _worst_state([t2, "FAIL"], _T12_SEVERITY)
+        _append_unique(agg_codes, str(pf["code"]))
+        _append_unique(agg_msgs, str(pf["message"]))
+
+    man_vals = [r["manifest_verified"] for r in sub_reports if r["manifest_verified"] is not None]
+    man_ver: Optional[bool] = all(man_vals) if man_vals else None
+    passed = bool(sub_reports) and all(r["passed"] for r in sub_reports) and (not parity_findings)
+    return _make_deliverable_record(
+        did=did,
+        kind=deliverable_kind,
+        path=char_dir,
+        passed=passed,
+        t1_state=t1,
+        t2_state=t2,
+        t3_state=t3,
+        t4_state=t4,
+        codes=agg_codes,
+        tier3_warnings=agg_t3,
+        messages=agg_msgs,
+        build_performed=any(r["build_performed"] for r in sub_reports),
+        manifest_verified=man_ver,
+    )
+
+
 def _evaluate_static_visual_plan_target(
     vp_path: Path,
     w_root: Path,
@@ -864,7 +1037,7 @@ def _evaluate_static_visual_plan_target(
     vp_obj = load_visual_plan(res_vp, workspace_root=str(w_root))
     vp_dir = res_vp.parent
 
-    # Dispatch if directory actually hosts a scene.json or spec.json
+    # Dispatch if directory actually hosts a scene.json, spec.json, or anims/*/spec.json suite
     if (vp_dir / "scene.json").is_file() and deliverable_kind == "visual_plan":
         return _evaluate_scene_target(
             vp_dir / "scene.json",
@@ -885,6 +1058,20 @@ def _evaluate_static_visual_plan_target(
             visual_plan_override=res_vp,
             deliverable_id=deliverable_id,
         )
+    if deliverable_kind == "visual_plan":
+        suite_specs = _discover_character_dir_anim_specs(vp_dir, w_root)
+        if suite_specs:
+            return _evaluate_character_suite_target(
+                vp_dir,
+                w_root,
+                anim_specs=suite_specs,
+                profile=profile,
+                build_missing=build_missing,
+                require_human_acceptance=require_human_acceptance,
+                visual_plan_path=res_vp,
+                deliverable_id=deliverable_id,
+                deliverable_kind="character_suite",
+            )
 
     codes: List[str] = []
     tier3_warnings: List[str] = []
@@ -1114,6 +1301,7 @@ def _evaluate_work_order(
                 agg_codes: List[str] = []
                 agg_t3: List[str] = []
                 agg_msgs: List[str] = []
+                clip_ground_map: Dict[str, Tuple[bool, Optional[int]]] = {}
                 for anim_name in d["animations"]:
                     validate_rel_posix_syntax(anim_name, max_leading_up=0, err_cls=SpecError)
                     cand = anims_dir / anim_name / "spec.json"
@@ -1138,6 +1326,8 @@ def _evaluate_work_order(
                             expected_normal_maps=bool(d.get("normal_maps", False)),
                             deliverable_id=f"{did}:{anim_name}",
                             deliverable_kind=kind,
+                            ground_info_out=clip_ground_map,
+                            ground_info_key=anim_name,
                         )
                     )
 
@@ -1152,9 +1342,19 @@ def _evaluate_work_order(
                         _append_unique(agg_t3, w)
                     for m in r["messages"]:
                         _append_unique(agg_msgs, m)
+                parity_findings = evaluate_suite_ground_parity(clip_ground_map)
+                for pf in parity_findings:
+                    t2 = _worst_state([t2, "FAIL"], _T12_SEVERITY)
+                    _append_unique(agg_codes, str(pf["code"]))
+                    _append_unique(agg_msgs, str(pf["message"]))
                 man_vals = [r["manifest_verified"] for r in sub_reports if r["manifest_verified"] is not None]
                 man_ver: Optional[bool] = all(man_vals) if man_vals else None
-                passed = bool(sub_reports) and all(r["passed"] for r in sub_reports) and ("missing-animation-spec" not in agg_codes)
+                passed = (
+                    bool(sub_reports)
+                    and all(r["passed"] for r in sub_reports)
+                    and ("missing-animation-spec" not in agg_codes)
+                    and (not parity_findings)
+                )
                 results.append(
                     _make_deliverable_record(
                         did=did,
@@ -1377,8 +1577,9 @@ def _discover_showcase_gifs(
     extra_roots: Sequence[Path] = (),
 ) -> List[Path]:
     """Discover `showcase.gif` / `*_showcase.gif` strictly within `w_root` (no symlinks/junctions)."""
-    roots: List[Path] = [res_entry.parent]
-    p1 = res_entry.parent
+    entry_base = res_entry if res_entry.is_dir() else res_entry.parent
+    roots: List[Path] = [entry_base]
+    p1 = entry_base
     if p1.parent.name == "anims":
         proj_cand = p1.parent.parent
         if proj_cand.is_relative_to(w_root):
@@ -1473,34 +1674,26 @@ def run_gate(
     """Run the unified read-only-by-default Definition-of-Done gate across a target."""
     prof = _normalize_profile(profile)
     entry_file = _resolve_target_entry(target_path)
-    w_root, is_standalone = _establish_root_with_standalone_fallback(entry_file, workspace_root)
-    res_entry, _ = verify_entry_contained(entry_file, w_root, err_cls=SpecError)
 
     validated_report_out: Optional[Path] = None
-    if report_out is not None:
-        validated_report_out = _validate_writable_report_path(report_out, w_root)
-
-    raw_entry, res_entry = _read_json_contained(res_entry, w_root)
-    if not isinstance(raw_entry, dict):
-        raise SpecError(f"{res_entry}: gate target must be a JSON object", code="invalid-field-type")
-
-    schema = raw_entry.get("schema")
-    if schema == WORK_ORDER_SCHEMA:
-        target_kind = "work_order"
-        deliverables = _evaluate_work_order(
-            res_entry,
-            w_root,
-            profile=prof,
-            build_missing=bool(build_missing),
-            require_human_acceptance=bool(require_human_acceptance),
-        )
-    elif schema == SCENE_SCHEMA:
-        target_kind = "scene"
+    if entry_file.is_dir():
+        w_root, is_standalone = _establish_root_with_standalone_fallback(entry_file / "anims", workspace_root)
+        res_entry = _verify_contained_entry_dir(entry_file, w_root)
+        if report_out is not None:
+            validated_report_out = _validate_writable_report_path(report_out, w_root)
+        suite_specs = _discover_character_dir_anim_specs(res_entry, w_root)
+        if not suite_specs:
+            raise SpecError(
+                f"missing-referenced-file: no anims/*/spec.json found in {res_entry}",
+                code="missing-referenced-file",
+            )
+        target_kind = "character_suite"
         try:
             deliverables = [
-                _evaluate_scene_target(
+                _evaluate_character_suite_target(
                     res_entry,
                     w_root,
+                    anim_specs=suite_specs,
                     profile=prof,
                     build_missing=bool(build_missing),
                     require_human_acceptance=bool(require_human_acceptance),
@@ -1510,8 +1703,8 @@ def run_gate(
             _reraises_security_error(exc)
             deliverables = [
                 _make_deliverable_record(
-                    did=str(raw_entry.get("name", res_entry.stem)),
-                    kind="scene",
+                    did=res_entry.name,
+                    kind="character_suite",
                     path=res_entry,
                     passed=False,
                     t1_state="FAIL",
@@ -1519,70 +1712,6 @@ def run_gate(
                     t3_state="PASS",
                     t4_state="PENDING_HUMAN_REVIEW",
                     codes=[_exc_code(exc)],
-                    tier3_warnings=[],
-                    messages=[str(exc)],
-                    build_performed=False,
-                    manifest_verified=False,
-                )
-            ]
-    elif schema == VISUAL_PLAN_SCHEMA:
-        target_kind = "visual_plan"
-        try:
-            deliverables = [
-                _evaluate_static_visual_plan_target(
-                    res_entry,
-                    w_root,
-                    profile=prof,
-                    build_missing=bool(build_missing),
-                    require_human_acceptance=bool(require_human_acceptance),
-                )
-            ]
-        except (SpecError, GridError) as exc:
-            _reraises_security_error(exc)
-            deliverables = [
-                _make_deliverable_record(
-                    did=res_entry.parent.name,
-                    kind="visual_plan",
-                    path=res_entry,
-                    passed=False,
-                    t1_state="FAIL",
-                    t2_state="INDETERMINATE",
-                    t3_state="PASS",
-                    t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[_exc_code(exc)],
-                    tier3_warnings=[],
-                    messages=[str(exc)],
-                    build_performed=False,
-                    manifest_verified=None,
-                )
-            ]
-    elif "frames" in raw_entry and "master" in raw_entry and "name" in raw_entry:
-        target_kind = "animation"
-        try:
-            deliverables = [
-                _evaluate_animation_target(
-                    res_entry,
-                    w_root,
-                    profile=prof,
-                    build_missing=bool(build_missing),
-                    require_human_acceptance=bool(require_human_acceptance),
-                    is_standalone=is_standalone,
-                )
-            ]
-        except (SpecError, GridError) as exc:
-            _reraises_security_error(exc)
-            ecode = _exc_code(exc)
-            deliverables = [
-                _make_deliverable_record(
-                    did=str(raw_entry.get("name", res_entry.stem)),
-                    kind="animation",
-                    path=res_entry,
-                    passed=False,
-                    t1_state="FAIL",
-                    t2_state="FAIL" if ecode == "production-frame-floor-unmet" else "INDETERMINATE",
-                    t3_state="PASS",
-                    t4_state="PENDING_HUMAN_REVIEW",
-                    codes=[ecode],
                     tier3_warnings=[],
                     messages=[str(exc)],
                     build_performed=False,
@@ -1590,10 +1719,128 @@ def run_gate(
                 )
             ]
     else:
-        raise SpecError(
-            f"unsupported gate target schema {schema!r} in {res_entry.name}",
-            code="invalid-spec-field",
-        )
+        w_root, is_standalone = _establish_root_with_standalone_fallback(entry_file, workspace_root)
+        res_entry, _ = verify_entry_contained(entry_file, w_root, err_cls=SpecError)
+
+        if report_out is not None:
+            validated_report_out = _validate_writable_report_path(report_out, w_root)
+
+        raw_entry, res_entry = _read_json_contained(res_entry, w_root)
+        if not isinstance(raw_entry, dict):
+            raise SpecError(f"{res_entry}: gate target must be a JSON object", code="invalid-field-type")
+
+        schema = raw_entry.get("schema")
+        if schema == WORK_ORDER_SCHEMA:
+            target_kind = "work_order"
+            deliverables = _evaluate_work_order(
+                res_entry,
+                w_root,
+                profile=prof,
+                build_missing=bool(build_missing),
+                require_human_acceptance=bool(require_human_acceptance),
+            )
+        elif schema == SCENE_SCHEMA:
+            target_kind = "scene"
+            try:
+                deliverables = [
+                    _evaluate_scene_target(
+                        res_entry,
+                        w_root,
+                        profile=prof,
+                        build_missing=bool(build_missing),
+                        require_human_acceptance=bool(require_human_acceptance),
+                    )
+                ]
+            except (SpecError, GridError) as exc:
+                _reraises_security_error(exc)
+                deliverables = [
+                    _make_deliverable_record(
+                        did=str(raw_entry.get("name", res_entry.stem)),
+                        kind="scene",
+                        path=res_entry,
+                        passed=False,
+                        t1_state="FAIL",
+                        t2_state="INDETERMINATE",
+                        t3_state="PASS",
+                        t4_state="PENDING_HUMAN_REVIEW",
+                        codes=[_exc_code(exc)],
+                        tier3_warnings=[],
+                        messages=[str(exc)],
+                        build_performed=False,
+                        manifest_verified=False,
+                    )
+                ]
+        elif schema == VISUAL_PLAN_SCHEMA:
+            target_kind = "visual_plan"
+            try:
+                deliverables = [
+                    _evaluate_static_visual_plan_target(
+                        res_entry,
+                        w_root,
+                        profile=prof,
+                        build_missing=bool(build_missing),
+                        require_human_acceptance=bool(require_human_acceptance),
+                    )
+                ]
+                if deliverables and deliverables[0].get("kind") == "character_suite":
+                    target_kind = "character_suite"
+            except (SpecError, GridError) as exc:
+                _reraises_security_error(exc)
+                deliverables = [
+                    _make_deliverable_record(
+                        did=res_entry.parent.name,
+                        kind="visual_plan",
+                        path=res_entry,
+                        passed=False,
+                        t1_state="FAIL",
+                        t2_state="INDETERMINATE",
+                        t3_state="PASS",
+                        t4_state="PENDING_HUMAN_REVIEW",
+                        codes=[_exc_code(exc)],
+                        tier3_warnings=[],
+                        messages=[str(exc)],
+                        build_performed=False,
+                        manifest_verified=None,
+                    )
+                ]
+        elif "frames" in raw_entry and "master" in raw_entry and "name" in raw_entry:
+            target_kind = "animation"
+            try:
+                deliverables = [
+                    _evaluate_animation_target(
+                        res_entry,
+                        w_root,
+                        profile=prof,
+                        build_missing=bool(build_missing),
+                        require_human_acceptance=bool(require_human_acceptance),
+                        is_standalone=is_standalone,
+                    )
+                ]
+            except (SpecError, GridError) as exc:
+                _reraises_security_error(exc)
+                ecode = _exc_code(exc)
+                deliverables = [
+                    _make_deliverable_record(
+                        did=str(raw_entry.get("name", res_entry.stem)),
+                        kind="animation",
+                        path=res_entry,
+                        passed=False,
+                        t1_state="FAIL",
+                        t2_state="FAIL" if ecode == "production-frame-floor-unmet" else "INDETERMINATE",
+                        t3_state="PASS",
+                        t4_state="PENDING_HUMAN_REVIEW",
+                        codes=[ecode],
+                        tier3_warnings=[],
+                        messages=[str(exc)],
+                        build_performed=False,
+                        manifest_verified=False,
+                    )
+                ]
+        else:
+            raise SpecError(
+                f"unsupported gate target schema {schema!r} in {res_entry.name}",
+                code="invalid-spec-field",
+            )
 
     extra_showcase_roots: List[Path] = []
     for d in deliverables:

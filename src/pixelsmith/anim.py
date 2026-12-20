@@ -24,6 +24,7 @@ from .anatomy import (
     PatchError,
     SpecError,
     apply_m1_patch,
+    check_closed_keys,
     check_no_approval_keys,
     establish_trusted_workspace_root,
     inherit_m1_state,
@@ -79,6 +80,7 @@ DEFAULT_CHECKS = {
 }
 
 STYLES = ("sketch", "limited", "smooth", "snappy")
+PIPELINE_MODES: Tuple[str, ...] = ("pure_2d", "hybrid_3d_2d")
 
 # Animation styles. Each one changes how an animation is scaffolded (see templates.py)
 # and which checks apply. Explicit values in a spec's `checks` always win.
@@ -130,6 +132,11 @@ class AnimSpec:
     motion_plan_spec: Optional[dict] = None
     normal_maps: bool = False
     normal_y_convention: str = "opengl"
+    pipeline_mode: Optional[str] = None
+    ground_policy: Optional[str] = None
+    ground_y: Optional[int] = None
+    anchors: Optional[str] = None
+    body_lock: Optional[dict] = None
 
     @property
     def dir(self) -> Path:
@@ -298,6 +305,82 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
             code="invalid-spec-field",
         )
 
+    from .ground import GROUND_POLICIES
+
+    raw_pipeline_mode = raw.get("pipeline_mode")
+    pipeline_mode_val: Optional[str] = None
+    if raw_pipeline_mode is not None:
+        if not isinstance(raw_pipeline_mode, str):
+            raise SpecError(f"{p}: pipeline_mode must be a string", code="invalid-field-type")
+        pm_norm = raw_pipeline_mode.strip().lower()
+        if pm_norm not in PIPELINE_MODES:
+            raise SpecError(
+                f"{p}: pipeline_mode must be one of {', '.join(PIPELINE_MODES)} (got {raw_pipeline_mode!r})",
+                code="invalid-spec-field",
+            )
+        pipeline_mode_val = pm_norm
+
+    raw_ground_policy = raw.get("ground_policy")
+    ground_policy_val: Optional[str] = None
+    if raw_ground_policy is not None:
+        if not isinstance(raw_ground_policy, str):
+            raise SpecError(f"{p}: ground_policy must be a string", code="invalid-field-type")
+        gp_norm = raw_ground_policy.strip().lower()
+        if gp_norm not in GROUND_POLICIES:
+            raise SpecError(
+                f"{p}: ground_policy must be one of {', '.join(GROUND_POLICIES)} (got {raw_ground_policy!r})",
+                code="invalid-spec-field",
+            )
+        ground_policy_val = gp_norm
+
+    raw_ground_y = raw.get("ground_y")
+    ground_y_val: Optional[int] = None
+    if raw_ground_y is not None:
+        if not is_int_strict(raw_ground_y):
+            raise SpecError(f"{p}: ground_y must be an integer", code="invalid-field-type")
+        if int(raw_ground_y) < 0:
+            raise SpecError(f"{p}: ground_y must be >= 0 (got {raw_ground_y!r})", code="invalid-spec-field")
+        ground_y_val = int(raw_ground_y)
+
+    raw_anchors = raw.get("anchors")
+    anchors_val: Optional[str] = None
+    if raw_anchors is not None:
+        if not isinstance(raw_anchors, str) or not raw_anchors.strip():
+            raise SpecError(f"{p}: anchors must be a non-empty string path", code="invalid-field-type")
+        anchors_val = raw_anchors
+
+    raw_body_lock = raw.get("body_lock")
+    body_lock_val: Optional[dict] = None
+    if raw_body_lock is not None:
+        if not isinstance(raw_body_lock, dict):
+            raise SpecError(f"{p}: body_lock must be an object", code="invalid-field-type")
+        check_no_approval_keys(raw_body_lock, err_cls=SpecError)
+        check_closed_keys(
+            raw_body_lock,
+            {"locked_layers", "frame_digests"},
+            {"schema"},
+            f"{p}: body_lock",
+            err_cls=SpecError,
+        )
+        ll = raw_body_lock["locked_layers"]
+        if not isinstance(ll, list) or not all(isinstance(x, str) and bool(x.strip()) for x in ll):
+            raise SpecError(f"{p}: body_lock.locked_layers must be a list of non-empty strings", code="invalid-field-type")
+        fd = raw_body_lock["frame_digests"]
+        if not isinstance(fd, dict):
+            raise SpecError(f"{p}: body_lock.frame_digests must be an object", code="invalid-field-type")
+        for f_k, l_map in fd.items():
+            if not isinstance(f_k, str) or not isinstance(l_map, dict):
+                raise SpecError(f"{p}: body_lock.frame_digests[{f_k!r}] must be an object", code="invalid-field-type")
+            for l_k, dg in l_map.items():
+                if not isinstance(l_k, str) or not isinstance(dg, str) or not dg.strip():
+                    raise SpecError(
+                        f"{p}: body_lock.frame_digests[{f_k!r}][{l_k!r}] must be a non-empty digest string",
+                        code="invalid-field-type",
+                    )
+        if "schema" in raw_body_lock and (not isinstance(raw_body_lock["schema"], str) or not raw_body_lock["schema"].strip()):
+            raise SpecError(f"{p}: body_lock.schema must be a non-empty string", code="invalid-field-type")
+        body_lock_val = raw_body_lock
+
     spec = AnimSpec(
         name=str(raw["name"]),
         master=str(raw["master"]),
@@ -315,8 +398,14 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         layers=layers_rel,
         choreography=raw.get("choreography"),
         motion_plan=raw.get("motion_plan"),
+        workspace_root=w_root_early,
         normal_maps=raw_norm_maps,
         normal_y_convention=norm_conv_val,
+        pipeline_mode=pipeline_mode_val,
+        ground_policy=ground_policy_val,
+        ground_y=ground_y_val,
+        anchors=anchors_val,
+        body_lock=body_lock_val,
     )
     if spec.style is not None and spec.style not in STYLES:
         raise SpecError(f"{p}: style must be one of {', '.join(STYLES)} (got {spec.style!r})")

@@ -16,6 +16,7 @@ from PIL import Image
 from .anatomy import lint_anatomy_frames
 from .anim import STYLES, AnimSpec, FrameSpec, ResolvedFrame, SpecError
 from .grid import Grid
+from .ground import evaluate_ground_plane, is_fixed_floor_enforced
 from .lint import components, orphan_pixels
 from .vfx_ops import extract_non_vfx_grid
 
@@ -275,9 +276,9 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                 f"({drift:+.0%}; allowed {tol:.0%}). Character may be growing or shrinking.",
             )
 
-    # Ground contact: lowest opaque row should not move.
+    # Ground contact: asymmetric fixed floor vs legacy symmetric baseline.
     baselines = [_baseline(g) for g in nv_grids]
-    if spec.anchor == "bottom":
+    if spec.ground_policy is None and spec.anchor == "bottom":
         base_tol = int(spec.check("baseline_tolerance"))
         for i in range(1, n):
             if abs(baselines[i] - baselines[0]) > base_tol:
@@ -287,6 +288,20 @@ def lint_animation(spec: AnimSpec, frames: List[ResolvedFrame]) -> dict:
                     f"frame {i} ({frames[i].spec.id}) lowest row is y={baselines[i]} but frame 0 is y={baselines[0]}; "
                     "feet/base appear to float or sink. Set anchor to 'none' for jumps.",
                 )
+    if is_fixed_floor_enforced(spec):
+        _resolved_gy, gp_findings = evaluate_ground_plane(spec, frames)
+        for gf in gp_findings:
+            findings.append({
+                "level": "warn",
+                "code": "ground-plane-penetration",
+                "frame": gf["frame"],
+                "ground_y": gf["ground_y"],
+                "max_y": gf["max_y"],
+                "penetration_px": gf["penetration_px"],
+                "coords": gf["coords"],
+                "count": gf["count"],
+                "message": gf["message"],
+            })
 
     # Sliding: horizontal centre of mass should stay put for in-place animations (excluding VFX).
     cx = [_centroid_x(g) for g in nv_grids]

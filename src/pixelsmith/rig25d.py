@@ -17,9 +17,11 @@ from .anatomy import (
     PART_NONE,
     SpecError,
     _extract_enclosed_holes,
+    apply_m1_patch,
     check_closed_keys,
     check_no_approval_keys,
     establish_trusted_workspace_root,
+    init_m1_frame0,
     is_int_strict,
     is_num_strict,
     is_symlink_or_junction,
@@ -30,8 +32,9 @@ from .anatomy import (
 )
 from .choreo import ACTION_CLASSES, V1_PHASES, validate_choreography
 from .grid import TRANSPARENT, Grid, load_grid
+from .ground import clamp_grid_to_ground_y, is_detail_overlay_layer
 from .kinematics import solve_two_bone_2d
-from .layers import SEG_NONE, load_layers, save_mask_grid, save_segments_grid
+from .layers import SEG_NONE, apply_m2_patch, init_m2_frame0, load_layers, save_mask_grid, save_segments_grid
 from .motion_plan import load_motion_plan
 from .normal_map import NORMAL_Y_CONVENTIONS, encode_normal_rgba, normalize_y_convention
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
@@ -65,7 +68,7 @@ class Rig25DError(SpecError):
 
 
 _RIG_TOP_REQ = {"schema", "archetype", "canvas_size", "palette", "proportions", "ik_chains", "actions"}
-_RIG_TOP_OPT = {"notes", "surface_detail"}
+_RIG_TOP_OPT = {"notes", "surface_detail", "ground_y"}
 _SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides"}
 _SURFACE_PART_OVERRIDE_OPT = {"preset", "bands", "joint_accent", "grit"}
 
@@ -625,6 +628,20 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
         if not isinstance(raw["notes"], str):
             raise Rig25DError("invalid-field-type: rig25d.notes must be a string", code="invalid-field-type")
         rig_norm["notes"] = raw["notes"]
+    if "ground_y" in raw and raw["ground_y"] is not None:
+        gy_raw = raw["ground_y"]
+        if not is_int_strict(gy_raw):
+            raise Rig25DError(
+                f"invalid-field-type: rig25d.ground_y must be an integer, got {gy_raw!r}",
+                code="invalid-field-type",
+            )
+        gy_int = int(gy_raw)
+        if gy_int < 0 or gy_int >= canvas_size[1]:
+            raise Rig25DError(
+                f"invalid-spec-field: rig25d.ground_y={gy_int} out of bounds for canvas height {canvas_size[1]}",
+                code="invalid-spec-field",
+            )
+        rig_norm["ground_y"] = gy_int
     if "surface_detail" in raw:
         sd_raw = raw["surface_detail"]
         if not isinstance(sd_raw, dict):
@@ -1464,6 +1481,15 @@ def _cleanup_1px_orphans(cbuf: np.ndarray, pbuf: np.ndarray) -> None:
             cbuf[py, px] = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
 
 
+def _resolve_procedural_ground_y(rig: Dict[str, Any]) -> int:
+    """Derive one consistent `ground_y` across all actions for a procedural rig."""
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    if rig.get("ground_y") is not None:
+        return int(rig["ground_y"])
+    scale = min(w_c, h_c) / 64.0
+    return int(h_c - max(2, int(round(3.0 * scale))))
+
+
 def _render_pose_m2(
     rig: Dict[str, Any],
     pose: Dict[str, Any],
@@ -1472,6 +1498,7 @@ def _render_pose_m2(
     seg_to_idx: Dict[str, int],
     ramps: Dict[str, List[int]],
     has_head: bool,
+    ground_y: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Rasterize one 3D pose onto M2 layers (`limbs_back`, `torso_core`, `limbs_front`)."""
     w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
@@ -1598,7 +1625,11 @@ def _render_pose_m2(
 
         tx_raw, ty_raw = float(pose["ik_targets"][cname][0]), float(pose["ik_targets"][cname][1])
         tx_w = tx_raw + ro_x
-        ty_w = max(1.5 * scale, ty_raw + ro_y)
+        min_ty_w = 1.5 * scale
+        if ground_y is not None:
+            # Keep IK foot/limb tips above the fixed floor so knees absorb down-poses without whole-body snap
+            min_ty_w = max(min_ty_w, (by_c - float(ground_y)) + r_tip)
+        ty_w = max(min_ty_w, ty_raw + ro_y)
         tz_w = (tx_raw * math.sin(yaw_rad) + lz_sock * math.cos(yaw_rad)) + d_off
         if abs(d_off) > 1e-6 and ((ox_raw >= 0 and d_off > 0) or (ox_raw < 0 and d_off < 0)):
             tz_w += d_off * 0.5
@@ -1724,6 +1755,22 @@ def _render_pose_m2(
         if take_n.any():
             comp_normal[take_n] = nbufs[lid][take_n]
             comp_filled |= take_n
+
+    if ground_y is not None:
+        dy_clamp = clamp_grid_to_ground_y(
+            cbufs,
+            pbufs,
+            sbufs,
+            int(ground_y),
+            non_vfx_layers=lids,
+            layer_normals=nbufs,
+            composite_normal=comp_normal,
+        )
+        if dy_clamp != 0:
+            limb_tips_canvas = {
+                cname: (tx, max(1, min(h_c - 2, ty + dy_clamp)))
+                for cname, (tx, ty) in limb_tips_canvas.items()
+            }
 
     return {
         "layer_colors": cbufs,
@@ -2055,16 +2102,16 @@ def _draft_skin_master_animation(
     out_anat = load_anatomy(str(anat_p), workspace_root=w_root)
     out_lspec = load_layers(str(layers_p), workspace_root=w_root) if layers_p is not None else None
 
-    # Compute Frame-0 part masks & joint pivots
+    # Compute Frame-0 part masks & joint pivots (initialize M2/M1 f0 state once for mask + floor clamp checks)
+    f0_m2 = init_m2_frame0(out_lspec) if out_lspec is not None else None
+    f0_m1 = init_m1_frame0(out_anat) if out_lspec is None else None
+
     def _part_mask_f0(pid: str) -> np.ndarray:
         pidx = out_anat.part_to_idx[pid]
-        if out_lspec is not None:
-            from .layers import init_m2_frame0
-
-            m2_0 = init_m2_frame0(out_lspec)
+        if out_lspec is not None and f0_m2 is not None:
             m = np.zeros((h_c, w_c), dtype=bool)
             for ld in out_lspec.layers:
-                m |= m2_0.layer_parts[ld.id] == pidx
+                m |= f0_m2.layer_parts[ld.id] == pidx
             return m
         return out_anat.parts_grid == pidx
 
@@ -2072,6 +2119,52 @@ def _draft_skin_master_animation(
     all_occ_f0 = np.zeros((h_c, w_c), dtype=bool)
     for m_p in part_masks_f0.values():
         all_occ_f0 |= m_p
+
+    if rig.get("ground_y") is not None:
+        ground_y = int(rig["ground_y"])
+    else:
+        non_vfx_f0 = np.zeros((h_c, w_c), dtype=bool)
+        for pid, pd in out_anat.parts.items():
+            if not pd.ephemeral_vfx:
+                non_vfx_f0 |= part_masks_f0[pid]
+        ys_f0 = np.nonzero(non_vfx_f0.any(axis=1))[0]
+        ground_y = int(ys_f0.max()) if len(ys_f0) else (h_c - 1)
+
+    eph_part_idxs = [pd.index for pd in out_anat.parts.values() if pd.ephemeral_vfx]
+    eph_seg_idxs = (
+        [
+            sd.index
+            for sd in out_lspec.segments.values()
+            if sd.ephemeral_vfx or out_anat.parts[sd.part].ephemeral_vfx
+        ]
+        if out_lspec is not None
+        else []
+    )
+
+    def _eval_skin_patch_max_y(patch_text: str, fid_cur: str) -> Optional[int]:
+        if out_lspec is not None and f0_m2 is not None:
+            res = apply_m2_patch(f0_m2, patch_text, out_lspec, fid_cur, f0_state=f0_m2)
+            non_vfx_m = np.zeros((h_c, w_c), dtype=bool)
+            for ld in out_lspec.vis_layers_desc:
+                c_l = res.state.layer_colors[ld.id]
+                v = c_l >= 0
+                if not v.any():
+                    continue
+                if not is_detail_overlay_layer(ld.id):
+                    if eph_seg_idxs:
+                        v &= ~np.isin(res.state.layer_segments[ld.id], eph_seg_idxs)
+                    if eph_part_idxs:
+                        v &= ~np.isin(res.state.layer_parts[ld.id], eph_part_idxs)
+                non_vfx_m |= v
+        elif f0_m1 is not None:
+            res = apply_m1_patch(f0_m1, patch_text, out_anat, {"f0": f0_m1, "master": f0_m1}, fid_cur)
+            non_vfx_m = res.state.grid.data >= 0
+            if eph_part_idxs:
+                non_vfx_m &= ~np.isin(res.state.part_grid, eph_part_idxs)
+        else:
+            return None
+        ys_post = np.nonzero(non_vfx_m.any(axis=1))[0]
+        return int(ys_post.max()) if len(ys_post) else None
 
     def _subtree_mask_f0(pid: str) -> np.ndarray:
         m = part_masks_f0[pid].copy()
@@ -2132,29 +2225,24 @@ def _draft_skin_master_animation(
     ]
     patch_paths: List[Path] = []
 
-    for k in range(1, num_frames):
-        fid = f"f{k}"
-        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
-        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
-        root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
-
-        lines: List[str] = [f"# skin-master {arch}.{action} frame {fid} (base=f0, t={poses[k]['t']:.3f})"]
-        if root_dx != 0 or root_dy != 0:
+    def _build_skin_frame_lines(k_idx: int, fid_cur: str, cur_root_dx: int, cur_root_dy: int) -> List[str]:
+        out_lines: List[str] = [f"# skin-master {arch}.{action} frame {fid_cur} (base=f0, t={poses[k_idx]['t']:.3f})"]
+        if cur_root_dx != 0 or cur_root_dy != 0:
             root_flag = "--with-children" if out_anat.children_by_part.get(root_part) else "--self-only"
-            lines.append(f"move_part {root_part} by {root_dx},{root_dy} {root_flag} --over")
+            out_lines.append(f"move_part {root_part} by {cur_root_dx},{cur_root_dy} {root_flag} --over")
 
         for cname, target_spec in resolved_pm.items():
             s0, e0, t0 = ik_by_frame[0][cname]
-            sk, ek, tk = ik_by_frame[k][cname]
+            sk, ek, tk = ik_by_frame[k_idx][cname]
             if isinstance(target_spec, str):
                 pid = target_spec
                 ang0 = math.degrees(math.atan2(t0[1] - s0[1], t0[0] - s0[0]))
                 angk = math.degrees(math.atan2(tk[1] - sk[1], tk[0] - sk[0]))
                 delta = _wrap_deg(angk - ang0)
                 if abs(delta) >= 0.25:
-                    px, py = piv0[pid][0] + root_dx, piv0[pid][1] + root_dy
+                    px, py = piv0[pid][0] + cur_root_dx, piv0[pid][1] + cur_root_dy
                     pflag = "--with-children" if out_anat.children_by_part.get(pid) else "--self-only"
-                    lines.append(
+                    out_lines.append(
                         f"rotate_part {pid} by {delta:.2f} around {px:.2f},{py:.2f} method rotsprite {pflag} --over"
                     )
             else:
@@ -2167,14 +2255,14 @@ def _draft_skin_master_animation(
                 ang_lk = math.degrees(math.atan2(tk[1] - ek[1], tk[0] - ek[0]))
                 delta_l_world = _wrap_deg(ang_lk - ang_l0)
 
-                sh_x, sh_y = piv0[u_part][0] + root_dx, piv0[u_part][1] + root_dy
-                el_x0, el_y0 = piv0[l_part][0] + root_dx, piv0[l_part][1] + root_dy
+                sh_x, sh_y = piv0[u_part][0] + cur_root_dx, piv0[u_part][1] + cur_root_dy
+                el_x0, el_y0 = piv0[l_part][0] + cur_root_dx, piv0[l_part][1] + cur_root_dy
                 other_children = [c for c in out_anat.children_by_part.get(u_part, ()) if c != l_part]
                 low_flag = "--with-children" if out_anat.children_by_part.get(l_part) else "--self-only"
 
                 if not other_children:
                     if abs(delta_u) >= 0.25:
-                        lines.append(
+                        out_lines.append(
                             f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --self-only --over"
                         )
                     el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
@@ -2184,31 +2272,51 @@ def _draft_skin_master_animation(
                     low_sub_m = _subtree_mask_f0(l_part)
                     if low_sub_m.any():
                         lys, lxs = np.nonzero(low_sub_m)
-                        cur_min_x = int(lxs.min()) + root_dx
-                        cur_max_x = int(lxs.max()) + root_dx
-                        cur_min_y = int(lys.min()) + root_dy
-                        cur_max_y = int(lys.max()) + root_dy
+                        cur_min_x = int(lxs.min()) + cur_root_dx
+                        cur_max_x = int(lxs.max()) + cur_root_dx
+                        cur_min_y = int(lys.min()) + cur_root_dy
+                        cur_max_y = int(lys.max()) + cur_root_dy
                         edx = max(-cur_min_x, min((w_c - 1) - cur_max_x, raw_edx))
                         edy = max(-cur_min_y, min((h_c - 1) - cur_max_y, raw_edy))
                     else:
                         edx, edy = 0, 0
                     if edx != 0 or edy != 0:
-                        lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
+                        out_lines.append(f"move_part {l_part} by {edx},{edy} {low_flag} --over")
                     if abs(delta_l_world) >= 0.25:
-                        lines.append(
+                        out_lines.append(
                             f"rotate_part {l_part} by {delta_l_world:.2f} around {el_x0 + edx:.2f},{el_y0 + edy:.2f} method rotsprite {low_flag} --over"
                         )
                 else:
                     if abs(delta_u) >= 0.25:
-                        lines.append(
+                        out_lines.append(
                             f"rotate_part {u_part} by {delta_u:.2f} around {sh_x:.2f},{sh_y:.2f} method rotsprite --with-children --over"
                         )
                     el_rx, el_ry = rotate_point(el_x0, el_y0, delta_u, (sh_x, sh_y))
                     delta_elbow = _wrap_deg(delta_l_world - delta_u)
                     if abs(delta_elbow) >= 0.25:
-                        lines.append(
+                        out_lines.append(
                             f"rotate_part {l_part} by {delta_elbow:.2f} around {el_rx:.2f},{el_ry:.2f} method rotsprite {low_flag} --over"
                         )
+        return out_lines
+
+    for k in range(1, num_frames):
+        fid = f"f{k}"
+        raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
+        raw_dy = int(round(-(float(poses[k]["root_offset"][1]) - ro0_y) * sy_scale))
+        root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
+
+        lines = _build_skin_frame_lines(k, fid, root_dx, root_dy)
+        for _clamp_iter in range(3):
+            patch_txt = "\n".join(lines).rstrip() + "\n"
+            post_max_y = _eval_skin_patch_max_y(patch_txt, fid)
+            if post_max_y is None or post_max_y <= ground_y:
+                break
+            excess = post_max_y - ground_y
+            _, next_root_dy = _clamp_delta(root_sub_mask, root_dx, root_dy - excess)
+            if next_root_dy == root_dy:
+                break
+            root_dy = next_root_dy
+            lines = _build_skin_frame_lines(k, fid, root_dx, root_dy)
 
         patch_name = f"{fid}.patch"
         patch_p = out_p / patch_name
@@ -2238,6 +2346,8 @@ def _draft_skin_master_animation(
         "loop": is_loop,
         "direction": "forward",
         "anchor": anchor_mode,
+        "ground_policy": "fixed_floor",
+        "ground_y": ground_y,
         "root_motion": need_root_motion,
         "ppu": 16,
         "pivot": "bottom",
@@ -2247,7 +2357,7 @@ def _draft_skin_master_animation(
     if layers_p is not None:
         spec_obj["layers"] = "layers.json"
     if action in ("walk", "run", "attack"):
-        spec_obj["checks"] = {"baseline_tolerance": 3, "centroid_tolerance": 4.0}
+        spec_obj["checks"] = {"centroid_tolerance": 4.0}
     if normal_maps:
         spec_obj["normal_maps"] = True
         spec_obj["normal_y_convention"] = norm_conv
@@ -2383,6 +2493,7 @@ def _draft_skin_master_animation(
         "archetype": arch,
         "action": action,
         "frames": num_frames,
+        "ground_y": ground_y,
         "out_dir": str(out_p),
         "spec": str(spec_p),
         "anatomy": str(anat_p),
@@ -2483,6 +2594,7 @@ def draft_rig25d_animation(
     seg_to_idx = {name: i for i, name in enumerate(seg_names)}
 
     is_loop = action in CYCLIC_ACTIONS
+    ground_y = _resolve_procedural_ground_y(rig)
     poses = sample_action_poses(rig, action, num_frames, loop=is_loop, easing="smoothstep")
     rendered = [
         _render_pose_m2(
@@ -2492,6 +2604,7 @@ def draft_rig25d_animation(
             seg_to_idx=seg_to_idx,
             ramps=ramps,
             has_head=has_head,
+            ground_y=ground_y,
         )
         for pose in poses
     ]
@@ -2825,7 +2938,6 @@ def draft_rig25d_animation(
     anchor_mode = "none" if action in ("jump", "death") else "bottom"
     checks_cfg: Dict[str, Any] = {}
     if action in ("walk", "run", "attack"):
-        checks_cfg["baseline_tolerance"] = 3
         checks_cfg["centroid_tolerance"] = 4.0
 
     spec_obj: Dict[str, Any] = {
@@ -2838,6 +2950,8 @@ def draft_rig25d_animation(
         "loop": is_loop,
         "direction": "forward",
         "anchor": anchor_mode,
+        "ground_policy": "fixed_floor",
+        "ground_y": ground_y,
         "root_motion": need_root_motion,
         "ppu": 16,
         "pivot": "bottom",
@@ -3003,6 +3117,7 @@ def draft_rig25d_animation(
         "archetype": arch,
         "action": action,
         "frames": num_frames,
+        "ground_y": ground_y,
         "out_dir": str(out_p),
         "spec": str(spec_p),
         "anatomy": str(anat_p),
