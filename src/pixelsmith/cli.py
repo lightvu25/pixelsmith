@@ -512,6 +512,13 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
     brief_nc = (b["general"].get("normal_y_convention") or "opengl") if b else "opengl"
     eff_nm = bool(getattr(a, "normal_maps", False) or brief_nm)
     eff_nc = getattr(a, "normal_y_convention", None) or brief_nc
+    brief_pm = raw_b.get("pipeline_mode") if raw_b else None
+    brief_gp = raw_b.get("ground_policy") if raw_b else None
+    brief_gy = raw_b.get("ground_y") if raw_b else None
+    eff_pipeline_mode = getattr(a, "pipeline_mode", None) or brief_pm
+    eff_ground_policy = getattr(a, "ground_policy", None) or brief_gp
+    arg_gy = getattr(a, "ground_y", None)
+    eff_ground_y = arg_gy if arg_gy is not None else brief_gy
     spec = scaffold(
         a.name,
         template,
@@ -528,6 +535,9 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         with_contracts=with_contracts,
         normal_maps=eff_nm,
         normal_y_convention=eff_nc,
+        pipeline_mode=eff_pipeline_mode,
+        ground_policy=eff_ground_policy,
+        ground_y=eff_ground_y,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
@@ -2140,6 +2150,9 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
     x.add_argument("--normal-maps", action="store_true", help="enable tangent-space normal map export in spec.json")
     x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (default opengl)")
+    x.add_argument("--pipeline-mode", choices=list(briefmod.PIPELINE_MODES), default=None, help="Stage-0 pipeline mode (pure_2d | hybrid_3d_2d)")
+    x.add_argument("--ground-policy", choices=list(briefmod.GROUND_POLICIES), default=None, help="ground plane contract (fixed_floor | unconstrained)")
+    x.add_argument("--ground-y", type=int, default=None, help="explicit fixed floor row index (0 <= ground_y < canvas height)")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")

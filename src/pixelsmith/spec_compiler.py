@@ -29,6 +29,9 @@ from .anatomy import (
 )
 from .brief import (
     BriefError,
+    GROUND_POLICIES,
+    MOTION_BACKENDS,
+    PIPELINE_MODES,
     new_brief,
     save_brief,
     set_value,
@@ -76,6 +79,10 @@ _WO_DELIV_OPT = {
     "brief_path",
     "visual_plan_path",
     "normal_maps",
+    "pipeline_mode",
+    "motion_backend",
+    "ground_policy",
+    "ground_y",
 }
 
 _WO_Q_REQ = {"id", "key", "question", "recommended_default"}
@@ -201,6 +208,24 @@ _ANIM_PATTERNS: Tuple[Tuple[str, str], ...] = (
 )
 
 _SIZE_RE = re.compile(r"(?<!\d)(\d{1,5})\s*[x×X]\s*(\d{1,5})(?!\d)")
+_PURE_2D_HINT_RE = re.compile(
+    r"(?:\bpure[\s_-]?2d\b|\bthuần\s*2d\b|\bthuan\s*2d\b|\b(?:chế\s+độ|che\s+do|mode)\s*1\b"
+    r"|\bv1\.4(?:\.\d+)?\b|\bhand[\s-]+drawn\s+2d\b|\bpixel\s+2d\s+only\b)",
+    re.IGNORECASE,
+)
+_HYBRID_3D_2D_HINT_RE = re.compile(
+    r"(?:\bhybrid(?:[\s_-]*3d[\s_-]*2d)?\b|\bblender\b|\b3d[\s_-]+to[\s_-]+2d\b"
+    r"|\b(?:kết\s+hợp|ket\s+hop)\s+3d\b|\b(?:chế\s+độ|che\s+do|mode)\s*2\b"
+    r"|(?<!\d)2\.5d\b|\brig25d\b|\bpython[\s_-]?25d\b|\bpython\s+2\.5d\b)",
+    re.IGNORECASE,
+)
+_BLENDER_ONLY_RE = re.compile(r"(?:\bblender\s+only\b|\bchỉ\s+(?:dùng\s+)?blender\b)", re.IGNORECASE)
+_PYTHON_ONLY_RE = re.compile(
+    r"(?:\bpython\s+only\b|\bpython[\s_-]?25d\b|\bpython\s+2\.5d\b|\bchỉ\s+(?:dùng\s+)?python\b)",
+    re.IGNORECASE,
+)
+_ANIMATED_ACTOR_KINDS = ("character_sprite", "enemy_sprite")
+_ALWAYS_PURE_2D_KINDS = ("scene_background", "tileset", "ui", "vfx")
 _FRAME_HINT_PATTERNS = (
     re.compile(r"(?:ít nhất|tối thiểu)\s*(\d+)\s*(?:frame|frames|khung(?:\s*hình)?)", re.IGNORECASE),
     re.compile(r"(?:at\s+least|min(?:imum)?(?:\s+of)?)\s*(\d+)\s*frames?", re.IGNORECASE),
@@ -312,6 +337,10 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
         "animation_style": None,
         "aseprite_mentioned": "aseprite" in lower,
         "normal_maps": False,
+        "pipeline_mode": None,
+        "motion_backend": None,
+        "ground_policy": None,
+        "ground_y": None,
     }
 
     if isinstance(existing_brief, dict):
@@ -332,6 +361,14 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
             hints["detail"] = str(guid["detail"])
         if anim.get("style"):
             hints["animation_style"] = str(anim["style"])
+        if existing_brief.get("pipeline_mode") in PIPELINE_MODES:
+            hints["pipeline_mode"] = str(existing_brief["pipeline_mode"])
+        if existing_brief.get("motion_backend") in MOTION_BACKENDS:
+            hints["motion_backend"] = str(existing_brief["motion_backend"])
+        if existing_brief.get("ground_policy") in GROUND_POLICIES:
+            hints["ground_policy"] = str(existing_brief["ground_policy"])
+        if existing_brief.get("ground_y") is not None and is_int_strict(existing_brief["ground_y"]) and int(existing_brief["ground_y"]) >= 0:
+            hints["ground_y"] = int(existing_brief["ground_y"])
 
     if hints["palette"] is None:
         if re.search(r"\bsweetie\s*16\b", lower):
@@ -374,7 +411,91 @@ def _extract_global_hints(prompt: str, existing_brief: Optional[dict]) -> Dict[s
         ):
             hints["normal_maps"] = True
 
+    if hints["pipeline_mode"] is None:
+        if _PURE_2D_HINT_RE.search(lower):
+            hints["pipeline_mode"] = "pure_2d"
+            hints["motion_backend"] = "none"
+        elif _HYBRID_3D_2D_HINT_RE.search(lower):
+            hints["pipeline_mode"] = "hybrid_3d_2d"
+            if hints["motion_backend"] is None:
+                if _BLENDER_ONLY_RE.search(lower):
+                    hints["motion_backend"] = "blender"
+                elif _PYTHON_ONLY_RE.search(lower):
+                    hints["motion_backend"] = "python_25d"
+                else:
+                    hints["motion_backend"] = "auto"
+    elif hints["pipeline_mode"] == "pure_2d" and hints["motion_backend"] is None:
+        hints["motion_backend"] = "none"
+    elif hints["pipeline_mode"] == "hybrid_3d_2d" and hints["motion_backend"] is None:
+        if _BLENDER_ONLY_RE.search(lower):
+            hints["motion_backend"] = "blender"
+        elif _PYTHON_ONLY_RE.search(lower):
+            hints["motion_backend"] = "python_25d"
+        else:
+            hints["motion_backend"] = "auto"
+
     return hints
+
+
+def _is_animated_actor(deliverable: Dict[str, Any]) -> bool:
+    return deliverable.get("kind") in _ANIMATED_ACTOR_KINDS and bool(deliverable.get("animations"))
+
+
+def _recommend_pipeline_mode(deliverable: Dict[str, Any]) -> str:
+    if not _is_animated_actor(deliverable):
+        return "pure_2d"
+    ns = deliverable.get("native_size")
+    if ns is None:
+        return "hybrid_3d_2d"
+    if max(int(ns[0]), int(ns[1])) <= 32:
+        return "pure_2d"
+    if max(int(ns[0]), int(ns[1])) >= 48:
+        return "hybrid_3d_2d"
+    return "pure_2d"
+
+
+def _resolve_ground_policy_for_deliverable(deliverable: Dict[str, Any]) -> str:
+    if deliverable.get("kind") in _ANIMATED_ACTOR_KINDS:
+        return "unconstrained" if deliverable.get("camera_view") == "top-down" else "fixed_floor"
+    return "unconstrained"
+
+
+def _finalize_deliverable_modes(
+    deliverables: Sequence[Dict[str, Any]],
+    global_hints: Dict[str, Any],
+) -> None:
+    explicit_pm = global_hints.get("pipeline_mode")
+    explicit_mb = global_hints.get("motion_backend")
+    explicit_gp = global_hints.get("ground_policy")
+    for d in deliverables:
+        kind = d["kind"]
+        if kind in _ALWAYS_PURE_2D_KINDS:
+            d["pipeline_mode"] = "pure_2d"
+            d["motion_backend"] = "none"
+        elif explicit_pm is not None:
+            d["pipeline_mode"] = explicit_pm
+            if explicit_pm == "pure_2d":
+                d["motion_backend"] = "none"
+            else:
+                d["motion_backend"] = (
+                    explicit_mb if explicit_mb in ("auto", "blender", "python_25d") else "auto"
+                )
+        elif _is_animated_actor(d):
+            d["pipeline_mode"] = None
+            d["motion_backend"] = explicit_mb
+        else:
+            d["pipeline_mode"] = "pure_2d"
+            d["motion_backend"] = "none"
+
+        if explicit_gp in GROUND_POLICIES:
+            d["ground_policy"] = explicit_gp
+        elif kind in _ANIMATED_ACTOR_KINDS:
+            if d.get("camera_view") is not None:
+                d["ground_policy"] = _resolve_ground_policy_for_deliverable(d)
+            else:
+                d["ground_policy"] = None
+        else:
+            d["ground_policy"] = "unconstrained"
 
 
 def _map_scene_resolution(w: int, h: int) -> Tuple[List[int], int, List[int], Optional[str]]:
@@ -507,6 +628,10 @@ def _make_deliverable(
         "brief_path": None,
         "visual_plan_path": None,
         "normal_maps": bool(global_hints.get("normal_maps", False)),
+        "pipeline_mode": None,
+        "motion_backend": None,
+        "ground_policy": None,
+        "ground_y": global_hints.get("ground_y"),
         "materialized": False,
     }
     eff_size = size_pair
@@ -644,11 +769,32 @@ def _extract_deliverables(
         used_dirs.add(cand_dir)
         item["dir_name"] = cand_dir
 
+    _finalize_deliverable_modes(ordered, global_hints)
     return ordered
 
 
 def _build_questions(deliverables: Sequence[Dict[str, Any]], global_hints: Dict[str, Any]) -> List[Dict[str, Any]]:
     questions: List[Dict[str, Any]] = []
+
+    animated_actors = [d for d in deliverables if _is_animated_actor(d)]
+    if animated_actors and not global_hints.get("pipeline_mode"):
+        rec_mode = (
+            "hybrid_3d_2d"
+            if any(_recommend_pipeline_mode(d) == "hybrid_3d_2d" for d in animated_actors)
+            else "pure_2d"
+        )
+        questions.append({
+            "id": "pipeline_mode",
+            "target": "global",
+            "key": "pipeline_mode",
+            "question": (
+                "Which Stage-0 production mode should be used for character animation "
+                "(pure_2d = hand-authored pixel art, hybrid_3d_2d = 3D/2.5D motion foundation + 2D pixel craft)?"
+            ),
+            "options": list(PIPELINE_MODES),
+            "recommended_default": rec_mode,
+            "answered": False,
+        })
 
     if not global_hints.get("palette"):
         questions.append({
@@ -751,13 +897,32 @@ def _apply_question_value(
             w, h = _parse_size_str(val_str)
             _apply_size_spec(d, (w, h), wo["assumptions"], preserve_scale=True)
         elif key == "guidance.camera_view":
-            d["camera_view"] = val_str.lower()
+            cam = val_str.lower()
+            d["camera_view"] = cam
             if d.get("direction") is None:
-                d["direction"] = "east" if val_str.lower() == "side" else "south"
+                d["direction"] = "east" if cam == "side" else "south"
+            if d.get("ground_policy") is None:
+                d["ground_policy"] = _resolve_ground_policy_for_deliverable(d)
         elif key == "guidance.outline":
             d["outline"] = val_str.lower()
         elif key == "animation.style" and d["animations"]:
             d["animation_style"] = val_str.lower()
+        elif key == "pipeline_mode":
+            mode_val = val_str.lower()
+            if mode_val not in PIPELINE_MODES:
+                raise SpecError(
+                    f"invalid-spec-field: pipeline_mode must be one of {', '.join(PIPELINE_MODES)} (got {raw_val!r})",
+                    code="invalid-spec-field",
+                )
+            if _is_animated_actor(d):
+                d["pipeline_mode"] = mode_val
+                if mode_val == "pure_2d":
+                    d["motion_backend"] = "none"
+                elif d.get("motion_backend") not in ("auto", "blender", "python_25d"):
+                    d["motion_backend"] = "auto"
+            elif d.get("pipeline_mode") is None:
+                d["pipeline_mode"] = "pure_2d"
+                d["motion_backend"] = "none"
 
     q["answer"] = val_str
     q["answered"] = True
@@ -784,6 +949,30 @@ def _materialize_deliverables(
         b["asset_role"] = d["kind"]
         b["animations"] = list(d["animations"]) if d["animations"] else None
         b["export_scale"] = int(d["export_scale"])
+
+        eff_pm = d.get("pipeline_mode") or _recommend_pipeline_mode(d)
+        d["pipeline_mode"] = eff_pm
+        if eff_pm == "pure_2d":
+            eff_mb = "none"
+        else:
+            cur_mb = d.get("motion_backend")
+            eff_mb = cur_mb if cur_mb in ("auto", "blender", "python_25d") else "auto"
+        d["motion_backend"] = eff_mb
+
+        eff_cam = d.get("camera_view") or "side"
+        if d.get("ground_policy") in GROUND_POLICIES:
+            eff_gp = d["ground_policy"]
+        elif d["kind"] in _ANIMATED_ACTOR_KINDS:
+            eff_gp = "unconstrained" if eff_cam == "top-down" else "fixed_floor"
+        else:
+            eff_gp = "unconstrained"
+        d["ground_policy"] = eff_gp
+
+        b["pipeline_mode"] = eff_pm
+        b["motion_backend"] = eff_mb
+        b["ground_policy"] = eff_gp
+        if d.get("ground_y") is not None:
+            b["ground_y"] = int(d["ground_y"])
 
         ns = d.get("native_size") or ([320, 180] if d["kind"] == "scene_background" else [48, 48])
         d["native_size"] = [int(ns[0]), int(ns[1])]
@@ -914,6 +1103,33 @@ def validate_work_order(raw: Any) -> Dict[str, Any]:
                     raise SpecError(f"invalid-field-type: {ctx}.{skey} must be non-empty string", code="invalid-field-type")
         if d.get("normal_maps") is not None and not isinstance(d["normal_maps"], bool):
             raise SpecError(f"invalid-field-type: {ctx}.normal_maps must be bool", code="invalid-field-type")
+        if d.get("pipeline_mode") is not None:
+            if not isinstance(d["pipeline_mode"], str):
+                raise SpecError(f"invalid-field-type: {ctx}.pipeline_mode must be string", code="invalid-field-type")
+            if d["pipeline_mode"] not in PIPELINE_MODES:
+                raise SpecError(
+                    f"invalid-spec-field: {ctx}.pipeline_mode must be one of {list(PIPELINE_MODES)}",
+                    code="invalid-spec-field",
+                )
+        if d.get("motion_backend") is not None:
+            if not isinstance(d["motion_backend"], str):
+                raise SpecError(f"invalid-field-type: {ctx}.motion_backend must be string", code="invalid-field-type")
+            if d["motion_backend"] not in MOTION_BACKENDS:
+                raise SpecError(
+                    f"invalid-spec-field: {ctx}.motion_backend must be one of {list(MOTION_BACKENDS)}",
+                    code="invalid-spec-field",
+                )
+        if d.get("ground_policy") is not None:
+            if not isinstance(d["ground_policy"], str):
+                raise SpecError(f"invalid-field-type: {ctx}.ground_policy must be string", code="invalid-field-type")
+            if d["ground_policy"] not in GROUND_POLICIES:
+                raise SpecError(
+                    f"invalid-spec-field: {ctx}.ground_policy must be one of {list(GROUND_POLICIES)}",
+                    code="invalid-spec-field",
+                )
+        if d.get("ground_y") is not None:
+            if not is_int_strict(d["ground_y"]) or int(d["ground_y"]) < 0:
+                raise SpecError(f"invalid-field-type: {ctx}.ground_y must be int >= 0", code="invalid-field-type")
 
     qs = obj["questions"]
     if not isinstance(qs, list):
@@ -1021,10 +1237,65 @@ def _lookup_answer(q: Dict[str, Any], answers: Dict[str, str]) -> Optional[str]:
         candidates.extend(["camera", "view"])
     if q["id"] == "animation_style":
         candidates.extend(["style", "anim_style"])
+    if q["id"] == "pipeline_mode":
+        candidates.extend(["mode", "pipeline"])
     for cand in candidates:
         if cand in norm:
             return norm[cand]
     return None
+
+
+def _apply_direct_mode_overrides(wo: Dict[str, Any], answers: Dict[str, str]) -> None:
+    """Apply optional direct Stage-0 answers (`pipeline_mode`, `motion_backend`, `ground_policy`, `ground_y`)."""
+    if not answers:
+        return
+    norm = {str(k).strip().lower().replace("-", "_"): str(v).strip() for k, v in answers.items()}
+    override_keys = (
+        (("pipeline_mode", "mode", "pipeline"), "pipeline_mode"),
+        (("motion_backend", "backend"), "motion_backend"),
+        (("ground_policy",), "ground_policy"),
+        (("ground_y",), "ground_y"),
+    )
+    resolved_vals: Dict[str, Any] = {}
+    probe = new_brief()
+    for aliases, canonical in override_keys:
+        raw_val = None
+        for al in aliases:
+            if al in norm:
+                raw_val = norm[al]
+                break
+        if raw_val is None:
+            continue
+        try:
+            set_value(probe, canonical, raw_val)
+        except BriefError as exc:
+            raise SpecError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
+        resolved_vals[canonical] = probe[canonical]
+
+    if not resolved_vals:
+        return
+
+    has_actors = any(d["kind"] in _ANIMATED_ACTOR_KINDS for d in wo["deliverables"])
+    for d in wo["deliverables"]:
+        is_actor_scope = (d["kind"] in _ANIMATED_ACTOR_KINDS) if has_actors else (d["kind"] not in _ALWAYS_PURE_2D_KINDS)
+        if not is_actor_scope and has_actors:
+            continue
+        if "pipeline_mode" in resolved_vals and resolved_vals["pipeline_mode"] is not None:
+            pm = resolved_vals["pipeline_mode"]
+            if d["kind"] not in _ALWAYS_PURE_2D_KINDS:
+                d["pipeline_mode"] = pm
+                if "motion_backend" not in resolved_vals:
+                    if pm == "pure_2d":
+                        d["motion_backend"] = "none"
+                    elif d.get("motion_backend") not in ("auto", "blender", "python_25d"):
+                        d["motion_backend"] = "auto"
+        if "motion_backend" in resolved_vals and resolved_vals["motion_backend"] is not None:
+            if d["kind"] not in _ALWAYS_PURE_2D_KINDS:
+                d["motion_backend"] = resolved_vals["motion_backend"]
+        if "ground_policy" in resolved_vals and resolved_vals["ground_policy"] is not None:
+            d["ground_policy"] = resolved_vals["ground_policy"]
+        if "ground_y" in resolved_vals:
+            d["ground_y"] = resolved_vals["ground_y"]
 
 
 def resolve_work_order(
@@ -1059,6 +1330,8 @@ def resolve_work_order(
             _apply_question_value(wo, q, provided, is_default=False)
         elif accept_defaults:
             _apply_question_value(wo, q, q["recommended_default"], is_default=True)
+
+    _apply_direct_mode_overrides(wo, ans_map)
 
     still_open = [q["id"] for q in wo["questions"] if not q.get("answered")]
     if still_open:
@@ -1100,8 +1373,9 @@ def format_work_order_summary(wo: Dict[str, Any], wo_path: str | Path) -> str:
             ns = f"{d['native_size'][0]}x{d['native_size'][1]}" if d.get("native_size") else "unset"
             ts = f"{d['target_export_size'][0]}x{d['target_export_size'][1]}" if d.get("target_export_size") else ns
             anim_s = f" anims=[{','.join(d['animations'])}] min_frames={d['min_frames']}" if d["animations"] else ""
+            pm_s = f" mode={d['pipeline_mode']}" if d.get("pipeline_mode") else ""
             lines.append(
-                f"  - {d['kind']}: {d['subject']} {ns} (scale={d['export_scale']}x -> {ts}){anim_s} "
+                f"  - {d['kind']}: {d['subject']} {ns} (scale={d['export_scale']}x -> {ts}){anim_s}{pm_s} "
                 f"form={d['form_mode']} -> {d.get('brief_path')}, {d.get('visual_plan_path')}"
             )
         if wo["assumptions"]:

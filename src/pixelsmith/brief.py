@@ -21,10 +21,13 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from .ground import GROUND_POLICIES
 from .palette import load_palette
 from .templates import list_templates
 
 BRIEF_FILE = "brief.json"
+PIPELINE_MODES: Tuple[str, ...] = ("pure_2d", "hybrid_3d_2d")
+MOTION_BACKENDS: Tuple[str, ...] = ("auto", "blender", "python_25d", "none")
 
 
 class BriefError(ValueError):
@@ -51,6 +54,9 @@ OPTIONS: Dict[str, List[str]] = {
         "vfx",
         "game_sprite",
     ],
+    "pipeline_mode": list(PIPELINE_MODES),
+    "motion_backend": list(MOTION_BACKENDS),
+    "ground_policy": list(GROUND_POLICIES),
 }
 
 # Defaults offered to the user when a field is unset. Fields in REQUIRED have no default.
@@ -68,8 +74,11 @@ DEFAULTS: Dict[str, Any] = {
     "animation.style": "smooth",
     "animation.playback": "loop",
     "animation.inbetweens": 1,
+    "pipeline_mode": "pure_2d",
+    "motion_backend": "auto",
+    "ground_policy": "fixed_floor",
 }
-REQUIRED = ["description", "general.size", "general.palette"]
+REQUIRED: Tuple[str, ...] = ("description", "general.size", "general.palette")
 
 HELP: Dict[str, str] = {
     "description": "what to make, e.g. 'cute wizard', 'medieval knight', 'fireball'",
@@ -94,6 +103,10 @@ HELP: Dict[str, str] = {
     "asset_role": "deliverable kind (character_sprite, enemy_sprite, scene_background, prop, tileset, ui, vfx, game_sprite)",
     "animations": "comma-separated animation names, e.g. run,idle,attack,death",
     "export_scale": "integer nearest-neighbor scale factor for final export (default 1)",
+    "pipeline_mode": "Stage-0 production mode: pure_2d (hand-authored pixel art) or hybrid_3d_2d (3D/2.5D motion foundation + 2D pixel craft)",
+    "motion_backend": "motion foundation backend for hybrid_3d_2d (auto, blender, python_25d, or none for pure_2d)",
+    "ground_policy": "ground plane contract: fixed_floor (0px downward penetration) or unconstrained (top-down / airborne)",
+    "ground_y": "optional explicit floor row index (0 <= ground_y < canvas height) shared across fixed_floor clips",
 }
 
 ALIASES: Dict[str, str] = {
@@ -101,6 +114,10 @@ ALIASES: Dict[str, str] = {
     "asset_role": "asset_role", "role": "asset_role",
     "animations": "animations", "anims": "animations",
     "export_scale": "export_scale",
+    "pipeline_mode": "pipeline_mode", "mode": "pipeline_mode",
+    "motion_backend": "motion_backend", "backend": "motion_backend",
+    "ground_policy": "ground_policy",
+    "ground_y": "ground_y",
     "camera": "guidance.camera_view", "camera_view": "guidance.camera_view", "view": "guidance.camera_view",
     "direction": "guidance.direction", "dir": "guidance.direction", "facing": "guidance.direction",
     "outline": "guidance.outline", "detail": "guidance.detail", "details": "guidance.detail",
@@ -117,6 +134,7 @@ ALIASES: Dict[str, str] = {
 
 _INT_FIELDS = {"general.ppu", "animation.frames", "animation.fps", "animation.inbetweens",
                "general.advanced.seed", "general.advanced.colors", "export_scale"}
+_NONNEG_INT_FIELDS = {"ground_y"}
 _BOOL_FIELDS = {"general.remove_background", "general.normal_maps"}
 
 
@@ -127,6 +145,10 @@ def new_brief() -> dict:
         "asset_role": None,
         "animations": None,
         "export_scale": None,
+        "pipeline_mode": None,
+        "motion_backend": None,
+        "ground_policy": None,
+        "ground_y": None,
         "guidance": {"camera_view": None, "direction": None, "outline": None, "detail": None},
         "init_image": {"use": None, "path": None},
         "general": {
@@ -202,6 +224,13 @@ def set_value(brief: dict, key: str, raw: str) -> str:
             raise BriefError(f"{dotted} must be a whole number, got {raw!r}") from exc
         if value < 1:
             raise BriefError(f"{dotted} must be at least 1")
+    elif dotted in _NONNEG_INT_FIELDS:
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise BriefError(f"{dotted} must be a whole number, got {raw!r}") from exc
+        if value < 0:
+            raise BriefError(f"{dotted} must be at least 0")
     elif dotted in _BOOL_FIELDS:
         value = _parse_bool(raw)
     elif dotted == "animations":
@@ -249,6 +278,10 @@ def load_brief(path: str) -> dict:
     base["asset_role"] = raw.get("asset_role")
     base["animations"] = raw.get("animations")
     base["export_scale"] = raw.get("export_scale")
+    base["pipeline_mode"] = raw.get("pipeline_mode")
+    base["motion_backend"] = raw.get("motion_backend")
+    base["ground_policy"] = raw.get("ground_policy")
+    base["ground_y"] = raw.get("ground_y")
     return base
 
 
@@ -417,6 +450,14 @@ def format_effective(brief: dict) -> str:
     adv_items = [f"{k}={v}" for k, v in sorted(adv.items()) if v is not None]
     if adv_items:
         lines.append("advanced: " + " ".join(adv_items))
+    pipeline_parts = [
+        f"pipeline_mode={b['pipeline_mode']}",
+        f"motion_backend={b['motion_backend']}",
+        f"ground_policy={b['ground_policy']}",
+    ]
+    if b.get("ground_y") is not None:
+        pipeline_parts.append(f"ground_y={b['ground_y']}")
+    lines.append("pipeline: " + " ".join(pipeline_parts))
     extras = []
     if b.get("asset_role"):
         extras.append(f"asset_role={b['asset_role']}")
