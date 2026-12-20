@@ -263,8 +263,8 @@ def _make_diffuse_material(
     mr.clamp = True
     mr.inputs["From Min"].default_value = -1.0
     mr.inputs["From Max"].default_value = 1.0
-    mr.inputs["To Min"].default_value = max(0.02, min(0.45, 0.16 + shade_bias))
-    mr.inputs["To Max"].default_value = max(0.55, min(0.98, 0.86 + shade_bias))
+    mr.inputs["To Min"].default_value = max(0.02, min(0.45, 0.12 + shade_bias))
+    mr.inputs["To Max"].default_value = max(0.58, min(0.98, 0.90 + shade_bias))
     nt.links.new(dot.outputs["Value"], mr.inputs["Value"])
 
     shade_socket = mr.outputs["Result"]
@@ -272,29 +272,25 @@ def _make_diffuse_material(
     if surface_detail and detail_preset != "none":
         tc = nt.nodes.new("ShaderNodeTexCoord")
 
-        # Rotate Object coords so Brick's 2D (X, Y) plane aligns with camera-facing (X, Z) + slight wrap
+        # Orthogonal alignment: Brick 2D (X, Y) maps strictly to camera-facing (X, Z) — ZERO diagonal stripes!
         mapping = nt.nodes.new("ShaderNodeMapping")
         mapping.vector_type = "POINT"
-        mapping.inputs["Rotation"].default_value = (
-            math.radians(90.0),
-            0.0,
-            math.radians(20.0),
-        )
+        mapping.inputs["Rotation"].default_value = (math.radians(90.0), 0.0, 0.0)
         nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
 
-        # Layer 1: Brick armor/plate seams (breaks large areas into staggered panels + dark mortar lines)
+        # Layer 1: Broad architectural armor plate panels (2-3 sleek cuirass/helm plates, zero masonry clutter)
         brick = nt.nodes.new("ShaderNodeTexBrick")
         brick.offset = 0.5
         brick.squash = 1.0
-        brick.inputs["Color1"].default_value = (0.76, 0.76, 0.76, 1.0)
-        brick.inputs["Color2"].default_value = (0.30, 0.30, 0.30, 1.0)
-        brick.inputs["Mortar"].default_value = (0.04, 0.04, 0.04, 1.0)
-        brick.inputs["Scale"].default_value = 2.0 * detail_scale
-        brick.inputs["Mortar Size"].default_value = 0.09
+        brick.inputs["Color1"].default_value = (0.62, 0.62, 0.62, 1.0)
+        brick.inputs["Color2"].default_value = (0.42, 0.42, 0.42, 1.0)
+        brick.inputs["Mortar"].default_value = (0.14, 0.14, 0.14, 1.0)
+        brick.inputs["Scale"].default_value = 1.15 * detail_scale
+        brick.inputs["Mortar Size"].default_value = 0.052
         brick.inputs["Mortar Smooth"].default_value = 0.0
         brick.inputs["Bias"].default_value = 0.0
-        brick.inputs["Brick Width"].default_value = 0.85
-        brick.inputs["Row Height"].default_value = 0.55
+        brick.inputs["Brick Width"].default_value = 1.05
+        brick.inputs["Row Height"].default_value = 0.72
         nt.links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
 
         brick_bw = nt.nodes.new("ShaderNodeRGBToBW")
@@ -305,17 +301,19 @@ def _make_diffuse_material(
         nt.links.new(brick_bw.outputs["Val"], brick_ctr.inputs[0])
         brick_wt = nt.nodes.new("ShaderNodeMath")
         brick_wt.operation = "MULTIPLY"
-        brick_wt.inputs[1].default_value = 0.36 if detail_preset != "slime_translucent" else 0.18
+        is_limb_mat = mat_name.startswith(("hand_", "foot_", "fore_", "hind_", "pseudopod_"))
+        base_brick_wt = 0.26 if detail_preset != "slime_translucent" else 0.14
+        brick_wt.inputs[1].default_value = base_brick_wt * (0.75 if is_limb_mat else 1.0)
         nt.links.new(brick_ctr.outputs["Value"], brick_wt.inputs[0])
 
-        # Layer 2: Wave horizontal anatomical bands / straps / ribs along Z
+        # Layer 2: Broad horizontal chest/belt/greave tonal separation along Object Z
         wave = nt.nodes.new("ShaderNodeTexWave")
         wave.wave_type = "BANDS"
         wave.bands_direction = "Z"
         wave.wave_profile = "SIN"
-        wave.inputs["Scale"].default_value = 2.0 * detail_scale
-        wave.inputs["Distortion"].default_value = 1.2
-        wave.inputs["Detail"].default_value = 1.0
+        wave.inputs["Scale"].default_value = 0.85 * detail_scale
+        wave.inputs["Distortion"].default_value = 0.0
+        wave.inputs["Detail"].default_value = 0.0
         nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
 
         wave_ctr = nt.nodes.new("ShaderNodeMath")
@@ -324,37 +322,19 @@ def _make_diffuse_material(
         nt.links.new(_socket(wave.outputs, "Factor", "Fac"), wave_ctr.inputs[0])
         wave_wt = nt.nodes.new("ShaderNodeMath")
         wave_wt.operation = "MULTIPLY"
-        wave_wt.inputs[1].default_value = 0.22
+        base_wave_wt = 0.20 if detail_preset != "slime_translucent" else 0.14
+        wave_wt.inputs[1].default_value = base_wave_wt * (0.75 if is_limb_mat else 1.0)
         nt.links.new(wave_ctr.outputs["Value"], wave_wt.inputs[0])
 
-        # Layer 3: 3D Voronoi flat-cell micro-panels (solid >=2px polygonal facets, zero 1px static)
-        vor = nt.nodes.new("ShaderNodeTexVoronoi")
-        vor.voronoi_dimensions = "3D"
-        vor.feature = "F1"
-        vor.inputs["Scale"].default_value = 2.8 * detail_scale
-        vor.inputs["Randomness"].default_value = 0.80
-        nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
-
-        vor_bw = nt.nodes.new("ShaderNodeRGBToBW")
-        nt.links.new(vor.outputs["Color"], vor_bw.inputs["Color"])
-        vor_ctr = nt.nodes.new("ShaderNodeMath")
-        vor_ctr.operation = "SUBTRACT"
-        vor_ctr.inputs[1].default_value = 0.5
-        nt.links.new(vor_bw.outputs["Val"], vor_ctr.inputs[0])
-        vor_wt = nt.nodes.new("ShaderNodeMath")
-        vor_wt.operation = "MULTIPLY"
-        vor_wt.inputs[1].default_value = 0.34
-        nt.links.new(vor_ctr.outputs["Value"], vor_wt.inputs[0])
-
-        # Layer 4: Subtle rim highlight accent
+        # Layer 3: Crisp silhouette rim highlight accent
         lw = nt.nodes.new("ShaderNodeLayerWeight")
-        lw.inputs["Blend"].default_value = 0.32
+        lw.inputs["Blend"].default_value = 0.28
         rim_wt = nt.nodes.new("ShaderNodeMath")
         rim_wt.operation = "MULTIPLY"
-        rim_wt.inputs[1].default_value = 0.14
+        rim_wt.inputs[1].default_value = 0.12
         nt.links.new(lw.outputs["Fresnel"], rim_wt.inputs[0])
 
-        # Sum directional shade + brick + wave + voronoi + rim
+        # Combine directional form lighting + architectural plate bevels + trim bands + rim
         add1 = nt.nodes.new("ShaderNodeMath")
         add1.operation = "ADD"
         nt.links.new(shade_socket, add1.inputs[0])
@@ -367,16 +347,11 @@ def _make_diffuse_material(
 
         add3 = nt.nodes.new("ShaderNodeMath")
         add3.operation = "ADD"
+        add3.use_clamp = True
         nt.links.new(add2.outputs["Value"], add3.inputs[0])
-        nt.links.new(vor_wt.outputs["Value"], add3.inputs[1])
+        nt.links.new(rim_wt.outputs["Value"], add3.inputs[1])
 
-        add4 = nt.nodes.new("ShaderNodeMath")
-        add4.operation = "ADD"
-        add4.use_clamp = True
-        nt.links.new(add3.outputs["Value"], add4.inputs[0])
-        nt.links.new(rim_wt.outputs["Value"], add4.inputs[1])
-
-        shade_socket = add4.outputs["Value"]
+        shade_socket = add3.outputs["Value"]
 
     # Stepped CONSTANT ColorRamp locked to palette ramp RGBs
     stops_rgb = [tuple(int(c) for c in col) for col in ramp_rgb]
@@ -825,7 +800,7 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
     }
     diffuse_mats: Dict[str, Any] = {}
     for pname, ramp in part_ramps.items():
-        bias = 0.04 if pname == "head" else (-0.04 if pname.endswith("_l") else 0.0)
+        bias = 0.06 if pname == "head" else (-0.05 if pname.endswith("_l") else 0.0)
         diffuse_mats[pname] = _make_diffuse_material(
             pname,
             ramp,

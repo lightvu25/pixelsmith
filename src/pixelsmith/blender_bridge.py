@@ -27,6 +27,7 @@ from . import anatomy as _anatomy_mod
 from .anatomy import (
     PART_NONE,
     SpecError,
+    _extract_enclosed_holes,
     _longest_workspace_prefix,
     check_closed_keys,
     check_no_approval_keys,
@@ -851,6 +852,219 @@ def _map_partid_frame(
     return p_grid
 
 
+def _fill_enclosed_part_holes(
+    c_grid: np.ndarray,
+    p_grid: np.ndarray,
+    norm_rgba: np.ndarray,
+    n_body_parts: int,
+) -> None:
+    """Fill enclosed Part-ID holes (small transparent pinholes & enclosed foreign-part specks) in place.
+
+    Eliminates `new-part-hole` while keeping diffuse/normal alpha parity exact.
+    """
+    h, w = c_grid.shape
+    for _pass in range(4):
+        changed = False
+        areas = [(int((p_grid == pidx).sum()), pidx) for pidx in range(n_body_parts)]
+        areas.sort(reverse=True)
+        for area_p, pidx in areas:
+            if area_p < 8:
+                continue
+            holes = _extract_enclosed_holes(p_grid == pidx, 8)
+            if not holes:
+                continue
+            for hole in holes:
+                hole_pts = sorted(hole)
+                trans_pts = [(hx, hy) for hx, hy in hole_pts if int(c_grid[hy, hx]) < 0]
+                opaque_pts = [(hx, hy) for hx, hy in hole_pts if int(c_grid[hy, hx]) >= 0]
+                if len(trans_pts) > 16:
+                    continue
+                for hx, hy in trans_pts:
+                    counts: Dict[int, int] = {}
+                    neigh_norm: Optional[np.ndarray] = None
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if dy == 0 and dx == 0:
+                                continue
+                            nx, ny = hx + dx, hy + dy
+                            if 0 <= nx < w and 0 <= ny < h and int(p_grid[ny, nx]) == pidx and int(c_grid[ny, nx]) >= 0:
+                                col = int(c_grid[ny, nx])
+                                counts[col] = counts.get(col, 0) + 1
+                                if neigh_norm is None:
+                                    neigh_norm = norm_rgba[ny, nx].copy()
+                    if counts:
+                        best_c = max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0]
+                        c_grid[hy, hx] = np.int16(best_c)
+                        p_grid[hy, hx] = np.int16(pidx)
+                        norm_rgba[hy, hx] = neigh_norm if neigh_norm is not None else FLAT_NORMAL_RGBA
+                        changed = True
+                if opaque_pts:
+                    for hx, hy in opaque_pts:
+                        if int(p_grid[hy, hx]) != pidx:
+                            p_grid[hy, hx] = np.int16(pidx)
+                            changed = True
+        if not changed:
+            break
+
+
+def _cleanup_interior_1px_orphans(c_grid: np.ndarray, p_grid: np.ndarray) -> None:
+    """Replace isolated 1px color specks (zero same-color 8-neighbors) with majority 8-neighbor color.
+
+    Strictly preserves silhouette (`c_grid >= 0`) and continuous outline edges (`0px` normal drift).
+    """
+    h, w = c_grid.shape
+    op = c_grid >= 0
+    if not op.any() or h < 3 or w < 3:
+        return
+    for _pass in range(2):
+        pad = np.pad(c_grid, 1, constant_values=-999)
+        same = np.zeros_like(op)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                same |= pad[1 + dy : 1 + dy + h, 1 + dx : 1 + dx + w] == c_grid
+        orphans = op & (~same)
+        if not orphans.any():
+            break
+        ys, xs = np.nonzero(orphans)
+        for py, px in zip(ys.tolist(), xs.tolist()):
+            pid = int(p_grid[py, px])
+            counts: Dict[int, int] = {}
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    if dy == 0 and dx == 0:
+                        continue
+                    nx, ny = px + dx, py + dy
+                    if 0 <= nx < w and 0 <= ny < h and int(p_grid[ny, nx]) == pid and int(c_grid[ny, nx]) >= 0:
+                        col = int(c_grid[ny, nx])
+                        counts[col] = counts.get(col, 0) + 1
+            if not counts:
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        if dy == 0 and dx == 0:
+                            continue
+                        nx, ny = px + dx, py + dy
+                        if 0 <= nx < w and 0 <= ny < h and int(c_grid[ny, nx]) >= 0:
+                            col = int(c_grid[ny, nx])
+                            counts[col] = counts.get(col, 0) + 1
+            if counts:
+                c_grid[py, px] = np.int16(max(counts.items(), key=lambda kv: (kv[1], -kv[0]))[0])
+
+
+def _mask_to_horizontal_runs(mask: np.ndarray) -> List[Tuple[int, int, int]]:
+    """Decompose a 2D boolean mask into exact horizontal `(x, y, width)` runs."""
+    runs: List[Tuple[int, int, int]] = []
+    h, w = mask.shape
+    ys_nonempty = np.nonzero(mask.any(axis=1))[0]
+    for y_val in ys_nonempty.tolist():
+        row = mask[y_val]
+        x = 0
+        while x < w:
+            if row[x]:
+                x0 = x
+                while x < w and row[x]:
+                    x += 1
+                runs.append((x0, y_val, x - x0))
+            else:
+                x += 1
+    return runs
+
+
+def _build_cohesive_part_ramps(
+    pal_rgb: Sequence[RGB],
+    archetype: str,
+    limb_names: Sequence[str],
+) -> Tuple[Dict[str, List[List[int]]], List[List[int]], List[List[int]]]:
+    """Select strictly hue-cohesive CIE Lab material ramps per part (zero multi-hue camo mixing)."""
+    n_pal = len(pal_rgb)
+    pal_arr = np.asarray(pal_rgb, dtype=np.uint8).reshape(-1, 3)
+    lab = srgb_to_lab(pal_arr)
+    L_vals = lab[:, 0]
+    a_vals = lab[:, 1]
+    b_vals = lab[:, 2]
+    C_vals = np.hypot(a_vals, b_vals)
+    H_vals = (np.degrees(np.arctan2(b_vals, a_vals)) + 360.0) % 360.0
+
+    order_all = sorted(range(n_pal), key=lambda idx: (float(L_vals[idx]), idx))
+    dark_idx = order_all[0]
+
+    def _finalize_family(idxs: Sequence[int], *, target_len: int = 4, prefer_bright: bool = True) -> List[int]:
+        uniq = sorted(set(idxs), key=lambda i: (float(L_vals[i]), i))
+        if dark_idx not in uniq:
+            uniq = [dark_idx, *uniq]
+        if len(uniq) < min(target_len, n_pal):
+            ref_a = float(np.mean([a_vals[i] for i in uniq]))
+            ref_b = float(np.mean([b_vals[i] for i in uniq]))
+            cands = [i for i in order_all if i not in uniq]
+            cands.sort(key=lambda i: (math.hypot(float(a_vals[i]) - ref_a, float(b_vals[i]) - ref_b), abs(float(L_vals[i]) - 50.0)))
+            for ci in cands:
+                uniq.append(ci)
+                if len(uniq) >= min(target_len, n_pal):
+                    break
+            uniq.sort(key=lambda i: (float(L_vals[i]), i))
+        if not prefer_bright and len(uniq) > target_len:
+            uniq = uniq[:target_len]
+        elif len(uniq) > target_len:
+            picks = [
+                min(len(uniq) - 1, int(round(k * (len(uniq) - 1) / float(target_len - 1))))
+                for k in range(target_len)
+            ]
+            uniq = sorted({uniq[p] for p in picks}, key=lambda i: (float(L_vals[i]), i))
+        return uniq
+
+    neutral_idxs = [i for i in order_all if float(C_vals[i]) <= 20.0]
+    blue_idxs = [i for i in order_all if float(C_vals[i]) > 14.0 and 230.0 <= float(H_vals[i]) <= 315.0]
+    warm_idxs = [i for i in order_all if float(C_vals[i]) > 14.0 and (float(H_vals[i]) <= 95.0 or float(H_vals[i]) >= 315.0)]
+    green_idxs = [i for i in order_all if float(C_vals[i]) > 14.0 and 95.0 < float(H_vals[i]) < 230.0]
+
+    steel_idxs = _finalize_family(neutral_idxs if len(neutral_idxs) >= 3 else order_all, target_len=5, prefer_bright=True)
+    dark_slate_seed = [i for i in neutral_idxs if float(L_vals[i]) <= 62.0]
+    dark_blue_seed = [i for i in blue_idxs if float(L_vals[i]) <= 45.0]
+    back_slate_idxs = _finalize_family([*dark_slate_seed, *dark_blue_seed[:1]], target_len=4, prefer_bright=False)
+    cobalt_idxs = _finalize_family(blue_idxs if len(blue_idxs) >= 3 else steel_idxs, target_len=5, prefer_bright=True)
+    warm_family_idxs = _finalize_family(warm_idxs if len(warm_idxs) >= 3 else steel_idxs, target_len=5, prefer_bright=True)
+    green_family_idxs = _finalize_family(green_idxs if len(green_idxs) >= 3 else steel_idxs, target_len=5, prefer_bright=True)
+
+    def _to_rgbs(idxs: Sequence[int]) -> List[List[int]]:
+        return [[int(pal_rgb[i][0]), int(pal_rgb[i][1]), int(pal_rgb[i][2])] for i in idxs]
+
+    steel_rgb = _to_rgbs(steel_idxs)
+    back_slate_rgb = _to_rgbs(back_slate_idxs)
+    cobalt_rgb = _to_rgbs(cobalt_idxs)
+    warm_rgb = _to_rgbs(warm_family_idxs)
+    green_rgb = _to_rgbs(green_family_idxs)
+
+    part_ramps: Dict[str, List[List[int]]] = {}
+    if archetype == "slime_blob":
+        part_ramps["torso"] = green_rgb
+        part_ramps["head"] = green_rgb
+        for ln in limb_names:
+            part_ramps[ln] = green_rgb
+    elif archetype == "quadruped":
+        part_ramps["torso"] = warm_rgb
+        part_ramps["head"] = warm_rgb
+        for ln in limb_names:
+            part_ramps[ln] = back_slate_rgb if ln.endswith("_l") else warm_rgb
+    elif archetype == "heavy_boss":
+        part_ramps["torso"] = warm_rgb
+        part_ramps["head"] = steel_rgb
+        for ln in limb_names:
+            part_ramps[ln] = back_slate_rgb if ln.endswith("_l") else steel_rgb
+    else:
+        part_ramps["torso"] = steel_rgb
+        part_ramps["head"] = steel_rgb
+        for ln in limb_names:
+            if ln.endswith("_l"):
+                part_ramps[ln] = back_slate_rgb
+            elif ln.startswith("foot"):
+                part_ramps[ln] = steel_rgb
+            else:
+                part_ramps[ln] = steel_rgb
+
+    return part_ramps, steel_rgb, warm_rgb
+
+
 def _mask_bbox(mask: np.ndarray) -> List[int]:
     if not mask.any():
         return [0, 0, 0, 0]
@@ -1254,9 +1468,12 @@ def quantize_blender_passes_to_m2_project(
             )
 
         p_grid = _map_partid_frame(pid_arrs[k], post_op, legend_rgb)
-        s_grid = p_grid.copy()  # 1-to-1 part -> seg_<part> index on layer "body"
-
         norm_rgba = normalize_blender_normal_rgba(norm_raw_arrs[k], post_op, y_convention=norm_conv)
+
+        # Fill small enclosed Part-ID holes & clean isolated 1px interior specks (0px silhouette/normal drift!)
+        _fill_enclosed_part_holes(c_grid, p_grid, norm_rgba, len(body_part_names))
+        _cleanup_interior_1px_orphans(c_grid, p_grid)
+        s_grid = p_grid.copy()  # 1-to-1 part -> seg_<part> index on layer "body"
 
         # Hard asymmetric floor clamp: shift body diffuse, parts, segs, normal RGBA & anchors by exact dy <= 0
         l_colors = {"body": c_grid}
@@ -1403,7 +1620,9 @@ def quantize_blender_passes_to_m2_project(
     layers_p = out_p / "layers.json"
     _write_guarded_text(layers_p, json.dumps(layers_obj, indent=2) + "\n", explicit_w_root)
 
-    # 9. Emit exact M2 frame patches `f1.patch .. f{N-1}.patch` on `layer body`
+    # 9. Emit exact delta M2 frame patches `f1.patch .. f{N-1}.patch` against `base: "f0"` on `layer body`.
+    # Unchanged pixels `(color_k == color_0) & (part_k == part_0)` are NEVER erased or repainted,
+    # preserving Frame-0 rigid lineage and preventing `deform-shimmer-budget` / `redraw-suspected`.
     patch_paths: List[Path] = []
     frame_entries: List[Dict[str, Any]] = [
         {
@@ -1414,43 +1633,33 @@ def quantize_blender_passes_to_m2_project(
             "events": [],
         }
     ]
+    base_c = body_colors_list[0]
+    base_p = body_parts_list[0]
     for k in range(1, n_frames):
         fid = frame_ids[k]
-        prev_c, cur_c = body_colors_list[k - 1], body_colors_list[k]
-        prev_s, cur_s = body_segs_list[k - 1], body_segs_list[k]
+        cur_c = body_colors_list[k]
+        cur_p = body_parts_list[k]
 
-        changed_segs: List[Tuple[str, str, np.ndarray, np.ndarray]] = []
-        for sidx, pname in enumerate(body_part_names):
-            sid = f"seg_{pname}"
-            m_prev = (prev_s == sidx) & (prev_c >= 0)
-            m_cur = (cur_s == sidx) & (cur_c >= 0)
-            c_prev_s = np.where(m_prev, prev_c, TRANSPARENT)
-            c_cur_s = np.where(m_cur, cur_c, TRANSPARENT)
-            if not np.array_equal(c_prev_s, c_cur_s):
-                changed_segs.append((sid, pname, m_prev, m_cur))
+        clear_mask = (base_c >= 0) & ((cur_c < 0) | (cur_p != base_p))
+        paint_any = (cur_c >= 0) & ((cur_c != base_c) | (cur_p != base_p))
 
         f_entry: Dict[str, Any] = {
             "id": fid,
-            "base": frame_ids[k - 1],
+            "base": "f0",
             "duration_ms": durations[k],
             "kind": "key",
             "events": [],
         }
-        if changed_segs:
-            lines: List[str] = [f"# blender {action} frame {fid}"]
-            # Step 1: clear all changed segments on `body` before repainting (zero ownership conflicts)
-            for sid, _pname, m_prev, _m_cur in changed_segs:
-                if m_prev.any():
-                    ys, xs = np.nonzero(m_prev)
-                    x0, y0 = int(xs.min()), int(ys.min())
-                    bw = int(xs.max()) - x0 + 1
-                    bh = int(ys.max()) - y0 + 1
-                    lines.append(f"deform_clear {x0},{y0},{bw},{bh} segment {sid}")
-            # Step 2: paint exact updated pixels per semantic part on `layer body`
-            for _sid, pname, _m_prev, m_cur in changed_segs:
-                if not m_cur.any():
+        if clear_mask.any() or paint_any.any():
+            lines: List[str] = [f"# blender {action} delta frame {fid} (base=f0)"]
+            if clear_mask.any():
+                for rx, ry, rw in _mask_to_horizontal_runs(clear_mask):
+                    lines.append(f"deform_clear {rx},{ry},{rw},1 layer body")
+            for pidx, pname in enumerate(body_part_names):
+                m_part = paint_any & (cur_p == pidx)
+                if not m_part.any():
                     continue
-                ys, xs = np.nonzero(m_cur)
+                ys, xs = np.nonzero(m_part)
                 x0, y0 = int(xs.min()), int(ys.min())
                 x1, y1 = int(xs.max()), int(ys.max())
                 lines.append("own -")
@@ -1459,12 +1668,11 @@ def quantize_blender_passes_to_m2_project(
                 lines.append(f"at {x0},{y0} --deform")
                 for py in range(y0, y1 + 1):
                     row_chars = [
-                        CHARSET[int(cur_c[py, px])] if bool(m_cur[py, px]) else "."
+                        CHARSET[int(cur_c[py, px])] if bool(m_part[py, px]) else "."
                         for px in range(x0, x1 + 1)
                     ]
                     lines.append("".join(row_chars))
                 lines.append("")
-            # Reset ownership so downstream Pass-2 layer appends never hit active_own mismatch
             lines.append("own -")
             patch_name = f"{fid}.patch"
             patch_p = out_p / patch_name
@@ -1956,7 +2164,6 @@ def _build_draft_rig_job_payload(
     """Pre-solve `pixelsmith-rig25d/1` 3D kinematics into a self-contained job JSON for Blender."""
     from .kinematics import solve_two_bone_2d
     from .rig25d import (
-        _build_material_ramps,
         _dedup_keep_order,
         _primary_driver_limb,
         _resolve_attachment_mount,
@@ -1972,7 +2179,6 @@ def _build_draft_rig_job_payload(
     pal_hex = list(rig["palette"])
     pal_rgb = [parse_hex(hx) for hx in pal_hex]
     pal_lum = srgb_to_lab(np.array(pal_rgb, dtype=np.uint8))[:, 0]
-    ramps = _build_material_ramps(pal_hex)
 
     limb_names = list(chains.keys())
     body_part_names = ["torso", "head", *limb_names]
@@ -1981,26 +2187,8 @@ def _build_draft_rig_job_payload(
         for idx, pname in enumerate(body_part_names)
     }
 
-    # Build 4-stop RGB ramps per semantic part (ensure >= 4 luminance levels when palette permits)
-    pal_order = sorted(range(len(pal_rgb)), key=lambda idx: (float(pal_lum[idx]), idx))
-
-    def _ramp_rgbs(idxs: Sequence[int]) -> List[List[int]]:
-        clean = list(idxs)
-        if len(clean) < 4 and len(pal_order) >= 4:
-            for frac in (0.10, 0.36, 0.65, 0.90):
-                cand = pal_order[min(len(pal_order) - 1, int(round(frac * (len(pal_order) - 1))))]
-                if cand not in clean:
-                    clean.append(cand)
-            clean.sort(key=lambda idx: (float(pal_lum[idx]), idx))
-        return [[int(pal_rgb[i][0]), int(pal_rgb[i][1]), int(pal_rgb[i][2])] for i in clean]
-
-    part_ramps: Dict[str, List[List[int]]] = {
-        "torso": _ramp_rgbs(ramps["torso"]),
-        "head": _ramp_rgbs(ramps["head"]),
-    }
-    for ln in limb_names:
-        base_r = ramps["limb_fg"] if ln.endswith("_r") else ramps["limb_bg"]
-        part_ramps[ln] = _ramp_rgbs(base_r)
+    # Select strictly hue-cohesive CIE Lab ramps per part (zero multi-hue camo noise)
+    part_ramps, steel_ramp_rgb, warm_ramp_rgb = _build_cohesive_part_ramps(pal_rgb, arch, limb_names)
 
     # Limb radii per archetype (matching rig25d.py proportions)
     if arch == "heavy_boss":
@@ -2040,6 +2228,10 @@ def _build_draft_rig_job_payload(
             cidxs = _dedup_keep_order([int(c) for c in att["color_indices"]])
             cidxs.sort(key=lambda idx: (float(pal_lum[idx]), idx))
             att_entry["ramp_rgb"] = [list(pal_rgb[i]) for i in cidxs]
+        elif att_entry["shape"] == "cape":
+            att_entry["ramp_rgb"] = warm_ramp_rgb
+        elif att_entry["shape"] in ("blade", "shield", "pauldron"):
+            att_entry["ramp_rgb"] = steel_ramp_rgb
         atts_meta.append(att_entry)
 
     frames_payload: List[Dict[str, Any]] = []

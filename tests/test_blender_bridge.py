@@ -1709,3 +1709,92 @@ def test_live_blender_ingest_object_linked_shared_mesh_and_border_override_regre
         assert med_b >= 220.0, f"B channel corrupted (expected +Z toward camera >= 220): median B={med_b}"
 
 
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_live_blender_64_and_128_idle_and_attack_zero_holes_zero_shimmer_budget(tmp_path: Path):
+    """Task 4C craft & QA regression:
+    - 64x64 and 128x128 humanoid idle (12f): T1_FAIL == [] and T2_FAIL == []
+      (zero new-part-hole, zero deform-shimmer-budget, zero low-detail-large-part, zero ground-plane-penetration),
+      plus delta patches anchored on base='f0' preserving Frame-0 lineage.
+    - 64x64 and 128x128 humanoid attack (12f) with blade: T1_FAIL == [] and zero
+      new-part-hole / low-detail-large-part / ground-plane-penetration.
+    """
+    from pixelsmith.anim import resolve_frames_with_trace
+    from pixelsmith.blender_bridge import draft_blender_rig
+    from pixelsmith.choreo import load_choreography
+    from pixelsmith.qa import check_low_detail_large_parts, evaluate_anim_qa
+    from pixelsmith.rig25d import init_rig25d
+    from pixelsmith.visual_plan import load_visual_plan
+
+    ws = tmp_path / "ws_4c_craft"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    for sz in (64, 128):
+        rig = init_rig25d(archetype="humanoid", canvas_size=(sz, sz))
+        scale = sz / 64.0
+        rig["attachments"] = [
+            {
+                "id": "greatsword",
+                "mount": "hand_r",
+                "shape": "blade",
+                "length_px": 18.0 * scale,
+                "width_px": 3.5 * scale,
+                "angle_offset_deg": -20.0,
+                "anchors": ["weapon_base", "weapon_tip"],
+            }
+        ]
+        rp = ws / f"knight_{sz}.rig.json"
+        rp.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+
+        # 1. Idle (12f): strictly T1_FAIL == [] and T2_FAIL == []
+        out_idle = ws / f"knight_{sz}_idle"
+        rep_idle = draft_blender_rig(
+            rp, action="idle", out_dir=out_idle, frames=12, normal_maps=True, workspace_root=ws
+        )
+        sp_idle = load_spec(rep_idle["spec"], workspace_root=str(ws))
+        assert all(fe.base == "f0" for fe in sp_idle.frames[1:]), "delta patches must anchor on base='f0'"
+        frs_idle, op_idle = resolve_frames_with_trace(sp_idle)
+        vp_idle = load_visual_plan(rep_idle["visual_plan"])
+        ch_idle = load_choreography(
+            rep_idle["choreography"],
+            anatomy_spec=sp_idle.anatomy_spec,
+            valid_frame_ids={f.id for f in sp_idle.frames},
+        )
+        qa_idle = evaluate_anim_qa(sp_idle, frs_idle, op_table=op_idle, visual_plan=vp_idle, choreo=ch_idle)
+        t1_idle = [f for f in qa_idle["findings"] if f.get("tier") == "tier1_invariants"]
+        t2_idle = [f for f in qa_idle["findings"] if f.get("tier") == "tier2_contracts"]
+        assert t1_idle == [], f"{sz}x{sz} idle T1_FAIL: {t1_idle}"
+        assert t2_idle == [], f"{sz}x{sz} idle T2_FAIL: {t2_idle}"
+        assert check_low_detail_large_parts(
+            frs_idle[0].grid,
+            anatomy_spec=sp_idle.anatomy_spec,
+            layers_spec=sp_idle.layers_spec,
+            m2_state=frs_idle[0].m2_state,
+            visual_plan=vp_idle,
+            frame_id="f0",
+            style=sp_idle.style,
+            spec_name=sp_idle.name,
+        ) == []
+
+        # 2. Attack (12f): strictly T1_FAIL == [] and zero new-part-hole / low-detail / ground-plane-penetration
+        out_atk = ws / f"knight_{sz}_attack"
+        rep_atk = draft_blender_rig(
+            rp, action="attack", out_dir=out_atk, frames=12, normal_maps=True, workspace_root=ws
+        )
+        sp_atk = load_spec(rep_atk["spec"], workspace_root=str(ws))
+        frs_atk, op_atk = resolve_frames_with_trace(sp_atk)
+        vp_atk = load_visual_plan(rep_atk["visual_plan"])
+        ch_atk = load_choreography(
+            rep_atk["choreography"],
+            anatomy_spec=sp_atk.anatomy_spec,
+            valid_frame_ids={f.id for f in sp_atk.frames},
+        )
+        qa_atk = evaluate_anim_qa(sp_atk, frs_atk, op_table=op_atk, visual_plan=vp_atk, choreo=ch_atk)
+        t1_atk = [f for f in qa_atk["findings"] if f.get("tier") == "tier1_invariants"]
+        assert t1_atk == [], f"{sz}x{sz} attack T1_FAIL: {t1_atk}"
+        atk_codes = {f["code"] for f in qa_atk["findings"]}
+        for forbidden in ("new-part-hole", "low-detail-large-part", "ground-plane-penetration", "material-color-violation"):
+            assert forbidden not in atk_codes, f"{sz}x{sz} attack emitted {forbidden}: {qa_atk['findings']}"
+
+
+
