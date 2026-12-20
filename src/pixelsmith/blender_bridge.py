@@ -7,6 +7,7 @@ requiring Blender to be installed. Optional Blender execution (Task 4B) builds o
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections import deque
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -21,6 +23,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image
 
+from . import anatomy as _anatomy_mod
 from .anatomy import (
     PART_NONE,
     SpecError,
@@ -29,18 +32,19 @@ from .anatomy import (
     check_no_approval_keys,
     connected_components_mask,
     establish_trusted_workspace_root,
+    format_parts_grid,
     is_int_strict,
     is_num_strict,
     is_symlink_or_junction,
     load_anatomy,
-    save_parts_grid,
+    verify_entry_contained,
     write_anatomy_lock,
 )
-from .anchors import ANCHORS_SCHEMA, build_anchors_doc, save_anchors
+from .anchors import ANCHORS_SCHEMA, build_anchors_doc, validate_anchors
 from .choreo import ACTION_CLASSES, V1_PHASES, validate_choreography
 from .grid import TRANSPARENT, Grid
 from .ground import clamp_grid_to_ground_y
-from .layers import SEG_NONE, load_layers, save_segments_grid
+from .layers import SEG_NONE, format_segments_grid, load_layers
 from .motion_plan import load_motion_plan
 from .normal_map import (
     FLAT_NORMAL_RGBA,
@@ -50,10 +54,13 @@ from .normal_map import (
 )
 from .palette import (
     CHARSET,
+    MAX_COLORS,
+    PRESETS,
     RGB,
     indexed_to_rgba,
     load_palette,
     nearest_indices,
+    parse_hex,
     srgb_to_lab,
     to_hex,
 )
@@ -507,60 +514,241 @@ def apply_selective_pixel_outline(
 # ---------------------------------------------------------------------------
 
 
-def _assert_safe_path_components(p: Path) -> None:
-    raw = os.fspath(p)
-    if not raw or "\x00" in raw:
-        raise BlenderBridgeError(f"invalid-relative-path: invalid path {p!r}", code="invalid-relative-path")
-    cur = Path(os.path.abspath(p))
-    while True:
-        if is_symlink_or_junction(cur):
-            raise BlenderBridgeError(
-                f"path-escapes-trusted-root: symlink/junction {cur}",
-                code="path-escapes-trusted-root",
-            )
-        if cur == cur.parent:
-            break
-        cur = cur.parent
+def _check_not_symlink(p: Path) -> None:
+    if is_symlink_or_junction(p) or _anatomy_mod.is_symlink_or_junction(p):
+        raise BlenderBridgeError(
+            f"path-escapes-trusted-root: symlink/junction {p}",
+            code="path-escapes-trusted-root",
+        )
 
 
 def _validate_out_dir_contained(out_p: Path, workspace_root: Optional[Path]) -> Optional[Path]:
-    """Validate `out_p` against symlinks/junctions and optional trusted `workspace_root`."""
-    _assert_safe_path_components(out_p)
+    """Validate `out_p` without walking above `workspace_root` (macOS `/var` -> `/private/var` safe)."""
+    raw = os.fspath(out_p)
+    if not raw or "\x00" in raw:
+        raise BlenderBridgeError(f"invalid-relative-path: invalid path {out_p!r}", code="invalid-relative-path")
     out_abs = Path(os.path.abspath(out_p))
+    _check_not_symlink(out_abs)
     if out_abs.exists() and not out_abs.is_dir():
         raise BlenderBridgeError(
             f"invalid-relative-path: out_dir {out_p} exists and is not a directory",
             code="invalid-relative-path",
         )
-    if workspace_root is None:
-        return None
-    w_root = establish_trusted_workspace_root(out_abs, workspace_root=workspace_root, err_cls=BlenderBridgeError)
-    p0 = _longest_workspace_prefix(out_abs, w_root, BlenderBridgeError)
-    walk = p0
-    for seg in out_abs.relative_to(p0).parts:
-        walk = walk / seg
-        if is_symlink_or_junction(walk):
+
+    if workspace_root is not None:
+        wr_raw = os.fspath(workspace_root)
+        if not wr_raw or "\x00" in wr_raw:
             raise BlenderBridgeError(
-                f"path-escapes-trusted-root: symlink/junction {walk}",
+                f"invalid-relative-path: invalid workspace_root {workspace_root!r}",
+                code="invalid-relative-path",
+            )
+        _check_not_symlink(Path(workspace_root))
+        w_root = establish_trusted_workspace_root(out_abs, workspace_root=workspace_root, err_cls=BlenderBridgeError)
+        p0 = _longest_workspace_prefix(out_abs, w_root, BlenderBridgeError)
+        walk = p0
+        for seg in out_abs.relative_to(p0).parts:
+            walk = walk / seg
+            _check_not_symlink(walk)
+            if walk.exists():
+                if not walk.is_dir():
+                    raise BlenderBridgeError(
+                        f"invalid-relative-path: non-directory component {walk}",
+                        code="invalid-relative-path",
+                    )
+                if not walk.resolve(strict=True).is_relative_to(w_root):
+                    raise BlenderBridgeError(
+                        f"path-escapes-trusted-root: {walk} escapes workspace_root {w_root}",
+                        code="path-escapes-trusted-root",
+                    )
+        if not out_abs.resolve(strict=False).is_relative_to(w_root):
+            raise BlenderBridgeError(
+                f"path-escapes-trusted-root: out_dir {out_p} escapes workspace_root {w_root}",
                 code="path-escapes-trusted-root",
             )
-        if walk.exists():
-            if not walk.is_dir():
+        return w_root
+
+    # workspace_root is None: never walk OS root prefixes above enclosing repo or deepest existing ancestor
+    try:
+        inferred_root = establish_trusted_workspace_root(out_abs, err_cls=BlenderBridgeError)
+    except BlenderBridgeError as exc:
+        if exc.code != "untrusted-workspace-root":
+            raise
+        inferred_root = None
+
+    if inferred_root is not None:
+        p0 = _longest_workspace_prefix(out_abs, inferred_root, BlenderBridgeError)
+        walk = p0
+        for seg in out_abs.relative_to(p0).parts:
+            walk = walk / seg
+            _check_not_symlink(walk)
+            if walk.exists() and not walk.is_dir():
                 raise BlenderBridgeError(
                     f"invalid-relative-path: non-directory component {walk}",
                     code="invalid-relative-path",
                 )
-            if not walk.resolve(strict=True).is_relative_to(w_root):
-                raise BlenderBridgeError(
-                    f"path-escapes-trusted-root: {walk} escapes workspace_root {w_root}",
-                    code="path-escapes-trusted-root",
-                )
-    if not out_abs.resolve(strict=False).is_relative_to(w_root):
+    else:
+        anc = out_abs
+        while not anc.exists() and anc != anc.parent:
+            anc = anc.parent
+        _check_not_symlink(anc)
+        walk = anc
+        for seg in out_abs.relative_to(anc).parts:
+            walk = walk / seg
+            _check_not_symlink(walk)
+    return None
+
+
+def _guard_output_dir(dir_p: Path, w_root: Optional[Path]) -> None:
+    """Verify `dir_p` is not a symlink/junction and remains inside `w_root` when set."""
+    _check_not_symlink(dir_p)
+    if dir_p.exists():
+        if not dir_p.is_dir():
+            raise BlenderBridgeError(
+                f"invalid-relative-path: {dir_p} exists and is not a directory",
+                code="invalid-relative-path",
+            )
+        if w_root is not None and not dir_p.resolve(strict=True).is_relative_to(w_root):
+            raise BlenderBridgeError(
+                f"path-escapes-trusted-root: {dir_p} escapes workspace_root {w_root}",
+                code="path-escapes-trusted-root",
+            )
+
+
+def _guard_output_file(file_p: Path, w_root: Optional[Path]) -> None:
+    """Verify `file_p` and its parent are not symlinks/junctions and remain contained in `w_root`."""
+    _guard_output_dir(file_p.parent, w_root)
+    _check_not_symlink(file_p)
+    if file_p.exists():
+        if file_p.is_dir():
+            raise BlenderBridgeError(
+                f"invalid-relative-path: output target {file_p} is a directory",
+                code="invalid-relative-path",
+            )
+        if w_root is not None and not file_p.resolve(strict=True).is_relative_to(w_root):
+            raise BlenderBridgeError(
+                f"path-escapes-trusted-root: {file_p} escapes workspace_root {w_root}",
+                code="path-escapes-trusted-root",
+            )
+
+
+def _write_guarded_bytes(file_p: Path, payload: bytes, w_root: Optional[Path]) -> Path:
+    """Atomically write bytes to `file_p` after verifying parent and target are not symlinks/junctions."""
+    _guard_output_file(file_p, w_root)
+    file_p.parent.mkdir(parents=True, exist_ok=True)
+    _guard_output_dir(file_p.parent, w_root)
+    res_parent = file_p.parent.resolve(strict=True)
+    if w_root is not None and not res_parent.is_relative_to(w_root):
         raise BlenderBridgeError(
-            f"path-escapes-trusted-root: out_dir {out_p} escapes workspace_root {w_root}",
+            f"path-escapes-trusted-root: output parent {file_p.parent} escapes workspace_root {w_root}",
             code="path-escapes-trusted-root",
         )
-    return w_root
+    dst = res_parent / file_p.name
+    _check_not_symlink(file_p)
+    _check_not_symlink(dst)
+    fd, tmp_name = tempfile.mkstemp(dir=str(res_parent), prefix=f".{file_p.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _check_not_symlink(file_p)
+        _check_not_symlink(dst)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return file_p
+
+
+def _write_guarded_text(file_p: Path, text: str, w_root: Optional[Path]) -> Path:
+    return _write_guarded_bytes(file_p, text.encode("utf-8"), w_root)
+
+
+def _write_guarded_png(file_p: Path, rgba: np.ndarray, w_root: Optional[Path]) -> Path:
+    buf = io.BytesIO()
+    Image.fromarray(rgba, mode="RGBA").save(buf, format="PNG")
+    return _write_guarded_bytes(file_p, buf.getvalue(), w_root)
+
+
+def _load_contained_palette(palette_spec: Any, w_root: Optional[Path]) -> List[RGB]:
+    """Validate and load `palette_spec` with strict workspace containment and symlink rejection."""
+    if not isinstance(palette_spec, str) or not palette_spec.strip():
+        raise BlenderBridgeError(
+            f"invalid-field-type: palette_spec must be a non-empty string, got {palette_spec!r}",
+            code="invalid-field-type",
+        )
+    if "\x00" in palette_spec:
+        raise BlenderBridgeError(
+            f"invalid-relative-path: NUL byte in palette_spec {palette_spec!r}",
+            code="invalid-relative-path",
+        )
+    spec_s = palette_spec.strip()
+
+    # 1. Built-in preset name
+    if spec_s.lower() in PRESETS:
+        return load_palette(spec_s)
+
+    # 2. Inline hex color list (parsed without any filesystem probing)
+    if "/" not in spec_s and "\\" not in spec_s and ("," in spec_s or spec_s.startswith("#")):
+        try:
+            raw_colors = [parse_hex(tok) for tok in spec_s.split(",") if tok.strip()]
+        except ValueError as exc:
+            raise BlenderBridgeError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
+        seen: set[RGB] = set()
+        unique: List[RGB] = []
+        for c in raw_colors:
+            if c not in seen:
+                seen.add(c)
+                unique.append(c)
+        if not unique:
+            raise BlenderBridgeError(
+                f"invalid-spec-field: palette_spec {spec_s!r} contains no colors",
+                code="invalid-spec-field",
+            )
+        if len(unique) > MAX_COLORS:
+            raise BlenderBridgeError(
+                f"invalid-spec-field: palette has {len(unique)} colors; the maximum is {MAX_COLORS}",
+                code="invalid-spec-field",
+            )
+        return unique
+
+    # 3. File path candidate — strictly validated for containment & zero symlinks before reading
+    cand_p = Path(spec_s)
+    cand_abs = Path(os.path.abspath(cand_p))
+    if w_root is not None:
+        p0 = _longest_workspace_prefix(cand_abs.parent, w_root, BlenderBridgeError)
+        walk = p0
+        for seg in cand_abs.parent.relative_to(p0).parts:
+            walk = walk / seg
+            _check_not_symlink(walk)
+        _check_not_symlink(cand_p)
+        _check_not_symlink(cand_abs)
+        res_entry, _res_dir = verify_entry_contained(cand_p, w_root, err_cls=BlenderBridgeError)
+        try:
+            return load_palette(str(res_entry))
+        except (ValueError, OSError) as exc:
+            raise BlenderBridgeError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
+
+    _check_not_symlink(cand_p)
+    _check_not_symlink(cand_abs)
+    if not cand_abs.exists():
+        raise BlenderBridgeError(
+            f"invalid-spec-field: unknown palette {spec_s!r}",
+            code="invalid-spec-field",
+        )
+    if not cand_abs.is_file():
+        raise BlenderBridgeError(
+            f"invalid-spec-field: palette_spec {spec_s!r} is not a regular file",
+            code="invalid-spec-field",
+        )
+    try:
+        return load_palette(str(cand_abs))
+    except (ValueError, OSError) as exc:
+        raise BlenderBridgeError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
 
 
 def _standalone_workspace_fallback(entry_file: Path) -> Path:
@@ -984,18 +1172,41 @@ def quantize_blender_passes_to_m2_project(
             code="legend-capacity-exceeded",
         )
 
-    # 4. Validate palette & path containment before creating any files
-    try:
-        palette_rgb = load_palette(palette_spec)
-    except ValueError as exc:
-        raise BlenderBridgeError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
+    # 4. Validate path containment, palette, anchors, and pre-existing output targets BEFORE any write occurs
+    out_p = Path(out_dir)
+    explicit_w_root = _validate_out_dir_contained(out_p, Path(workspace_root) if workspace_root is not None else None)
+
+    palette_rgb = _load_contained_palette(palette_spec, explicit_w_root)
     pal_hex = [to_hex(rgb) for rgb in palette_rgb]
 
     frame_ids = [f"f{k}" for k in range(n_frames)]
     extracted_anchors = _extract_raw_frame_points(raw_anchors, frame_ids)
 
-    out_p = Path(out_dir)
-    explicit_w_root = _validate_out_dir_contained(out_p, Path(workspace_root) if workspace_root is not None else None)
+    # Pre-flight symlink/junction guard across every planned output dir & file BEFORE writing anything
+    _guard_output_dir(out_p, explicit_w_root)
+    planned_top_files = [
+        out_p / "master.pgrid",
+        out_p / "master.parts",
+        out_p / "master.segments",
+        out_p / "anatomy.json",
+        out_p / "layers.json",
+        out_p / "anchors.json",
+        out_p / "spec.json",
+        out_p / "visual_plan.json",
+        out_p / "choreography.json",
+        out_p / "motion_plan.json",
+        out_p / "anatomy.lock.json",
+        *(out_p / f"{fid}.patch" for fid in frame_ids[1:]),
+    ]
+    for pf in planned_top_files:
+        _guard_output_file(pf, explicit_w_root)
+    if normal_maps:
+        norm_dir_pre = out_p / "normals"
+        _guard_output_dir(norm_dir_pre, explicit_w_root)
+        _guard_output_file(norm_dir_pre / "normal_cache.json", explicit_w_root)
+        for fid in frame_ids:
+            _guard_output_file(norm_dir_pre / f"{fid}_normal.png", explicit_w_root)
+            _guard_output_file(norm_dir_pre / f"{fid}_body_normal.png", explicit_w_root)
 
     # 5. Per-frame quantization, interior outline, Part-ID mapping, normal normalization & ground clamp
     body_colors_list: List[np.ndarray] = []
@@ -1077,14 +1288,16 @@ def quantize_blender_passes_to_m2_project(
         norm_rgba_list.append(norm_rgba)
         clamp_dys.append(int(dy))
 
-    # 6. Create output directory and write Frame-0 master grids
+    # 6. Create output directory and write Frame-0 master grids (guarded atomic writes)
+    _guard_output_dir(out_p, explicit_w_root)
     out_p.mkdir(parents=True, exist_ok=True)
+    _guard_output_dir(out_p, explicit_w_root)
     master_pgrid_p = out_p / "master.pgrid"
     master_parts_p = out_p / "master.parts"
     master_segs_p = out_p / "master.segments"
-    Grid(body_colors_list[0], palette_rgb).save(str(master_pgrid_p))
-    save_parts_grid(str(master_parts_p), body_parts_list[0], part_names)
-    save_segments_grid(str(master_segs_p), body_segs_list[0], seg_names)
+    _write_guarded_text(master_pgrid_p, Grid(body_colors_list[0], palette_rgb).to_text(), explicit_w_root)
+    _write_guarded_text(master_parts_p, format_parts_grid(body_parts_list[0], part_names), explicit_w_root)
+    _write_guarded_text(master_segs_p, format_segments_grid(body_segs_list[0], seg_names), explicit_w_root)
 
     # 7. Write anatomy.json (adaptive topology/area_tolerance for 3D projection + distinct overlay parts)
     anat_parts: Dict[str, Any] = {}
@@ -1142,7 +1355,7 @@ def quantize_blender_passes_to_m2_project(
         "cavities": [],
     }
     anat_p = out_p / "anatomy.json"
-    anat_p.write_text(json.dumps(anat_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(anat_p, json.dumps(anat_obj, indent=2) + "\n", explicit_w_root)
 
     # 8. Write layers.json (4 clean un-holed layers: vfx_back z=10, body z=20, detail_overlay z=30, vfx_front z=40)
     segments_def: Dict[str, Any] = {}
@@ -1170,7 +1383,7 @@ def quantize_blender_passes_to_m2_project(
         "underpaint_contracts": [],
     }
     layers_p = out_p / "layers.json"
-    layers_p.write_text(json.dumps(layers_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(layers_p, json.dumps(layers_obj, indent=2) + "\n", explicit_w_root)
 
     # 9. Emit exact M2 frame patches `f1.patch .. f{N-1}.patch` on `layer body`
     patch_paths: List[Path] = []
@@ -1237,20 +1450,23 @@ def quantize_blender_passes_to_m2_project(
             lines.append("own -")
             patch_name = f"{fid}.patch"
             patch_p = out_p / patch_name
-            patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8", newline="\n")
+            _write_guarded_text(patch_p, "\n".join(lines).rstrip() + "\n", explicit_w_root)
             patch_paths.append(patch_p)
             f_entry["patch"] = patch_name
         frame_entries.append(f_entry)
 
     # 10. Write anchors.json (`pixelsmith-anchors/1`)
-    anchors_doc = build_anchors_doc(
-        source_backend="blender",
-        canvas_size=(w, h),
-        ground_y=gy,
-        frame_points=frame_points_out,
-        frame_bboxes=frame_bboxes_out,
+    anchors_doc = validate_anchors(
+        build_anchors_doc(
+            source_backend="blender",
+            canvas_size=(w, h),
+            ground_y=gy,
+            frame_points=frame_points_out,
+            frame_bboxes=frame_bboxes_out,
+        )
     )
-    anchors_p = save_anchors(out_p / "anchors.json", anchors_doc)
+    anchors_p = out_p / "anchors.json"
+    _write_guarded_text(anchors_p, json.dumps(anchors_doc, indent=2) + "\n", explicit_w_root)
 
     # 11. Write spec.json
     action_low = action.strip().lower()
@@ -1291,7 +1507,7 @@ def quantize_blender_passes_to_m2_project(
         spec_obj["normal_maps"] = True
         spec_obj["normal_y_convention"] = norm_conv
     spec_p = out_p / "spec.json"
-    spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(spec_p, json.dumps(spec_obj, indent=2) + "\n", explicit_w_root)
 
     w_root = explicit_w_root if explicit_w_root is not None else _standalone_workspace_fallback(spec_p)
 
@@ -1338,7 +1554,7 @@ def quantize_blender_passes_to_m2_project(
     vp_obj["motion"]["choreography_ref"] = "choreography.json"
     validate_visual_plan(vp_obj, plan_dir=out_p, palette=palette_rgb, anatomy_parts=part_names, workspace_root=w_root)
     vp_p = out_p / "visual_plan.json"
-    vp_p.write_text(json.dumps(vp_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(vp_p, json.dumps(vp_obj, indent=2) + "\n", w_root)
 
     # 13. Write choreography.json
     anat_loaded = load_anatomy(str(anat_p), workspace_root=w_root)
@@ -1389,7 +1605,7 @@ def quantize_blender_passes_to_m2_project(
     }
     validate_choreography(choreo_obj, anatomy_spec=anat_loaded, valid_frame_ids=set(frame_ids))
     choreo_p = out_p / "choreography.json"
-    choreo_p.write_text(json.dumps(choreo_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(choreo_p, json.dumps(choreo_obj, indent=2) + "\n", w_root)
 
     # 14. Write motion_plan.json
     part_compliance: Dict[str, Any] = {
@@ -1404,10 +1620,11 @@ def quantize_blender_passes_to_m2_project(
         "operators": [],
     }
     mp_p = out_p / "motion_plan.json"
-    mp_p.write_text(json.dumps(mp_obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    _write_guarded_text(mp_p, json.dumps(mp_obj, indent=2) + "\n", w_root)
     load_motion_plan(mp_p, visual_plan=vp_obj)
 
     # 15. Write Policy B anatomy.lock.json
+    _guard_output_file(out_p / "anatomy.lock.json", w_root)
     lock_p = write_anatomy_lock(str(anat_p), workspace_root=w_root, layers_path=str(layers_p))
 
     # 16. Resolve frames to verify exact M2 replay & write dual-keyed normal_cache.json
@@ -1430,7 +1647,9 @@ def quantize_blender_passes_to_m2_project(
     normal_cache_p: Optional[Path] = None
     if normal_maps:
         norm_dir = out_p / "normals"
+        _guard_output_dir(norm_dir, w_root)
         norm_dir.mkdir(parents=True, exist_ok=True)
+        _guard_output_dir(norm_dir, w_root)
         cache_frames: Dict[str, Dict[str, str]] = {}
         for k, rf in enumerate(resolved_frames):
             fid = rf.spec.id
@@ -1442,8 +1661,8 @@ def quantize_blender_passes_to_m2_project(
 
             rel_norm = f"normals/{fid}_normal.png"
             rel_body_norm = f"normals/{fid}_body_normal.png"
-            Image.fromarray(n_rgba, mode="RGBA").save(out_p / rel_norm, format="PNG")
-            Image.fromarray(n_rgba, mode="RGBA").save(out_p / rel_body_norm, format="PNG")
+            _write_guarded_png(out_p / rel_norm, n_rgba, w_root)
+            _write_guarded_png(out_p / rel_body_norm, n_rgba, w_root)
 
             frame_sha = hashlib.sha256(np.ascontiguousarray(rf.grid.data, dtype=np.int16).tobytes()).hexdigest()
             assert rf.m2_state is not None
@@ -1457,7 +1676,8 @@ def quantize_blender_passes_to_m2_project(
                 "body_normal_png": rel_body_norm,
             }
         normal_cache_p = norm_dir / "normal_cache.json"
-        normal_cache_p.write_text(
+        _write_guarded_text(
+            normal_cache_p,
             json.dumps(
                 {
                     "schema": NORMAL_CACHE_SCHEMA,
@@ -1467,8 +1687,7 @@ def quantize_blender_passes_to_m2_project(
                 indent=2,
             )
             + "\n",
-            encoding="utf-8",
-            newline="\n",
+            w_root,
         )
 
     out_rep: Dict[str, Any] = {

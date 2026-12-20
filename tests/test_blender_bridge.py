@@ -657,3 +657,322 @@ def test_quantize_blender_passes_rejects_invalid_inputs_and_path_escape(tmp_path
             workspace_root=ws,
         )
     assert ei_bool.value.code == "invalid-field-type"
+
+
+def test_palette_spec_enforces_workspace_containment_and_rejects_symlinks_dirs_and_non_strings(
+    tmp_path: Path, monkeypatch
+):
+    import pixelsmith.blender_bridge as bb
+
+    ws = tmp_path / "ws_pal"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    d, n, p = _make_synthetic_frame_passes(
+        16, 16, [("body", (4, 4, 11, 12), (56, 183, 100), (255, 0, 0))]
+    )
+
+    # 1. Valid in-workspace .hex palette file succeeds
+    in_pal = ws / "in_ws.hex"
+    in_pal.write_text("#1a1c2c\n#38b764\n#f4f4f4\n", encoding="utf-8")
+    rep_in = bb.quantize_blender_passes_to_m2_project(
+        diffuse_frames=[d],
+        normal_frames=[n],
+        partid_frames=[p],
+        part_id_legend={"body": (255, 0, 0)},
+        raw_anchors={},
+        palette_spec=str(in_pal),
+        ground_y=12,
+        action="idle",
+        out_dir=ws / "ok_file_pal",
+        durations_ms=[100],
+        workspace_root=ws,
+    )
+    assert Path(rep_in["spec"]).is_file()
+
+    # 2. Valid inline hex list succeeds without touching filesystem
+    rep_hex = bb.quantize_blender_passes_to_m2_project(
+        diffuse_frames=[d],
+        normal_frames=[n],
+        partid_frames=[p],
+        part_id_legend={"body": (255, 0, 0)},
+        raw_anchors={},
+        palette_spec="#1a1c2c,#38b764,#f4f4f4",
+        ground_y=12,
+        action="idle",
+        out_dir=ws / "ok_inline_hex",
+        durations_ms=[100],
+        workspace_root=ws,
+    )
+    assert Path(rep_hex["spec"]).is_file()
+
+    # 3. Out-of-workspace palette file MUST be rejected with path-escapes-trusted-root
+    out_pal = tmp_path / "outside_secret.hex"
+    out_pal.write_text("#000000\n#ffffff\n", encoding="utf-8")
+    with pytest.raises(bb.BlenderBridgeError) as ei_out:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[d],
+            normal_frames=[n],
+            partid_frames=[p],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec=str(out_pal),
+            ground_y=12,
+            action="idle",
+            out_dir=ws / "esc_pal_out",
+            durations_ms=[100],
+            workspace_root=ws,
+        )
+    assert ei_out.value.code == "path-escapes-trusted-root"
+    assert not (ws / "esc_pal_out").exists()
+
+    # 4. Symlinked palette file inside workspace (portable monkeypatch) MUST be rejected
+    sym_pal = ws / "symlink_pal.hex"
+    sym_pal.write_text("#000000\n#ffffff\n", encoding="utf-8")
+    orig_is_sym = bb.is_symlink_or_junction
+
+    def _mock_sym_pal(path_obj: Path) -> bool:
+        if Path(path_obj).name == "symlink_pal.hex":
+            return True
+        return orig_is_sym(path_obj)
+
+    monkeypatch.setattr(bb, "is_symlink_or_junction", _mock_sym_pal)
+    for wr_arg in (ws, None):
+        with pytest.raises(bb.BlenderBridgeError) as ei_sym:
+            bb.quantize_blender_passes_to_m2_project(
+                diffuse_frames=[d],
+                normal_frames=[n],
+                partid_frames=[p],
+                part_id_legend={"body": (255, 0, 0)},
+                raw_anchors={},
+                palette_spec=str(sym_pal),
+                ground_y=12,
+                action="idle",
+                out_dir=ws / f"sym_pal_out_{wr_arg is not None}",
+                durations_ms=[100],
+                workspace_root=wr_arg,
+            )
+        assert ei_sym.value.code == "path-escapes-trusted-root"
+    monkeypatch.setattr(bb, "is_symlink_or_junction", orig_is_sym)
+
+    # 5. Directory path passed as palette_spec MUST raise BlenderBridgeError (never PermissionError/IsADirectoryError)
+    pal_dir = ws / "pal_subdir"
+    pal_dir.mkdir()
+    for bad_dir_spec, wr_arg in ((".", ws), (".", None), (str(pal_dir), ws), (str(pal_dir), None)):
+        with pytest.raises(bb.BlenderBridgeError):
+            bb.quantize_blender_passes_to_m2_project(
+                diffuse_frames=[d],
+                normal_frames=[n],
+                partid_frames=[p],
+                part_id_legend={"body": (255, 0, 0)},
+                raw_anchors={},
+                palette_spec=bad_dir_spec,
+                ground_y=12,
+                action="idle",
+                out_dir=ws / "dir_pal_out",
+                durations_ms=[100],
+                workspace_root=wr_arg,
+            )
+
+    # 6. Non-string & NUL-byte palette_spec MUST raise BlenderBridgeError (never AttributeError)
+    for bad_val in (123, None, Path("sweetie16"), ""):
+        with pytest.raises(bb.BlenderBridgeError) as ei_type:
+            bb.quantize_blender_passes_to_m2_project(
+                diffuse_frames=[d],
+                normal_frames=[n],
+                partid_frames=[p],
+                part_id_legend={"body": (255, 0, 0)},
+                raw_anchors={},
+                palette_spec=bad_val,  # type: ignore[arg-type]
+                ground_y=12,
+                action="idle",
+                out_dir=ws / "non_str_pal_out",
+                durations_ms=[100],
+                workspace_root=ws,
+            )
+        assert ei_type.value.code == "invalid-field-type"
+
+    with pytest.raises(bb.BlenderBridgeError) as ei_nul:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[d],
+            normal_frames=[n],
+            partid_frames=[p],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec="sweetie16\x00evil",
+            ground_y=12,
+            action="idle",
+            out_dir=ws / "nul_pal_out",
+            durations_ms=[100],
+            workspace_root=ws,
+        )
+    assert ei_nul.value.code == "invalid-relative-path"
+
+
+def test_preexisting_symlink_children_inside_out_dir_fail_before_any_write(
+    tmp_path: Path, monkeypatch
+):
+    import pixelsmith.blender_bridge as bb
+
+    ws = tmp_path / "ws_sym_out"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    d, n, p = _make_synthetic_frame_passes(
+        16, 16, [("body", (4, 4, 11, 12), (56, 183, 100), (255, 0, 0))]
+    )
+    orig_is_sym = bb.is_symlink_or_junction
+
+    # 1. Symlinked child file `out_dir/spec.json` -> MUST fail BEFORE any file is written
+    out_spec_sym = ws / "out_spec_sym"
+    out_spec_sym.mkdir()
+    monkeypatch.setattr(
+        bb,
+        "is_symlink_or_junction",
+        lambda path_obj: (Path(path_obj).name == "spec.json") or orig_is_sym(path_obj),
+    )
+    with pytest.raises(bb.BlenderBridgeError) as ei_sp:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[d],
+            normal_frames=[n],
+            partid_frames=[p],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec="sweetie16",
+            ground_y=12,
+            action="idle",
+            out_dir=out_spec_sym,
+            durations_ms=[100],
+            normal_maps=True,
+            workspace_root=ws,
+        )
+    assert ei_sp.value.code == "path-escapes-trusted-root"
+    assert list(out_spec_sym.iterdir()) == [], "must fail BEFORE writing any files into out_dir"
+
+    # 2. Symlinked child directory `out_dir/normals` -> MUST fail BEFORE any file is written
+    out_norm_sym = ws / "out_norm_sym"
+    out_norm_sym.mkdir()
+    monkeypatch.setattr(
+        bb,
+        "is_symlink_or_junction",
+        lambda path_obj: (Path(path_obj).name == "normals") or orig_is_sym(path_obj),
+    )
+    with pytest.raises(bb.BlenderBridgeError) as ei_nm:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[d],
+            normal_frames=[n],
+            partid_frames=[p],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec="sweetie16",
+            ground_y=12,
+            action="idle",
+            out_dir=out_norm_sym,
+            durations_ms=[100],
+            normal_maps=True,
+            workspace_root=ws,
+        )
+    assert ei_nm.value.code == "path-escapes-trusted-root"
+    assert list(out_norm_sym.iterdir()) == [], "must fail BEFORE writing any files when normals/ is a symlink"
+
+    # 3. Symlinked file inside `out_dir/normals/f0_normal.png` -> MUST fail BEFORE any file is written
+    out_nfile_sym = ws / "out_nfile_sym"
+    (out_nfile_sym / "normals").mkdir(parents=True)
+    monkeypatch.setattr(
+        bb,
+        "is_symlink_or_junction",
+        lambda path_obj: (Path(path_obj).name == "f0_normal.png") or orig_is_sym(path_obj),
+    )
+    with pytest.raises(bb.BlenderBridgeError) as ei_nf:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[d],
+            normal_frames=[n],
+            partid_frames=[p],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec="sweetie16",
+            ground_y=12,
+            action="idle",
+            out_dir=out_nfile_sym,
+            durations_ms=[100],
+            normal_maps=True,
+            workspace_root=ws,
+        )
+    assert ei_nf.value.code == "path-escapes-trusted-root"
+    assert sorted(x.name for x in out_nfile_sym.iterdir()) == ["normals"]
+    assert list((out_nfile_sym / "normals").iterdir()) == []
+
+
+def test_symlinked_ancestor_above_workspace_root_allowed_for_macos_var_folders(
+    tmp_path: Path, monkeypatch
+):
+    import pixelsmith.anatomy as anat_mod
+    import pixelsmith.blender_bridge as bb
+
+    # Simulate macOS `/var -> /private/var` ancestor above workspace_root
+    fake_var = tmp_path / "var"
+    ws = fake_var / "folders" / "ab" / "ws"
+    ws.mkdir(parents=True)
+    (ws / ".git").mkdir()
+
+    pal_file = ws / "local.hex"
+    pal_file.write_text("#1a1c2c\n#38b764\n#f4f4f4\n", encoding="utf-8")
+
+    orig_anat_sym = anat_mod.is_symlink_or_junction
+    fake_var_abs = fake_var.resolve(strict=True)
+
+    def _macos_var_symlink(path_obj: Path) -> bool:
+        try:
+            if Path(path_obj).resolve(strict=False) == fake_var_abs:
+                return True
+        except OSError:
+            pass
+        return orig_anat_sym(path_obj)
+
+    monkeypatch.setattr(anat_mod, "is_symlink_or_junction", _macos_var_symlink)
+    monkeypatch.setattr(bb, "is_symlink_or_junction", _macos_var_symlink)
+
+    d, n, p = _make_synthetic_frame_passes(
+        16, 16, [("body", (4, 4, 11, 12), (56, 183, 100), (255, 0, 0))]
+    )
+
+    # 1. Explicit workspace_root under symlinked ancestor `/var` MUST succeed
+    out_dir = ws / "proj_under_var"
+    rep = bb.quantize_blender_passes_to_m2_project(
+        diffuse_frames=[d],
+        normal_frames=[n],
+        partid_frames=[p],
+        part_id_legend={"body": (255, 0, 0)},
+        raw_anchors={},
+        palette_spec=str(pal_file),
+        ground_y=12,
+        action="idle",
+        out_dir=out_dir,
+        durations_ms=[100],
+        normal_maps=True,
+        workspace_root=ws,
+    )
+    assert Path(rep["spec"]).is_file()
+    assert Path(rep["normal_cache"]).is_file()
+
+    # 2. Standalone (workspace_root=None) under symlinked ancestor `/var` MUST also succeed
+    standalone_parent = fake_var / "folders" / "standalone_tmp"
+    standalone_parent.mkdir(parents=True)
+    standalone_pal = fake_var / "direct.hex"
+    standalone_pal.write_text("#1a1c2c\n#38b764\n#f4f4f4\n", encoding="utf-8")
+    rep_standalone = bb.quantize_blender_passes_to_m2_project(
+        diffuse_frames=[d],
+        normal_frames=[n],
+        partid_frames=[p],
+        part_id_legend={"body": (255, 0, 0)},
+        raw_anchors={},
+        palette_spec=str(standalone_pal),
+        ground_y=12,
+        action="idle",
+        out_dir=standalone_parent / "proj_standalone",
+        durations_ms=[100],
+        normal_maps=True,
+        workspace_root=None,
+    )
+    assert Path(rep_standalone["spec"]).is_file()
+    assert Path(rep_standalone["normal_cache"]).is_file()
