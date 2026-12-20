@@ -15,6 +15,7 @@ from __future__ import annotations
 import copy
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
@@ -1971,16 +1972,26 @@ def evaluate_motion_pipeline(
     vfx_ops = [o for o in ops if o["kind"] == "vfx_emit"]
 
     # ---------------- PASS 1: Primary Procedural Ops (1a) + Discrete fs.patch (1b) ----------------
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
     states: List[Any] = []
     changed_counts: List[int] = []
     empty_flags: List[bool] = []
     durs_ms = [float(fs.duration_ms) for fs in spec.frames]
     hidden_set = set(hide_layers)
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy: Optional[int] = None
+    clamp_gy: Optional[int] = None
 
     if mode == "m2":
         lspec = spec.layers_spec
         anat = lspec.anatomy_spec
         st0 = init_m2_frame0(lspec, op_table=op_table, hide_layers=hide_layers)
+        st0_gy = init_m2_frame0(lspec) if (hidden_set and getattr(spec, "ground_y", None) is None) else st0
+        token_gy, clamp_gy = resolve_vfx_ground_context(
+            spec,
+            SimpleNamespace(grid=st0_gy.grid, m1_state=None, m2_state=st0_gy, lineage=st0_gy.lineage),
+        )
         by_id: Dict[str, Any] = {"master": st0}
         pass1_master_orig_m2: Dict[str, Dict[str, np.ndarray]] = {
             "master": {ld.id: st0.layer_origin[ld.id].copy() for ld in lspec.layers}
@@ -2012,6 +2023,8 @@ def evaluate_motion_pipeline(
                         m2r = apply_m2_patch(
                             cur_st, cmd, lspec, fs.id,
                             op_table=op_table, source_file="motion_plan.json", f0_state=st0,
+                            anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                            prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                         )
                         cur_st = m2r.state
                         cur_master_m2 = {
@@ -2042,6 +2055,8 @@ def evaluate_motion_pipeline(
                     m2r = apply_m2_patch(
                         cur_st, ptxt, lspec, fs.id,
                         op_table=op_table, source_file=fs.patch, f0_state=st0,
+                        anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                     cur_st = m2r.state
                     cur_st.base_id = fs.base
@@ -2062,6 +2077,10 @@ def evaluate_motion_pipeline(
         anat = spec.anatomy_spec
         master = anat.master_grid
         st0 = init_m1_frame0(anat, trace_enabled=trace_on)
+        token_gy, clamp_gy = resolve_vfx_ground_context(
+            spec,
+            SimpleNamespace(grid=st0.grid, m1_state=st0, m2_state=None, lineage=st0.lineage),
+        )
         m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
         by_id_m1: Dict[str, Any] = {"master": st0}
         pass1_master_orig_m1: Dict[str, np.ndarray] = {"master": st0.origin_coord.copy()}
@@ -2090,6 +2109,8 @@ def evaluate_motion_pipeline(
                         m1r = apply_m1_patch(
                             cur_st, cmd, anat, by_id_m1, fs.id,
                             m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
+                            anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                            prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                         )
                         cur_st = m1r.state
                         cur_master_m1 = _compose_origin(cur_st.origin_coord, cur_master_m1)
@@ -2099,6 +2120,8 @@ def evaluate_motion_pipeline(
                     m1r = apply_m1_patch(
                         cur_st, pp.read_text(encoding="utf-8"), anat, by_id_m1, fs.id,
                         m0_masks=m0_masks, op_table=op_table, source_file=fs.patch,
+                        anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                     cur_st = m1r.state
                     cur_st.base_id = fs.base
@@ -2114,6 +2137,7 @@ def evaluate_motion_pipeline(
 
     else:  # flat
         master = load_grid(str((spec.dir / spec.master).resolve()))
+        token_gy, clamp_gy = resolve_vfx_ground_context(spec, master)
         by_id_flat: Dict[str, Grid] = {"master": master}
         lin_flat: Dict[str, Optional[PixelLineageLayer]] = {
             "master": PixelLineageLayer.init_master(master.data) if trace_on else None
@@ -2139,6 +2163,8 @@ def evaluate_motion_pipeline(
                         res = apply_patch(
                             g, f"shift {int(vec[0])},{int(vec[1])}",
                             base_lineage=cur_lin, op_table=op_table, frame_id=fs.id, source_file="motion_plan.json",
+                            anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                            prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                         )
                         g, cur_lin = res.grid, res.lineage
                         changed += res.changed_pixels
@@ -2147,6 +2173,8 @@ def evaluate_motion_pipeline(
                     res = apply_patch(
                         g, pp.read_text(encoding="utf-8"),
                         base_lineage=cur_lin, op_table=op_table, frame_id=fs.id, source_file=fs.patch,
+                        anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                     g, cur_lin = res.grid, res.lineage
                     changed += res.changed_pixels
@@ -2276,6 +2304,8 @@ def evaluate_motion_pipeline(
                 m2r = apply_m2_patch(
                     states[k], cmd, lspec, fs.id,
                     op_table=op_table, source_file="motion_plan.json", f0_state=states[0],
+                    anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                    prev_frame_ids=sequential_prev_frame_ids(spec, k),
                 )
                 states[k] = m2r.state
                 frame_master_orig_m2[k] = {
@@ -2298,6 +2328,8 @@ def evaluate_motion_pipeline(
                 m1r = apply_m1_patch(
                     states[k], cmd, anat, by_id_m1, fs.id,
                     m0_masks=m0_masks, op_table=op_table, source_file="motion_plan.json",
+                    anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                    prev_frame_ids=sequential_prev_frame_ids(spec, k),
                 )
                 states[k] = m1r.state
                 by_id_m1[fs.id] = m1r.state
@@ -2450,6 +2482,10 @@ def evaluate_motion_pipeline(
                         rotate_bounds_policy=bounds_pol,
                         rotate_permitted_occluded=perm_occ,
                         rotate_stats_out=rot_stats,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, k),
                     )
                     states[k] = m2r.state
                     changed_counts[k] += m2r.changed_pixels
@@ -2640,6 +2676,10 @@ def evaluate_motion_pipeline(
                         rotate_bounds_policy=bounds_pol,
                         rotate_permitted_occluded=perm_occ,
                         rotate_stats_out=rot_stats,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, k),
                     )
                     states[k] = m1r.state
                     by_id_m1[fs.id] = m1r.state
@@ -2880,6 +2920,10 @@ def evaluate_motion_pipeline(
                         rotate_collision_policy=col_pol,
                         rotate_bounds_policy=bounds_pol,
                         rotate_stats_out=rot_stats,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, k),
                     )
                     states[k] = res_r.grid
                     flat_lins[k] = res_r.lineage
@@ -3183,6 +3227,8 @@ def evaluate_motion_pipeline(
             m2r = apply_m2_patch(
                 states[k], ov_txt, spec.layers_spec, fs.id,
                 op_table=op_table, source_file=ov_rel, f0_state=states[0],
+                anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                prev_frame_ids=sequential_prev_frame_ids(spec, k),
             )
             states[k] = m2r.state
             changed_counts[k] += m2r.changed_pixels
@@ -3192,6 +3238,8 @@ def evaluate_motion_pipeline(
             m1r = apply_m1_patch(
                 states[k], ov_txt, anat, by_id_m1, fs.id,
                 m0_masks=m0_masks, op_table=op_table, source_file=ov_rel,
+                anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                prev_frame_ids=sequential_prev_frame_ids(spec, k),
             )
             states[k] = m1r.state
             by_id_m1[fs.id] = m1r.state
@@ -3200,6 +3248,8 @@ def evaluate_motion_pipeline(
             res = apply_patch(
                 states[k], ov_txt,
                 base_lineage=flat_lins[k], op_table=op_table, frame_id=fs.id, source_file=ov_rel,
+                anchors_data=anc_data, ground_y=token_gy, clamp_ground_y=clamp_gy,
+                prev_frame_ids=sequential_prev_frame_ids(spec, k),
             )
             states[k] = res.grid
             flat_lins[k] = res.lineage

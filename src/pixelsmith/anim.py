@@ -11,6 +11,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -599,12 +600,16 @@ def resolve_frames(
         master = load_grid(str(master_path))
     except GridError as exc:
         raise SpecError(f"master {spec.master!r}: {exc}") from exc
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy, clamp_gy = resolve_vfx_ground_context(spec, master)
     by_id: Dict[str, Grid] = {"master": master}
     lin_by_id: Dict[str, Optional[PixelLineageLayer]] = {
         "master": PixelLineageLayer.init_master(master.data) if (trace_enabled and op_table is not None) else None
     }
     out: List[ResolvedFrame] = []
-    for fs in spec.frames:
+    for idx_f, fs in enumerate(spec.frames):
         empty = False
         cur_lin: Optional[PixelLineageLayer] = None
         if fs.grid:
@@ -650,6 +655,10 @@ def resolve_frames(
                         op_table=op_table if trace_enabled else None,
                         frame_id=fs.id,
                         source_file=fs.patch,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
@@ -668,11 +677,18 @@ def resolve_frames(
 
 
 def _resolve_frames_m1(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = None) -> List[ResolvedFrame]:
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
     anat = spec.anatomy_spec
     assert anat is not None
     master = anat.master_grid
     trace_on = op_table is not None
     st0 = init_m1_frame0(anat, trace_enabled=trace_on)
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy, clamp_gy = resolve_vfx_ground_context(
+        spec,
+        SimpleNamespace(grid=st0.grid, m1_state=st0, m2_state=None, lineage=st0.lineage),
+    )
     m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
     by_id = {"master": st0}
     out: List[ResolvedFrame] = []
@@ -723,6 +739,10 @@ def _resolve_frames_m1(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
                         m0_masks=m0_masks,
                         op_table=op_table,
                         source_file=fs.patch,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc
@@ -739,10 +759,17 @@ def _resolve_frames_m1(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
 
 
 def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = None) -> List[ResolvedFrame]:
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
     lspec = spec.layers_spec
     assert lspec is not None
     anat = lspec.anatomy_spec
     st0 = init_m2_frame0(lspec, op_table=op_table)
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy, clamp_gy = resolve_vfx_ground_context(
+        spec,
+        SimpleNamespace(grid=st0.grid, m1_state=None, m2_state=st0, lineage=st0.lineage),
+    )
     by_id = {"master": st0}
     out: List[ResolvedFrame] = []
 
@@ -775,6 +802,10 @@ def _resolve_frames_m2(spec: AnimSpec, *, op_table: Optional[BuildOpTable] = Non
                         op_table=op_table,
                         source_file=fs.patch,
                         f0_state=st0,
+                        anchors_data=anc_data,
+                        ground_y=token_gy,
+                        clamp_ground_y=clamp_gy,
+                        prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
                     )
                 except PatchError as exc:
                     raise PatchError(f"frame {fs.id!r} ({fs.patch}): {exc}", code=exc.code) from exc

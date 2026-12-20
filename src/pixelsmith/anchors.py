@@ -31,6 +31,7 @@ _SIGNED_NUM_RE = r"[+-](?:\d+(?:\.\d+)?|\.\d+)"
 _IDENT_RE = r"[A-Za-z_][A-Za-z0-9_]*"
 
 _RE_PLAIN_NUM = re.compile(rf"^{_NUM_RE}$")
+_RE_SIGNED_ONLY_NUM = re.compile(rf"^{_SIGNED_NUM_RE}$")
 _RE_ANCHOR_ONLY = re.compile(rf"^@({_IDENT_RE})$")
 _RE_ANCHOR_WITH_SIGNED_OFFSET = re.compile(rf"^@({_IDENT_RE})({_SIGNED_NUM_RE})$")
 _RE_ANCHOR_OPT_OFFSET = re.compile(rf"^@({_IDENT_RE})(?:({_SIGNED_NUM_RE}))?$")
@@ -326,6 +327,18 @@ def resolve_anchor_token(
             )
         ax, ay = _lookup_anchor_point(name, frame_id=frame_id, anchors_data=anchors_data)
         return (ax + float(dx_s), ay + float(right))
+
+    # Case 1b: `@anchor,+dy` or `@anchor,-dy` (single anchor with explicit signed dy offset, dx=0)
+    m_bare = _RE_ANCHOR_ONLY.fullmatch(left)
+    if m_bare and _RE_SIGNED_ONLY_NUM.fullmatch(right):
+        name = m_bare.group(1)
+        if name == "ground_y":
+            raise SpecError(
+                f"unknown-anchor-reference: @ground_y cannot be used as X coordinate in {token!r}",
+                code="unknown-anchor-reference",
+            )
+        ax, ay = _lookup_anchor_point(name, frame_id=frame_id, anchors_data=anchors_data)
+        return (ax, ay + float(right))
 
     # Case 2: Independent X and Y expressions (`X_expr,Y_expr`)
     if _RE_PLAIN_NUM.fullmatch(left):

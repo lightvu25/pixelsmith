@@ -1549,6 +1549,10 @@ def apply_m2_patch(
     rotate_bounds_policy: str = "clip",
     rotate_permitted_occluded: Sequence[str] = (),
     rotate_stats_out: Optional[Dict[str, int]] = None,
+    anchors_data: Optional[Dict[str, Any]] = None,
+    ground_y: Optional[int] = None,
+    clamp_ground_y: Optional[int] = None,
+    prev_frame_ids: Sequence[str] = (),
 ) -> M2PatchResult:
     """Atomic 12-op M2 patch engine implementing Tables 4.2A/4.2B, R55-F3, Finding A1, and Finding E."""
     st = inherit_m2_state(base_state, base_state.base_id or "master", lspec)
@@ -1777,10 +1781,20 @@ def apply_m2_patch(
         if not cmd:
             continue
 
-        from .vfx_ops import apply_m2_vfx, is_vfx_command, parse_vfx_command
+        from .vfx_ops import _compute_m2_body_mask, apply_m2_vfx, is_vfx_command, parse_vfx_command
 
         if is_vfx_command(cmd):
-            parsed = parse_vfx_command(cmd, n_pal, lineno)
+            parsed = parse_vfx_command(
+                cmd,
+                n_pal,
+                lineno,
+                frame_id=cur_frame_id,
+                anchors_data=anchors_data,
+                ground_y=ground_y,
+                clamp_ground_y=clamp_ground_y,
+                prev_frame_ids=prev_frame_ids,
+            )
+            body_mask = _compute_m2_body_mask(st, lspec) if parsed.kind == "vfx_impact_flash" else None
             apply_m2_vfx(
                 st,
                 lspec,
@@ -1793,6 +1807,8 @@ def apply_m2_patch(
                 active_own=active_own,
                 active_allow_reserve=active_allow_reserve,
                 canonical_cmd=cmd,
+                body_mask=body_mask,
+                clamp_ground_y=clamp_ground_y,
             )
             commands += 1
             continue
@@ -4212,8 +4228,12 @@ def verify_isolated_layer_replay(
                     )
         return iso_states, findings
 
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
     iso0 = init_m2_frame0(lspec, hide_layers=hide_layers)
     iso_by_id: Dict[str, M2FrameState] = {"master": iso0}
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy, clamp_gy = resolve_vfx_ground_context(spec, full_frames[0] if full_frames else None)
 
     for idx_f, fobj in enumerate(full_frames):
         fs = fobj.spec
@@ -4225,7 +4245,17 @@ def verify_isolated_layer_replay(
             base_st = iso_by_id.get(fs.base or "master", iso0)
             if fs.patch:
                 patch_text = (spec.dir / fs.patch).read_text(encoding="utf-8")
-                st_iso = apply_m2_patch(base_st, patch_text, lspec, fs.id).state
+                st_iso = apply_m2_patch(
+                    base_st,
+                    patch_text,
+                    lspec,
+                    fs.id,
+                    f0_state=iso0,
+                    anchors_data=anc_data,
+                    ground_y=token_gy,
+                    clamp_ground_y=clamp_gy,
+                    prev_frame_ids=sequential_prev_frame_ids(spec, idx_f),
+                ).state
                 st_iso.base_id = fs.base
             else:
                 st_iso = inherit_m2_state(base_st, fs.base or "master", lspec)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -10,11 +11,23 @@ import numpy as np
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
 
-VFX_PRIMITIVES: Tuple[str, ...] = ("smear_arc", "smear_fan", "swoosh", "speed_lines", "impact", "dust")
+VFX_PRIMITIVES: Tuple[str, ...] = (
+    "smear_arc",
+    "smear_fan",
+    "swoosh",
+    "speed_lines",
+    "impact",
+    "dust",
+    "trail",
+    "impact_flash",
+    "shockwave",
+    "sparks",
+)
 VFX_DUST_DIRECTIONS: Tuple[str, ...] = ("left", "right", "up", "radial")
 VFX_SMEAR_ARC_STYLES: Tuple[str, ...] = ("smooth", "serrated", "tapered")
 VFX_SMEAR_FAN_STYLES: Tuple[str, ...] = ("solid", "serrated", "streaked")
 VFX_IMPACT_STYLES: Tuple[str, ...] = ("rays", "splash", "slash_hit")
+VFX_IMPACT_FLASH_STYLES: Tuple[str, ...] = ("star_burst", "white_pop", "rim_flare")
 VFX_DUST_STYLES: Tuple[str, ...] = ("clump", "wisp", "pushoff")
 VFX_CMD_NAMES: Tuple[str, ...] = (
     "vfx_smear_arc",
@@ -23,6 +36,10 @@ VFX_CMD_NAMES: Tuple[str, ...] = (
     "vfx_speed_lines",
     "vfx_impact",
     "vfx_dust",
+    "vfx_trail",
+    "vfx_impact_flash",
+    "vfx_shockwave",
+    "vfx_sparks",
     "vfx_clear",
 )
 
@@ -33,7 +50,25 @@ _PRIM_FROM_CMD: Dict[str, str] = {
     "vfx_speed_lines": "speed_lines",
     "vfx_impact": "impact",
     "vfx_dust": "dust",
+    "vfx_trail": "trail",
+    "vfx_impact_flash": "impact_flash",
+    "vfx_shockwave": "shockwave",
+    "vfx_sparks": "sparks",
 }
+
+_BAYER4 = (
+    np.array(
+        [
+            [0, 8, 2, 10],
+            [12, 4, 14, 6],
+            [3, 11, 1, 9],
+            [15, 7, 13, 5],
+        ],
+        dtype=np.float64,
+    )
+    / 16.0
+)
+_RE_ANCHOR_NAME = re.compile(r"^@([A-Za-z_][A-Za-z0-9_]*)")
 
 
 @dataclass(frozen=True)
@@ -99,6 +134,84 @@ def _bresenham_line(x0: int, y0: int, x1: int, y1: int) -> List[Tuple[int, int]]
             err += dx
             cy += sy
     return pts
+
+
+def _apply_ground_clamp(out: np.ndarray, ground_y: Optional[int], allow_below_ground: bool) -> np.ndarray:
+    """Zero out pixels strictly below `ground_y` (`y > ground_y`) unless opted out."""
+    if ground_y is not None and not allow_below_ground:
+        gy_cut = int(ground_y) + 1
+        if gy_cut < out.shape[0]:
+            out[max(0, gy_cut) :, :] = TRANSPARENT
+    return out
+
+
+def resolve_vfx_ground_context(spec: Any, f0_obj: Optional[Any] = None) -> Tuple[Optional[int], Optional[int]]:
+    """Return `(token_ground_y, clamp_ground_y)` for VFX patch replay per Condition C3a.
+
+    - `token_ground_y` resolves `@ground_y[+dy]` tokens on ANY spec.
+    - `clamp_ground_y` enables automatic `vfx_dust`/`vfx_shockwave` floor clamping ONLY when
+      `spec.ground_policy == "fixed_floor"` OR explicit `spec.ground_y is not None`.
+    """
+    from .ground import resolve_ground_y
+
+    frames_arg: List[Any] = [f0_obj] if f0_obj is not None else []
+    token_gy = resolve_ground_y(spec, frames_arg)
+    if token_gy is None:
+        anc = getattr(spec, "anchors_data", None)
+        if isinstance(anc, dict) and anc.get("ground_y") is not None:
+            token_gy = int(anc["ground_y"])
+    should_clamp = (
+        getattr(spec, "ground_policy", None) == "fixed_floor"
+        or getattr(spec, "ground_y", None) is not None
+    )
+    clamp_gy = token_gy if should_clamp else None
+    return token_gy, clamp_gy
+
+
+def sequential_prev_frame_ids(spec: Any, frame_index: int) -> Tuple[str, ...]:
+    """Return preceding frame IDs in sequential `spec.frames` index order (NOT `FrameSpec.base`)."""
+    frames = getattr(spec, "frames", ())
+    end = max(0, min(int(frame_index), len(frames)))
+    return tuple(frames[j].id for j in range(end))
+
+
+def _compute_flat_body_mask(g: Grid, base_lineage: Optional[Any] = None) -> np.ndarray:
+    from .provenance import LINEAGE_VFX_SMEAR
+
+    mask = np.asarray(g.data >= 0, dtype=bool).copy()
+    if base_lineage is not None:
+        mask &= base_lineage.lineage_class != LINEAGE_VFX_SMEAR
+    return mask
+
+
+def _compute_m1_body_mask(st: Any, anat: Any) -> np.ndarray:
+    eph_idxs = [pd.index for pd in anat.parts.values() if pd.ephemeral_vfx]
+    mask = np.asarray(st.grid.data >= 0, dtype=bool).copy()
+    if eph_idxs:
+        mask &= ~np.isin(st.part_grid, eph_idxs)
+    return mask
+
+
+def _compute_m2_body_mask(st: Any, lspec: Any) -> np.ndarray:
+    from .ground import is_detail_overlay_layer
+
+    anat = lspec.anatomy_spec
+    eph_seg_idxs = [s.index for s in lspec.segments.values() if _is_eph_seg(s, anat)]
+    eph_part_idxs = [pd.index for pd in anat.parts.values() if pd.ephemeral_vfx]
+    mask = np.zeros((st.height, st.width), dtype=bool)
+    for ld in lspec.layers:
+        if is_detail_overlay_layer(ld.id):
+            continue
+        c_l = st.layer_colors[ld.id]
+        valid = c_l >= 0
+        if not valid.any():
+            continue
+        if eph_seg_idxs:
+            valid &= ~np.isin(st.layer_segments[ld.id], eph_seg_idxs)
+        if eph_part_idxs:
+            valid &= ~np.isin(st.layer_parts[ld.id], eph_part_idxs)
+        mask |= valid
+    return mask
 
 
 def _stamp_pixel(
@@ -208,6 +321,9 @@ def render_smear_fan(
     style: str = "serrated",
     serration: int = 4,
     taper_power: float = 0.65,
+    erode: float = 0.0,
+    hot_edge: bool = False,
+    seed: int = 0,
 ) -> np.ndarray:
     """Render a bold filled sweeping slash wedge/fan (Dead Cells / Slynyrd impact smear)."""
     cols = _validate_canvas_and_colors(width, height, colors)
@@ -223,6 +339,9 @@ def render_smear_fan(
     tp = float(taper_power)
     if not math.isfinite(tp) or tp <= 0.0:
         raise ValueError(f"taper_power must be finite > 0 (got {taper_power!r})")
+    er = float(erode)
+    if not math.isfinite(er) or er < 0.0 or er > 1.0:
+        raise ValueError(f"erode must be finite in [0.0, 1.0] (got {erode!r})")
 
     h, w = int(height), int(width)
     out = np.full((h, w), TRANSPARENT, dtype=np.int16)
@@ -285,6 +404,55 @@ def render_smear_fan(
     c_idx = np.clip((score * float(n_cols) - 1e-9).astype(np.int64), 0, n_cols - 1)
     out_sub = out[y0 : y1 + 1, x0 : x1 + 1]
     out_sub[keep] = col_lut[c_idx[keep]]
+
+    # Preserve v1.5.1 output byte-for-byte when opt-in erosion and hot_edge are omitted
+    if er == 0.0 and not hot_edge:
+        return out
+
+    keep_after = keep.copy()
+    if er > 0.0:
+        sx_b = int(seed) % 4
+        sy_b = (int(seed) // 4) % 4
+        bayer = _BAYER4[(yy + sy_b) % 4, (xx + sx_b) % 4]
+        tail = np.clip((0.72 - t_cl) / 0.72, 0.0, 1.0)
+        prob = er * (0.75 * tail + 0.25 * (1.0 - u_rad) * (tail > 0.0))
+        eroded = keep_after & (tail > 0.0) & (bayer < prob)
+        out_sub[eroded] = TRANSPARENT
+        keep_after &= ~eroded
+
+        # Spawn deterministic detached 2x2 and 1x1 flying embers behind the eroded trailing edge
+        rng = np.random.Generator(np.random.PCG64(int(seed) + 307))
+        n_embers = max(3, int(round(er * 10.0)))
+        col_2x2 = np.int16(cols[min(1, n_cols - 1)])
+        col_1x1 = np.int16(cols[-1])
+        for ek in range(n_embers):
+            t_e = float(rng.uniform(-0.14, 0.36))
+            ang_e = math.radians(a0 + t_e * span)
+            r_e = float(rng.uniform(ri + 0.12 * (ro - ri), ro + 1.5))
+            ex = int(round(cx + r_e * math.cos(ang_e)))
+            ey = int(round(cy + r_e * math.sin(ang_e)))
+            if ek < max(1, n_embers // 2):
+                for dy_e in (0, 1):
+                    for dx_e in (0, 1):
+                        px, py = ex + dx_e, ey + dy_e
+                        if 0 <= px < w and 0 <= py < h and out[py, px] < 0:
+                            out[py, px] = col_2x2
+            else:
+                if 0 <= ex < w and 0 <= ey < h and out[ey, ex] < 0:
+                    out[ey, ex] = col_1x1
+
+    if hot_edge:
+        hot_mask = keep_after & ((t_cl >= 0.90) | ((rr >= ro - 1.5) & (t_cl >= 0.55)))
+        out_sub[hot_mask] = np.int16(cols[0])
+        ang_lead = math.radians(a1)
+        lx0 = int(round(cx + ri * math.cos(ang_lead)))
+        ly0 = int(round(cy + ri * math.sin(ang_lead)))
+        lx1 = int(round(cx + ro * math.cos(ang_lead)))
+        ly1 = int(round(cy + ro * math.sin(ang_lead)))
+        for px, py in _bresenham_line(lx0, ly0, lx1, ly1):
+            if 0 <= px < w and 0 <= py < h:
+                out[py, px] = np.int16(cols[0])
+
     return out
 
 
@@ -537,6 +705,8 @@ def render_dust_puff(
     colors: Sequence[int],
     seed: int = 0,
     style: str = "clump",
+    ground_y: Optional[int] = None,
+    allow_below_ground: bool = False,
 ) -> np.ndarray:
     """Render a deterministic seeded pixel-art dust puff (`clump`, `wisp`, or `pushoff`) onto `(H, W)` int16."""
     cols = _validate_canvas_and_colors(width, height, colors)
@@ -569,7 +739,7 @@ def render_dust_puff(
                 _stamp_pixel(out, best_score, int(round(wx)), int(round(wy)), _pick_color(cols, t), t)
                 if strand == 1 and t < 0.55:
                     _stamp_pixel(out, best_score, int(round(wx)), int(round(wy + 1.0)), _pick_color(cols, min(1.0, t + 0.25)), min(1.0, t + 0.25))
-        return out
+        return _apply_ground_clamp(out, ground_y, allow_below_ground)
 
     if style == "pushoff":
         # Ground-hugging directional launch burst + kicked-back dust specks
@@ -602,7 +772,7 @@ def render_dust_puff(
             fx = int(round(cx + sx * float(rng.uniform(0.9, 1.45)) * r_val))
             fy = int(round(cy - float(rng.uniform(0.25, 0.85)) * r_val))
             _stamp_pixel(out, best_score, fx, fy, _pick_color(cols, 0.85), 0.85)
-        return out
+        return _apply_ground_clamp(out, ground_y, allow_below_ground)
 
     puffs: List[Tuple[float, float, float]] = [(cx, cy, max(1.0, 0.58 * r_val))]
     if direction == "radial":
@@ -636,6 +806,475 @@ def render_dust_puff(
                     # Top-lit cel-shaded gradient
                     light_u = 0.5 * ((py - (pcy - pr)) / max(1e-6, 2.0 * pr)) + 0.5 * (dist / max(1e-6, pr))
                     _stamp_pixel(out, best_score, px, py, _pick_color(cols, light_u), light_u)
+
+    return _apply_ground_clamp(out, ground_y, allow_below_ground)
+
+
+def render_vfx_trail(
+    width: int,
+    height: int,
+    *,
+    points: Sequence[Tuple[float, float]],
+    width_px: int = 4,
+    colors: Sequence[int],
+    erode: float = 0.0,
+    hot_edge: bool = True,
+    seed: int = 0,
+) -> np.ndarray:
+    """Render an anchor-tracked swept crescent/ribbon trail with optional Bayer erosion & embers."""
+    cols = _validate_canvas_and_colors(width, height, colors)
+    w_px = int(width_px)
+    if w_px < 1:
+        raise ValueError(f"width_px must be >= 1 (got {width_px!r})")
+    er = float(erode)
+    if not math.isfinite(er) or er < 0.0 or er > 1.0:
+        raise ValueError(f"erode must be finite in [0.0, 1.0] (got {erode!r})")
+    if not points:
+        raise ValueError("points must contain at least one (x, y) coordinate")
+    pts: List[Tuple[float, float]] = []
+    for pt in points:
+        px_f, py_f = float(pt[0]), float(pt[1])
+        if not (math.isfinite(px_f) and math.isfinite(py_f)):
+            raise ValueError(f"non-finite trail point {pt!r}")
+        pts.append((px_f, py_f))
+
+    h, w = int(height), int(width)
+    out = np.full((h, w), TRANSPARENT, dtype=np.int16)
+
+    # Compute total polyline length
+    seg_lens = [math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) for k in range(len(pts) - 1)]
+    total_len = sum(seg_lens)
+    if len(pts) == 1 or total_len < 1e-6:
+        # Single-point fallback (e.g. f0 with zero velocity): stamp crisp compact leading glint
+        cx, cy = pts[-1]
+        rad = max(0.6, 0.45 * float(w_px))
+        ri = int(math.ceil(rad)) + 1
+        icx, icy = int(round(cx)), int(round(cy))
+        for dy in range(-ri, ri + 1):
+            for dx in range(-ri, ri + 1):
+                px, py = icx + dx, icy + dy
+                if 0 <= px < w and 0 <= py < h and math.hypot(px - cx, py - cy) <= rad:
+                    out[py, px] = np.int16(cols[0])
+        return out
+
+    # Sample smooth Catmull-Rom curve passing exactly through all trajectory points
+    samples: List[Tuple[float, float, float, float, float]] = []
+    n_segs = len(pts) - 1
+    cum_len = 0.0
+    for s_idx in range(n_segs):
+        p0 = pts[max(0, s_idx - 1)]
+        p1 = pts[s_idx]
+        p2 = pts[s_idx + 1]
+        p3 = pts[min(len(pts) - 1, s_idx + 2)]
+        slen = max(1e-6, seg_lens[s_idx])
+        sub_steps = max(16, int(math.ceil(slen * 5.0)))
+        start_j = 0 if s_idx == 0 else 1
+        for j in range(start_j, sub_steps + 1):
+            u = j / float(sub_steps)
+            u2 = u * u
+            u3 = u2 * u
+            bx = 0.5 * (
+                (2.0 * p1[0])
+                + (-p0[0] + p2[0]) * u
+                + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * u2
+                + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * u3
+            )
+            by = 0.5 * (
+                (2.0 * p1[1])
+                + (-p0[1] + p2[1]) * u
+                + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * u2
+                + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * u3
+            )
+            tx = 0.5 * (
+                (-p0[0] + p2[0])
+                + 2.0 * (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * u
+                + 3.0 * (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * u2
+            )
+            ty = 0.5 * (
+                (-p0[1] + p2[1])
+                + 2.0 * (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * u
+                + 3.0 * (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * u2
+            )
+            tnorm = math.hypot(tx, ty)
+            if tnorm < 1e-6:
+                tx, ty = p2[0] - p1[0], p2[1] - p1[1]
+                tnorm = max(1e-6, math.hypot(tx, ty))
+            nx, ny = -ty / tnorm, tx / tnorm
+            t_glob = (cum_len + u * slen) / total_len
+            samples.append((bx, by, nx, ny, max(0.0, min(1.0, t_glob))))
+        cum_len += slen
+
+    best_score = np.full((h, w), float("inf"), dtype=np.float64)
+    pix_t = np.full((h, w), -1.0, dtype=np.float64)
+    pix_u = np.full((h, w), 1.0, dtype=np.float64)
+
+    def _stamp_trail(px: int, py: int, col: int, sc: float, t_val: float, u_val: float) -> None:
+        if 0 <= px < w and 0 <= py < h and sc < float(best_score[py, px]):
+            best_score[py, px] = sc
+            out[py, px] = np.int16(col)
+            pix_t[py, px] = t_val
+            pix_u[py, px] = u_val
+
+    prev_spine: Optional[Tuple[int, int]] = None
+    for bx, by, nx, ny, t_val in samples:
+        spx, spy = int(round(bx)), int(round(by))
+        spine_sc = 0.55 * (1.0 - t_val)
+        spine_col = _pick_color(cols, spine_sc)
+        if prev_spine is not None and max(abs(spx - prev_spine[0]), abs(spy - prev_spine[1])) > 1:
+            for lx, ly in _bresenham_line(prev_spine[0], prev_spine[1], spx, spy):
+                _stamp_trail(lx, ly, spine_col, spine_sc, t_val, 0.0)
+        else:
+            _stamp_trail(spx, spy, spine_col, spine_sc, t_val, 0.0)
+        prev_spine = (spx, spy)
+
+        # Taper smoothly from sharp tail (t=0) to bold crescent near leading tip (t~0.85..1.0)
+        tip_taper = 1.0 - 0.28 * max(0.0, (t_val - 0.88) / 0.12)
+        half_w = 0.5 * float(w_px) * (t_val ** 0.55) * tip_taper
+        if half_w > 1e-6:
+            n_off = max(3, int(math.ceil(half_w * 4.0)) * 2 + 1)
+            for j in range(n_off):
+                u_p = -1.0 + 2.0 * (j / float(n_off - 1))
+                d = u_p * half_w
+                px = int(round(bx + d * nx))
+                py = int(round(by + d * ny))
+                sc = 0.55 * (1.0 - t_val) + 0.45 * abs(u_p)
+                _stamp_trail(px, py, _pick_color(cols, sc), sc, t_val, abs(u_p))
+
+    if er > 0.0:
+        op = out >= 0
+        if op.any():
+            yy, xx = np.mgrid[0:h, 0:w]
+            sx_b = int(seed) % 4
+            sy_b = (int(seed) // 4) % 4
+            bayer = _BAYER4[(yy + sy_b) % 4, (xx + sx_b) % 4]
+            tail_f = np.clip((0.75 - pix_t) / 0.75, 0.0, 1.0)
+            prob = er * (0.70 * tail_f + 0.30 * pix_u)
+            eroded = op & (pix_t < 0.75) & (bayer < prob)
+            out[eroded] = TRANSPARENT
+
+        # Detached 2x2 -> 1x1 flying embers along the trailing wake
+        rng = np.random.Generator(np.random.PCG64(int(seed) + 101))
+        tail_samples = [s for s in samples if 0.04 <= s[4] <= 0.62]
+        if tail_samples:
+            n_embers = min(14, max(2, int(round(er * max(4.0, total_len * 0.28)))))
+            col_2 = np.int16(cols[min(1, len(cols) - 1)])
+            col_1 = np.int16(cols[-1])
+            for ek in range(n_embers):
+                bx, by, nx, ny, t_e = tail_samples[int(rng.integers(0, len(tail_samples)))]
+                side = float(rng.choice([-1.0, 1.0]))
+                lat = side * (0.5 * float(w_px) * (t_e ** 0.55) + float(rng.uniform(1.0, 3.0)))
+                ex = int(round(bx + lat * nx))
+                ey = int(round(by + lat * ny))
+                if t_e > 0.30:
+                    for dy_e in (0, 1):
+                        for dx_e in (0, 1):
+                            px, py = ex + dx_e, ey + dy_e
+                            if 0 <= px < w and 0 <= py < h and out[py, px] < 0:
+                                out[py, px] = col_2
+                else:
+                    if 0 <= ex < w and 0 <= ey < h and out[ey, ex] < 0:
+                        out[ey, ex] = col_1
+
+    if hot_edge:
+        lead_mask = (out >= 0) & (pix_t >= 0.80) & (pix_u <= 0.65)
+        out[lead_mask] = np.int16(cols[0])
+        # Guarantee unbroken crisp leading tip spine in cols[0]
+        lead_pts = [(int(round(s[0])), int(round(s[1]))) for s in samples if s[4] >= 0.78]
+        for idx_l in range(len(lead_pts)):
+            lx, ly = lead_pts[idx_l]
+            if 0 <= lx < w and 0 <= ly < h:
+                out[ly, lx] = np.int16(cols[0])
+            if idx_l > 0:
+                px0, py0 = lead_pts[idx_l - 1]
+                if max(abs(lx - px0), abs(ly - py0)) > 1:
+                    for bx_i, by_i in _bresenham_line(px0, py0, lx, ly):
+                        if 0 <= bx_i < w and 0 <= by_i < h:
+                            out[by_i, bx_i] = np.int16(cols[0])
+
+    return out
+
+
+def render_impact_flash(
+    width: int,
+    height: int,
+    *,
+    center: Tuple[float, float],
+    radius: float,
+    style: str = "star_burst",
+    colors: Sequence[int],
+    body_mask: Optional[np.ndarray] = None,
+    dir_deg: float = 0.0,
+) -> np.ndarray:
+    """Render a punchy hit flash (`star_burst`, `white_pop`, or `rim_flare` on `body_mask`)."""
+    cols = _validate_canvas_and_colors(width, height, colors)
+    r_val = float(radius)
+    if not math.isfinite(r_val) or r_val <= 0.0:
+        raise ValueError(f"radius must be finite > 0 (got {radius!r})")
+    if style not in VFX_IMPACT_FLASH_STYLES:
+        raise ValueError(f"style must be one of {VFX_IMPACT_FLASH_STYLES} (got {style!r})")
+
+    h, w = int(height), int(width)
+    out = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    cx, cy = float(center[0]), float(center[1])
+    dir_rad = math.radians(float(dir_deg))
+
+    if style == "rim_flare":
+        if body_mask is None:
+            return out
+        bm = np.asarray(body_mask, dtype=bool)
+        if bm.shape != (h, w):
+            raise ValueError(f"body_mask shape {bm.shape} does not match canvas {(h, w)}")
+        if not bm.any():
+            return out
+
+        # 1px outer interior rim (4-connected to transparent) + 2nd-pixel inner rim
+        pad1 = np.pad(bm, 1, constant_values=False)
+        rim1 = bm & (~pad1[:-2, 1:-1] | ~pad1[2:, 1:-1] | ~pad1[1:-1, :-2] | ~pad1[1:-1, 2:])
+        pad_r1 = np.pad(rim1, 1, constant_values=False)
+        rim2 = bm & (~rim1) & (pad_r1[:-2, 1:-1] | pad_r1[2:, 1:-1] | pad_r1[1:-1, :-2] | pad_r1[1:-1, 2:])
+
+        # Outward silhouette normal via 3x3 Sobel gradient on (~bm)
+        bg = np.pad((~bm).astype(np.float64), 1, constant_values=1.0)
+        gx = (
+            (bg[:-2, 2:] + 2.0 * bg[1:-1, 2:] + bg[2:, 2:])
+            - (bg[:-2, :-2] + 2.0 * bg[1:-1, :-2] + bg[2:, :-2])
+        )
+        gy = (
+            (bg[2:, :-2] + 2.0 * bg[2:, 1:-1] + bg[2:, 2:])
+            - (bg[:-2, :-2] + 2.0 * bg[:-2, 1:-1] + bg[:-2, 2:])
+        )
+        gnorm = np.hypot(gx, gy)
+        nx = np.where(gnorm > 1e-6, gx / np.where(gnorm > 1e-6, gnorm, 1.0), 0.0)
+        ny = np.where(gnorm > 1e-6, gy / np.where(gnorm > 1e-6, gnorm, 1.0), 0.0)
+
+        yy, xx = np.mgrid[0:h, 0:w]
+        lx = cx - xx.astype(np.float64)
+        ly = cy - yy.astype(np.float64)
+        dist = np.hypot(lx, ly)
+        ux = np.where(dist > 1e-6, lx / np.where(dist > 1e-6, dist, 1.0), 0.0)
+        uy = np.where(dist > 1e-6, ly / np.where(dist > 1e-6, dist, 1.0), 0.0)
+        dot = np.where(dist <= 1e-6, 1.0, nx * ux + ny * uy)
+
+        col_hot = np.int16(cols[0])
+        col_mid = np.int16(cols[min(1, len(cols) - 1)])
+
+        # Outer 1px facing rim
+        hit1 = rim1 & (dist <= r_val) & ((dot > 0.05) | (dist <= 2.0))
+        hot1 = hit1 & ((dot >= 0.45) | (dist <= 0.55 * r_val))
+        out[hit1] = col_mid
+        out[hot1] = col_hot
+
+        # Inner 2nd-px rim accent where strongly facing center
+        hit2 = rim2 & (dist <= 0.72 * r_val) & ((dot >= 0.45) | (dist <= 2.0))
+        out[hit2] = col_mid
+        return out
+
+    best_score = np.full((h, w), float("inf"), dtype=np.float64)
+    icx, icy = int(round(cx)), int(round(cy))
+
+    if style == "white_pop":
+        core_r = max(1.2, 0.45 * r_val)
+        ring_in = max(core_r + 1.0, 0.74 * r_val)
+        ring_out = max(ring_in + 1.0, r_val)
+        ri = int(math.ceil(ring_out)) + 2
+        for dy in range(-ri, ri + 1):
+            for dx in range(-ri, ri + 1):
+                px, py = icx + dx, icy + dy
+                dist = math.hypot(px - cx, py - cy)
+                if dist <= core_r:
+                    _stamp_pixel(out, best_score, px, py, cols[0], 0.05 * (dist / max(core_r, 1e-6)))
+                elif ring_in <= dist <= ring_out:
+                    u = (dist - ring_in) / max(1e-6, ring_out - ring_in)
+                    sc = 0.50 + 0.50 * u
+                    _stamp_pixel(out, best_score, px, py, _pick_color(cols, sc), sc)
+        # 4 sharp cardinal glint ticks outside the ring
+        for k in range(4):
+            ang = dir_rad + k * (0.5 * math.pi)
+            tx = int(round(cx + (ring_out + 1.0) * math.cos(ang)))
+            ty = int(round(cy + (ring_out + 1.0) * math.sin(ang)))
+            _stamp_pixel(out, best_score, tx, ty, cols[0], 0.15)
+        return out
+
+    # Default: sharp asymmetric 8-point pixel star_burst
+    core_r = max(1.4, min(r_val * 0.34, 4.0))
+    cr_i = int(math.ceil(core_r)) + 1
+    for dy in range(-cr_i, cr_i + 1):
+        for dx in range(-cr_i, cr_i + 1):
+            px, py = icx + dx, icy + dy
+            dist = math.hypot(px - cx, py - cy)
+            if dist <= core_r:
+                _stamp_pixel(out, best_score, px, py, cols[0], 0.04 * (dist / max(core_r, 1e-6)))
+
+    # 4 primary tapered spikes (longest along dir_deg)
+    primary_scales = (1.15, 0.85, 0.95, 0.85)
+    for k, scale in enumerate(primary_scales):
+        ang = dir_rad + k * (0.5 * math.pi)
+        ux, uy = math.cos(ang), math.sin(ang)
+        px_n, py_n = -uy, ux
+        ray_len = max(2.0, r_val * scale)
+        steps = max(12, int(math.ceil(ray_len * 4.0)))
+        base_hw = max(0.8, min(2.0, 0.18 * r_val))
+        for i in range(steps + 1):
+            u = i / float(steps)
+            bx = cx + ux * (u * ray_len)
+            by = cy + uy * (u * ray_len)
+            hw = base_hw * (1.0 - u)
+            nw = int(math.ceil(hw * 2.0))
+            for j in range(-nw, nw + 1):
+                v = 0.0 if nw == 0 else (j / float(nw))
+                px = int(round(bx + px_n * (v * hw)))
+                py = int(round(by + py_n * (v * hw)))
+                sc = 0.72 * u + 0.28 * abs(v)
+                _stamp_pixel(out, best_score, px, py, _pick_color(cols, sc), sc)
+
+    # 4 secondary diagonal needle rays
+    for k in range(4):
+        ang = dir_rad + (0.25 + 0.5 * k) * math.pi
+        ray_len = max(1.5, 0.58 * r_val)
+        ex = int(round(cx + ray_len * math.cos(ang)))
+        ey = int(round(cy + ray_len * math.sin(ang)))
+        pts_l = _bresenham_line(icx, icy, ex, ey)
+        denom = max(1, len(pts_l) - 1)
+        for idx_p, (px, py) in enumerate(pts_l):
+            u = idx_p / float(denom)
+            sc = 0.25 + 0.75 * u
+            _stamp_pixel(out, best_score, px, py, _pick_color(cols, sc), sc)
+
+    return out
+
+
+def render_shockwave(
+    width: int,
+    height: int,
+    *,
+    center: Tuple[float, float],
+    rx: float,
+    ry: float,
+    colors: Sequence[int],
+    debris: int = 4,
+    ground_y: Optional[int] = None,
+    allow_below_ground: bool = False,
+    seed: int = 0,
+) -> np.ndarray:
+    """Render a flattened perspective ground shockwave ring + upward debris, clamped to `y <= ground_y`."""
+    cols = _validate_canvas_and_colors(width, height, colors)
+    rx_v = float(rx)
+    ry_v = float(ry)
+    if not (math.isfinite(rx_v) and math.isfinite(ry_v)) or rx_v <= 0.0 or ry_v <= 0.0:
+        raise ValueError(f"rx and ry must be finite > 0 (got rx={rx!r}, ry={ry!r})")
+    n_deb = int(debris)
+    if n_deb < 0:
+        raise ValueError(f"debris must be >= 0 (got {debris!r})")
+
+    h, w = int(height), int(width)
+    out = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    best_score = np.full((h, w), float("inf"), dtype=np.float64)
+    cx, cy = float(center[0]), float(center[1])
+
+    # Outer flattened perspective ellipse ring (1.5-2px lip, brightest on outer crest)
+    steps = max(48, int(math.ceil(2.0 * math.pi * max(rx_v, ry_v) * 4.0)))
+    for i in range(steps):
+        theta = 2.0 * math.pi * i / float(steps)
+        ct, st_v = math.cos(theta), math.sin(theta)
+        # Outer rim pixel
+        px_o = int(round(cx + rx_v * ct))
+        py_o = int(round(cy + ry_v * st_v))
+        crest_sc = 0.12 if st_v <= 0.15 else 0.45
+        _stamp_pixel(out, best_score, px_o, py_o, _pick_color(cols, crest_sc), crest_sc)
+        # Slightly inset thickness band
+        r_in_s = 0.84
+        px_i = int(round(cx + (rx_v * r_in_s) * ct))
+        py_i = int(round(cy + (ry_v * r_in_s) * st_v))
+        _stamp_pixel(out, best_score, px_i, py_i, _pick_color(cols, 0.72), 0.72)
+
+    # Secondary crisp inner echo arc on upper horizon
+    if rx_v >= 4.0:
+        in_steps = max(24, steps // 2)
+        for i in range(in_steps + 1):
+            theta = math.pi + math.pi * (i / float(in_steps))
+            px = int(round(cx + (0.60 * rx_v) * math.cos(theta)))
+            py = int(round(cy + (0.55 * ry_v) * math.sin(theta)))
+            _stamp_pixel(out, best_score, px, py, _pick_color(cols, 0.65), 0.65)
+
+    # Deterministic upward-arcing stone/dust debris chips
+    if n_deb > 0:
+        rng = np.random.Generator(np.random.PCG64(int(seed) + 509))
+        for k in range(n_deb):
+            frac = 0.0 if n_deb == 1 else (-1.0 + 2.0 * (k / float(n_deb - 1)))
+            dx_d = (frac * 0.95 + float(rng.uniform(-0.18, 0.18))) * rx_v
+            dy_d = -float(rng.uniform(0.65, 2.2)) * max(2.0, ry_v)
+            ex = int(round(cx + dx_d))
+            ey = int(round(cy + dy_d))
+            if k % 2 == 0:
+                col_c = cols[0] if len(cols) == 1 else cols[min(1, len(cols) - 1)]
+                for oy_c in (0, 1):
+                    for ox_c in (0, 1):
+                        _stamp_pixel(out, best_score, ex + ox_c, ey + oy_c, col_c, 0.42 + 0.1 * oy_c)
+            else:
+                _stamp_pixel(out, best_score, ex, ey, cols[-1], 0.78)
+
+    return _apply_ground_clamp(out, ground_y, allow_below_ground)
+
+
+def render_sparks(
+    width: int,
+    height: int,
+    *,
+    origin: Tuple[float, float],
+    dir_deg: float,
+    spread_deg: float,
+    count: int,
+    colors: Sequence[int],
+    size: int = 2,
+    length: float = 10.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Render deterministic velocity-aligned `2x2` or `1x1` spark streaks radiating along `dir ± spread/2`."""
+    cols = _validate_canvas_and_colors(width, height, colors)
+    n_cnt = int(count)
+    if n_cnt < 1:
+        raise ValueError(f"count must be >= 1 (got {count!r})")
+    sz = int(size)
+    if sz not in (1, 2):
+        raise ValueError(f"size must be 1 or 2 (got {size!r})")
+    len_v = float(length)
+    if not math.isfinite(len_v) or len_v <= 0.0:
+        raise ValueError(f"length must be finite > 0 (got {length!r})")
+    sp_deg = float(spread_deg)
+    if not math.isfinite(sp_deg) or sp_deg < 0.0:
+        raise ValueError(f"spread_deg must be finite >= 0 (got {spread_deg!r})")
+
+    h, w = int(height), int(width)
+    out = np.full((h, w), TRANSPARENT, dtype=np.int16)
+    best_score = np.full((h, w), float("inf"), dtype=np.float64)
+    ox, oy = float(origin[0]), float(origin[1])
+
+    rng = np.random.Generator(np.random.PCG64(int(seed) + 733))
+    for k in range(n_cnt):
+        base_frac = 0.0 if n_cnt == 1 else (-0.5 + (k / float(n_cnt - 1)))
+        jitter_lim = 0.15 * max(4.0, sp_deg / float(max(1, n_cnt)))
+        ang_off = base_frac * sp_deg + (float(rng.uniform(-jitter_lim, jitter_lim)) if sp_deg > 0.0 else 0.0)
+        if sp_deg > 0.0:
+            ang_off = max(-0.5 * sp_deg, min(0.5 * sp_deg, ang_off))
+        ang = math.radians(float(dir_deg) + ang_off)
+        ux, uy = math.cos(ang), math.sin(ang)
+
+        d0 = float(rng.uniform(0.10, 0.42)) * len_v
+        seg_l = max(1.5, float(rng.uniform(0.28, 0.65)) * len_v)
+        d1 = min(len_v * 1.15, d0 + seg_l)
+        sx0, sy0 = int(round(ox + d0 * ux)), int(round(oy + d0 * uy))
+        sx1, sy1 = int(round(ox + d1 * ux)), int(round(oy + d1 * uy))
+        pts_l = _bresenham_line(sx0, sy0, sx1, sy1)
+        denom = max(1, len(pts_l) - 1)
+        for idx_p, (px, py) in enumerate(pts_l):
+            # Brightest at leading head (idx_p -> denom), trailing fade toward origin
+            u_tail = 1.0 - (idx_p / float(denom))
+            col = _pick_color(cols, u_tail)
+            _stamp_pixel(out, best_score, px, py, col, u_tail)
+            if sz == 2 and (idx_p / float(denom)) >= 0.65:
+                _stamp_pixel(out, best_score, px + 1, py, col, u_tail + 0.05)
+                _stamp_pixel(out, best_score, px, py + 1, col, u_tail + 0.05)
+                _stamp_pixel(out, best_score, px + 1, py + 1, _pick_color(cols, min(1.0, u_tail + 0.2)), u_tail + 0.12)
 
     return out
 
@@ -691,30 +1330,82 @@ def _parse_int(raw: str, lineno: int, what: str) -> int:
         raise _perr(lineno, "invalid-patch-syntax", f"invalid integer for {what}: {raw!r}") from exc
 
 
+def _parse_coord_pair(
+    raw: str,
+    lineno: int,
+    what: str,
+    *,
+    frame_id: Optional[str] = None,
+    anchors_data: Optional[Dict[str, Any]] = None,
+    ground_y: Optional[int] = None,
+) -> Tuple[float, float]:
+    if "@" not in raw:
+        return _parse_pair(raw, lineno, what)
+    from .anchors import resolve_anchor_token
+    from .anatomy import SpecError
+
+    try:
+        return resolve_anchor_token(
+            raw,
+            frame_id=frame_id or "",
+            anchors_data=anchors_data,
+            ground_y=ground_y,
+        )
+    except SpecError as exc:
+        code = "unknown-anchor-reference" if exc.code == "unknown-anchor-reference" else "invalid-patch-syntax"
+        raise _perr(lineno, code, str(exc)) from exc
+
+
 def _parse_color_list(raw: str, n_palette: int, lineno: int) -> Tuple[int, ...]:
     items = [s.strip() for s in raw.split(",")]
     if not items or any(not s for s in items):
         raise _perr(lineno, "invalid-patch-syntax", f"invalid palette color list {raw!r}")
     out: List[int] = []
     for ch in items:
-        if len(ch) != 1 or ch in (".", "~"):
+        if len(ch) == 1:
+            if ch in (".", "~"):
+                raise _perr(
+                    lineno,
+                    "invalid-patch-syntax",
+                    f"{ch!r} is not a valid opaque palette character (expected single char from {CHARSET[:n_palette]!r})",
+                )
+            pos = CHARSET.find(ch)
+            if pos < 0 or pos >= n_palette:
+                raise _perr(
+                    lineno,
+                    "invalid-patch-syntax",
+                    f"{ch!r} is not a palette color (palette has {n_palette}: {CHARSET[:n_palette]!r})",
+                )
+            out.append(pos)
+        elif ch.isascii() and ch.isdigit():
+            pos = int(ch)
+            if pos < 0 or pos >= n_palette:
+                raise _perr(
+                    lineno,
+                    "invalid-patch-syntax",
+                    f"palette index {pos} out of range (palette has {n_palette} colors: 0..{n_palette - 1})",
+                )
+            out.append(pos)
+        else:
             raise _perr(
                 lineno,
                 "invalid-patch-syntax",
-                f"{ch!r} is not a valid opaque palette character (expected single char from {CHARSET[:n_palette]!r})",
+                f"{ch!r} is not a valid opaque palette character or index (expected char from {CHARSET[:n_palette]!r} or 0..{n_palette - 1})",
             )
-        pos = CHARSET.find(ch)
-        if pos < 0 or pos >= n_palette:
-            raise _perr(
-                lineno,
-                "invalid-patch-syntax",
-                f"{ch!r} is not a palette color (palette has {n_palette}: {CHARSET[:n_palette]!r})",
-            )
-        out.append(pos)
     return tuple(out)
 
 
-def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand:
+def parse_vfx_command(
+    cmd: str,
+    n_palette: int,
+    lineno: int,
+    *,
+    frame_id: Optional[str] = None,
+    anchors_data: Optional[Dict[str, Any]] = None,
+    ground_y: Optional[int] = None,
+    clamp_ground_y: Optional[int] = None,
+    prev_frame_ids: Sequence[str] = (),
+) -> ParsedVfxCommand:
     """Parse one VFX `.patch` command into a validated `ParsedVfxCommand`."""
     toks = _merge_comma_tokens(cmd.strip().split())
     if not toks or toks[0] not in VFX_CMD_NAMES:
@@ -729,7 +1420,7 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
         idx = 1
         while idx < len(toks):
             t = toks[idx]
-            if t in ("layer", "part", "segment"):
+            if t in ("layer", "part", "segment", "seg"):
                 if idx + 1 >= len(toks):
                     raise _perr(lineno, "invalid-patch-syntax", f"vfx_clear '{t}' requires an identifier")
                 val = toks[idx + 1]
@@ -770,11 +1461,47 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
     segment = None
     over = False
 
-    if kind in ("vfx_swoosh", "vfx_speed_lines"):
-        params["p0"] = _parse_pair(toks[1], lineno, "p0")
+    def _coord(raw_tok: str, what: str) -> Tuple[float, float]:
+        return _parse_coord_pair(
+            raw_tok,
+            lineno,
+            what,
+            frame_id=frame_id,
+            anchors_data=anchors_data,
+            ground_y=ground_y,
+        )
+
+    trail_point_tokens: List[str] = []
+    if kind == "vfx_trail":
+        trail_kws = {
+            "frames",
+            "width",
+            "colors",
+            "erode",
+            "hot_edge",
+            "--hot-edge",
+            "no_hot_edge",
+            "seed",
+            "layer",
+            "part",
+            "segment",
+            "seg",
+            "--over",
+        }
+        idx = 1
+        while idx < len(toks) and toks[idx] not in trail_kws:
+            trail_point_tokens.append(toks[idx])
+            idx += 1
+        if not trail_point_tokens:
+            raise _perr(lineno, "invalid-patch-syntax", "vfx_trail requires an @anchor or coordinate points")
+    elif kind in ("vfx_swoosh", "vfx_speed_lines"):
+        params["p0"] = _coord(toks[1], "p0")
+        idx = 2
+    elif kind == "vfx_sparks":
+        params["origin"] = _coord(toks[1], "origin")
         idx = 2
     else:
-        params["center"] = _parse_pair(toks[1], lineno, "center")
+        params["center"] = _coord(toks[1], "center")
         idx = 2
 
     def _need_arg(kw: str, pos: int) -> str:
@@ -797,10 +1524,10 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                 raise _perr(lineno, "invalid-patch-syntax", f"duplicate 'part' on {kind}")
             part = _need_arg("part", idx)
             idx += 2
-        elif t == "segment":
+        elif t in ("segment", "seg"):
             if segment is not None:
                 raise _perr(lineno, "invalid-patch-syntax", f"duplicate 'segment' on {kind}")
-            segment = _need_arg("segment", idx)
+            segment = _need_arg(t, idx)
             idx += 2
         elif t == "colors":
             colors = _parse_color_list(_need_arg("colors", idx), n_palette, lineno)
@@ -875,14 +1602,29 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                     raise _perr(lineno, "invalid-patch-syntax", f"vfx_smear_fan taper must be > 0 (got {tp_v})")
                 params["taper_power"] = tp_v
                 idx += 2
+            elif t == "erode":
+                er_v = _parse_float(_need_arg("erode", idx), lineno, "erode")
+                if er_v < 0.0 or er_v > 1.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_smear_fan erode must be in [0.0, 1.0] (got {er_v})")
+                params["erode"] = er_v
+                idx += 2
+            elif t in ("hot_edge", "--hot-edge"):
+                params["hot_edge"] = True
+                idx += 1
+            elif t == "seed":
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
+                idx += 2
             else:
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
         elif kind == "vfx_swoosh":
             if t == "to":
-                params["p1"] = _parse_pair(_need_arg("to", idx), lineno, "p1")
+                params["p1"] = _coord(_need_arg("to", idx), "p1")
                 idx += 2
             elif t == "via":
-                params["ctrl"] = _parse_pair(_need_arg("via", idx), lineno, "ctrl")
+                params["ctrl"] = _coord(_need_arg("via", idx), "ctrl")
                 idx += 2
             elif t == "width":
                 wp = _parse_int(_need_arg("width", idx), lineno, "width")
@@ -894,7 +1636,7 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
         elif kind == "vfx_speed_lines":
             if t == "to":
-                params["p1"] = _parse_pair(_need_arg("to", idx), lineno, "p1")
+                params["p1"] = _coord(_need_arg("to", idx), "p1")
                 idx += 2
             elif t == "count":
                 cn = _parse_int(_need_arg("count", idx), lineno, "count")
@@ -971,8 +1713,178 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
                     raise _perr(lineno, "invalid-patch-syntax", f"vfx_dust style must be one of {VFX_DUST_STYLES} (got {sv!r})")
                 params["style"] = sv
                 idx += 2
+            elif t == "--allow-below-ground":
+                params["allow_below_ground"] = True
+                idx += 1
             else:
                 raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
+        elif kind == "vfx_trail":
+            if t == "frames":
+                kf = _parse_int(_need_arg("frames", idx), lineno, "frames")
+                if kf < 1:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_trail frames must be >= 1 (got {kf})")
+                params["frames"] = kf
+                idx += 2
+            elif t == "width":
+                wp = _parse_int(_need_arg("width", idx), lineno, "width")
+                if wp < 1:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_trail width must be >= 1 (got {wp})")
+                params["width_px"] = wp
+                idx += 2
+            elif t == "erode":
+                er_v = _parse_float(_need_arg("erode", idx), lineno, "erode")
+                if er_v < 0.0 or er_v > 1.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_trail erode must be in [0.0, 1.0] (got {er_v})")
+                params["erode"] = er_v
+                idx += 2
+            elif t in ("hot_edge", "--hot-edge"):
+                params["hot_edge"] = True
+                idx += 1
+            elif t == "no_hot_edge":
+                params["hot_edge"] = False
+                idx += 1
+            elif t == "seed":
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
+                idx += 2
+            else:
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
+        elif kind == "vfx_impact_flash":
+            if t == "r":
+                r_v = _parse_float(_need_arg("r", idx), lineno, "radius")
+                if r_v <= 0.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_impact_flash radius must be > 0 (got {r_v})")
+                params["radius"] = r_v
+                idx += 2
+            elif t == "style":
+                sv = _need_arg("style", idx)
+                if sv not in VFX_IMPACT_FLASH_STYLES:
+                    raise _perr(
+                        lineno,
+                        "invalid-patch-syntax",
+                        f"vfx_impact_flash style must be one of {VFX_IMPACT_FLASH_STYLES} (got {sv!r})",
+                    )
+                params["style"] = sv
+                idx += 2
+            elif t == "dir":
+                params["dir_deg"] = _parse_float(_need_arg("dir", idx), lineno, "dir")
+                idx += 2
+            else:
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
+        elif kind == "vfx_shockwave":
+            if t == "rx":
+                rx_v = _parse_float(_need_arg("rx", idx), lineno, "rx")
+                if rx_v <= 0.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_shockwave rx must be > 0 (got {rx_v})")
+                params["rx"] = rx_v
+                idx += 2
+            elif t == "ry":
+                ry_v = _parse_float(_need_arg("ry", idx), lineno, "ry")
+                if ry_v <= 0.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_shockwave ry must be > 0 (got {ry_v})")
+                params["ry"] = ry_v
+                idx += 2
+            elif t == "debris":
+                dn = _parse_int(_need_arg("debris", idx), lineno, "debris")
+                if dn < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_shockwave debris must be >= 0 (got {dn})")
+                params["debris"] = dn
+                idx += 2
+            elif t == "seed":
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
+                idx += 2
+            elif t == "--allow-below-ground":
+                params["allow_below_ground"] = True
+                idx += 1
+            else:
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
+        elif kind == "vfx_sparks":
+            if t == "dir":
+                params["dir_deg"] = _parse_float(_need_arg("dir", idx), lineno, "dir")
+                idx += 2
+            elif t == "spread":
+                sp_v = _parse_float(_need_arg("spread", idx), lineno, "spread")
+                if sp_v < 0.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_sparks spread must be >= 0 (got {sp_v})")
+                params["spread_deg"] = sp_v
+                idx += 2
+            elif t == "count":
+                cn = _parse_int(_need_arg("count", idx), lineno, "count")
+                if cn < 1:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_sparks count must be >= 1 (got {cn})")
+                params["count"] = cn
+                idx += 2
+            elif t == "size":
+                sz = _parse_int(_need_arg("size", idx), lineno, "size")
+                if sz not in (1, 2):
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_sparks size must be 1 or 2 (got {sz})")
+                params["size"] = sz
+                idx += 2
+            elif t in ("len", "length"):
+                lv = _parse_float(_need_arg(t, idx), lineno, "len")
+                if lv <= 0.0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"vfx_sparks len must be > 0 (got {lv})")
+                params["length"] = lv
+                idx += 2
+            elif t == "seed":
+                sd_v = _parse_int(_need_arg("seed", idx), lineno, "seed")
+                if sd_v < 0:
+                    raise _perr(lineno, "invalid-patch-syntax", f"{kind} seed must be >= 0 (got {sd_v})")
+                params["seed"] = sd_v
+                idx += 2
+            else:
+                raise _perr(lineno, "invalid-patch-syntax", f"unexpected token {t!r} on {kind}")
+
+    if kind == "vfx_trail":
+        k_frames = int(params.pop("frames", 3))
+        if len(trail_point_tokens) == 1 and "@" in trail_point_tokens[0]:
+            pt_tok = trail_point_tokens[0]
+            cur_pt = _coord(pt_tok, "anchor")
+            trail_pts: List[Tuple[float, float]] = []
+            if k_frames > 1 and prev_frame_ids:
+                from .anchors import resolve_anchor_token
+                from .anatomy import SpecError
+
+                for pfid in prev_frame_ids[-(k_frames - 1) :]:
+                    try:
+                        p_xy = resolve_anchor_token(
+                            pt_tok,
+                            frame_id=pfid,
+                            anchors_data=anchors_data,
+                            ground_y=ground_y,
+                        )
+                        trail_pts.append(p_xy)
+                    except SpecError:
+                        continue
+            trail_pts.append(cur_pt)
+            if len(trail_pts) == 1 and anchors_data is not None and frame_id:
+                m_an = _RE_ANCHOR_NAME.match(pt_tok.strip())
+                if m_an:
+                    anc_name = m_an.group(1)
+                    f_entry = (anchors_data.get("frames") or {}).get(frame_id)
+                    pt_meta = (f_entry.get("points") or {}).get(anc_name) if isinstance(f_entry, dict) else None
+                    if isinstance(pt_meta, dict):
+                        vx = float(pt_meta.get("vx", 0.0))
+                        vy = float(pt_meta.get("vy", 0.0))
+                        if math.hypot(vx, vy) > 1e-6:
+                            trail_pts = [(cur_pt[0] - vx, cur_pt[1] - vy), cur_pt]
+            params["points"] = trail_pts
+        elif len(trail_point_tokens) >= 2:
+            params["points"] = [_coord(pt_t, f"point[{pi}]") for pi, pt_t in enumerate(trail_point_tokens)]
+        else:
+            raise _perr(
+                lineno,
+                "invalid-patch-syntax",
+                "vfx_trail requires an @anchor token or at least 2 X,Y coordinate points",
+            )
+
+    if kind in ("vfx_dust", "vfx_shockwave") and clamp_ground_y is not None:
+        params["ground_y"] = int(clamp_ground_y)
 
     if colors is None:
         raise _perr(lineno, "invalid-patch-syntax", f"{kind} requires 'colors C1,C2,...'")
@@ -983,6 +1895,10 @@ def parse_vfx_command(cmd: str, n_palette: int, lineno: int) -> ParsedVfxCommand
         "vfx_speed_lines": ("p0", "p1"),
         "vfx_impact": ("center", "radius"),
         "vfx_dust": ("center", "radius"),
+        "vfx_trail": ("points",),
+        "vfx_impact_flash": ("center", "radius"),
+        "vfx_shockwave": ("center", "rx", "ry"),
+        "vfx_sparks": ("origin", "dir_deg", "spread_deg", "count"),
     }
     for req_k in req_by_kind[kind]:
         if req_k not in params:
@@ -1017,8 +1933,11 @@ def render_vfx_from_params(
     height: int,
     params: Dict[str, Any],
     colors: Sequence[int],
+    *,
+    body_mask: Optional[np.ndarray] = None,
+    clamp_ground_y: Optional[int] = None,
 ) -> np.ndarray:
-    """Render any VFX primitive by short name (`smear_arc`, `smear_fan`, `swoosh`, `speed_lines`, `impact`, `dust`)."""
+    """Render any VFX primitive by short name."""
     if primitive == "smear_arc":
         return render_smear_arc(
             width,
@@ -1045,6 +1964,9 @@ def render_vfx_from_params(
             style=str(params.get("style", "serrated")),
             serration=int(params.get("serration", 4)),
             taper_power=float(params.get("taper_power", 0.65)),
+            erode=float(params.get("erode", 0.0)),
+            hot_edge=bool(params.get("hot_edge", False)),
+            seed=int(params.get("seed", 0)),
         )
     if primitive == "swoosh":
         ctrl = tuple(params["ctrl"]) if params.get("ctrl") is not None else None
@@ -1081,6 +2003,7 @@ def render_vfx_from_params(
             seed=int(params.get("seed", 0)),
         )
     if primitive == "dust":
+        eff_gy = clamp_ground_y if clamp_ground_y is not None else params.get("ground_y")
         return render_dust_puff(
             width,
             height,
@@ -1090,16 +2013,82 @@ def render_vfx_from_params(
             colors=colors,
             seed=int(params.get("seed", 0)),
             style=str(params.get("style", "clump")),
+            ground_y=int(eff_gy) if eff_gy is not None else None,
+            allow_below_ground=bool(params.get("allow_below_ground", False)),
+        )
+    if primitive == "trail":
+        return render_vfx_trail(
+            width,
+            height,
+            points=params["points"],
+            width_px=int(params.get("width_px", 4)),
+            colors=colors,
+            erode=float(params.get("erode", 0.0)),
+            hot_edge=bool(params.get("hot_edge", True)),
+            seed=int(params.get("seed", 0)),
+        )
+    if primitive == "impact_flash":
+        return render_impact_flash(
+            width,
+            height,
+            center=tuple(params["center"]),
+            radius=float(params["radius"]),
+            style=str(params.get("style", "star_burst")),
+            colors=colors,
+            body_mask=body_mask,
+            dir_deg=float(params.get("dir_deg", 0.0)),
+        )
+    if primitive == "shockwave":
+        eff_gy = clamp_ground_y if clamp_ground_y is not None else params.get("ground_y")
+        return render_shockwave(
+            width,
+            height,
+            center=tuple(params["center"]),
+            rx=float(params["rx"]),
+            ry=float(params["ry"]),
+            colors=colors,
+            debris=int(params.get("debris", 4)),
+            ground_y=int(eff_gy) if eff_gy is not None else None,
+            allow_below_ground=bool(params.get("allow_below_ground", False)),
+            seed=int(params.get("seed", 0)),
+        )
+    if primitive == "sparks":
+        return render_sparks(
+            width,
+            height,
+            origin=tuple(params["origin"]),
+            dir_deg=float(params["dir_deg"]),
+            spread_deg=float(params["spread_deg"]),
+            count=int(params["count"]),
+            colors=colors,
+            size=int(params.get("size", 2)),
+            length=float(params.get("length", 10.0)),
+            seed=int(params.get("seed", 0)),
         )
     raise ValueError(f"unknown VFX primitive {primitive!r}; expected one of {VFX_PRIMITIVES}")
 
 
-def render_vfx_command(parsed: ParsedVfxCommand, width: int, height: int) -> np.ndarray:
+def render_vfx_command(
+    parsed: ParsedVfxCommand,
+    width: int,
+    height: int,
+    *,
+    body_mask: Optional[np.ndarray] = None,
+    clamp_ground_y: Optional[int] = None,
+) -> np.ndarray:
     """Render a `ParsedVfxCommand` (non-clear) to an `(H, W)` int16 grid."""
     prim = _PRIM_FROM_CMD.get(parsed.kind)
     if prim is None:
         raise ValueError(f"cannot render VFX command {parsed.kind!r}")
-    return render_vfx_from_params(prim, width, height, parsed.params, parsed.colors)
+    return render_vfx_from_params(
+        prim,
+        width,
+        height,
+        parsed.params,
+        parsed.colors,
+        body_mask=body_mask,
+        clamp_ground_y=clamp_ground_y,
+    )
 
 
 def apply_flat_vfx(
@@ -1113,6 +2102,8 @@ def apply_flat_vfx(
     source_file: str = "patch",
     motion_op_id: Optional[str] = None,
     canonical_cmd: Optional[str] = None,
+    body_mask: Optional[np.ndarray] = None,
+    clamp_ground_y: Optional[int] = None,
 ) -> int:
     """Execute a parsed VFX directive on a flat `Grid` (plus optional `PixelLineageLayer`)."""
     from .provenance import LINEAGE_VFX_SMEAR
@@ -1147,7 +2138,16 @@ def apply_flat_vfx(
             base_lineage.apply_paint_cells(writes, oid)
         return len(writes)
 
-    vfx_arr = render_vfx_command(parsed, g.width, g.height)
+    eff_body_mask = body_mask
+    if eff_body_mask is None and parsed.kind == "vfx_impact_flash":
+        eff_body_mask = _compute_flat_body_mask(g, base_lineage)
+    vfx_arr = render_vfx_command(
+        parsed,
+        g.width,
+        g.height,
+        body_mask=eff_body_mask,
+        clamp_ground_y=clamp_ground_y,
+    )
     ys, xs = np.nonzero(vfx_arr >= 0)
     writes: List[Tuple[int, int, int, int, bool]] = []
     for py, px in zip(ys.tolist(), xs.tolist()):
@@ -1186,6 +2186,8 @@ def apply_m1_vfx(
     active_own: Optional[int] = None,
     motion_op_id: Optional[str] = None,
     canonical_cmd: Optional[str] = None,
+    body_mask: Optional[np.ndarray] = None,
+    clamp_ground_y: Optional[int] = None,
 ) -> int:
     """Execute a parsed VFX directive on an M1 `M1FrameState` with strict `ephemeral_vfx` validation."""
     from .anatomy import PART_NONE, PROV_EMPTY, PROV_NEWLY_PAINTED
@@ -1279,7 +2281,16 @@ def apply_m1_vfx(
         )
 
     pidx = anat.part_to_idx[target_part]
-    vfx_arr = render_vfx_command(parsed, st.width, st.height)
+    eff_body_mask = body_mask
+    if eff_body_mask is None and parsed.kind == "vfx_impact_flash":
+        eff_body_mask = _compute_m1_body_mask(st, anat)
+    vfx_arr = render_vfx_command(
+        parsed,
+        st.width,
+        st.height,
+        body_mask=eff_body_mask,
+        clamp_ground_y=clamp_ground_y,
+    )
     ys, xs = np.nonzero(vfx_arr >= 0)
     writes = []
     for py, px in zip(ys.tolist(), xs.tolist()):
@@ -1341,6 +2352,8 @@ def apply_m2_vfx(
     motion_op_id: Optional[str] = None,
     canonical_cmd: Optional[str] = None,
     recompute: bool = False,
+    body_mask: Optional[np.ndarray] = None,
+    clamp_ground_y: Optional[int] = None,
 ) -> int:
     """Execute a parsed VFX directive on an M2 `M2FrameState` with strict `ephemeral_vfx` validation."""
     from .anatomy import PART_NONE, PROV_EMPTY, PROV_NEWLY_PAINTED
@@ -1527,7 +2540,16 @@ def apply_m2_vfx(
     pidx = target_seg.part_idx
     sidx = target_seg.index
 
-    vfx_arr = render_vfx_command(parsed, st.width, st.height)
+    eff_body_mask = body_mask
+    if eff_body_mask is None and parsed.kind == "vfx_impact_flash":
+        eff_body_mask = _compute_m2_body_mask(st, lspec)
+    vfx_arr = render_vfx_command(
+        parsed,
+        st.width,
+        st.height,
+        body_mask=eff_body_mask,
+        clamp_ground_y=clamp_ground_y,
+    )
     ys, xs = np.nonzero(vfx_arr >= 0)
     writes = []
     affected_parts: Set[str] = set()
