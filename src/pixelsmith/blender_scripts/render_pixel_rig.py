@@ -91,6 +91,11 @@ def _configure_render(scene: Any, width: int, height: int, *, view_transform: st
     scene.render.dither_intensity = 0.0
     scene.render.use_compositing = False
     scene.render.use_sequencer = False
+    scene.render.use_border = False
+    scene.render.use_crop_to_border = False
+    for vl in scene.view_layers:
+        if hasattr(vl, "material_override"):
+            vl.material_override = None
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
     scene.render.image_settings.color_depth = "8"
@@ -129,12 +134,31 @@ def _set_view_transform(scene: Any, view_transform: str) -> None:
 def _assign_single_material(obj: Any, mat: Any) -> None:
     if obj.data is None:
         return
-    mats = obj.data.materials
-    if len(mats) == 0:
-        mats.append(mat)
-    else:
-        for i in range(len(mats)):
-            mats[i] = mat
+    if len(obj.material_slots) == 0:
+        obj.data.materials.append(None)
+    for slot in obj.material_slots:
+        slot.link = "OBJECT"
+        slot.material = mat
+
+
+def _build_luminance_ramp(palette_rgb: Sequence[Sequence[int]], stops: int = 4) -> List[List[int]]:
+    uniq: List[Tuple[int, int, int]] = []
+    seen = set()
+    for col in palette_rgb:
+        t = (int(col[0]), int(col[1]), int(col[2]))
+        if t not in seen:
+            seen.add(t)
+            uniq.append(t)
+    if not uniq:
+        return [[40, 44, 60], [90, 130, 120], [160, 200, 150], [240, 240, 230]]
+    ordered = sorted(uniq, key=lambda c: (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], c))
+    if len(ordered) <= stops:
+        return [list(c) for c in ordered]
+    idxs = [
+        min(len(ordered) - 1, int(round(i * (len(ordered) - 1) / float(stops - 1))))
+        for i in range(stops)
+    ]
+    return [list(ordered[i]) for i in idxs]
 
 
 def _set_flat_shading(mesh: Any) -> None:
@@ -1208,7 +1232,8 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         r_obj.matrix_world = mw
 
     # Evaluate frame 0 world bounds to normalize uniform scale and plant lowest vertex at Z = 0
-    scene.frame_set(int(round(sample_frames[0])), subframe=sample_frames[0] - int(round(sample_frames[0])))
+    f0_int = int(math.floor(sample_frames[0]))
+    scene.frame_set(f0_int, subframe=sample_frames[0] - f0_int)
     bpy.context.view_layer.update()
     min_v0, max_v0, _ = _compute_world_bounds_and_min_ndc_y(scene, None, mesh_objs, use_evaluated=True)
     dx0 = max(1e-5, max_v0.x - min_v0.x)
@@ -1245,21 +1270,20 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         scene.collection.objects.link(fill_obj)
         fill_obj.rotation_euler = (math.radians(60.0), math.radians(25.0), math.radians(140.0))
 
-    # Build a crisp fallback diffuse material for any mesh lacking materials
+    # Build a crisp fallback diffuse material sorted monotonically dark -> light by perceptual luminance
+    fallback_ramp = _build_luminance_ramp(palette_rgb, stops=4)
     fallback_diff_mat = _make_diffuse_material(
         "ingest_fallback",
-        palette_rgb[: min(len(palette_rgb), 4)],
+        fallback_ramp,
         (-0.58, -0.42, 0.70),
         surface_detail=True,
         cel_bands=4,
         detail_scale=1.0,
     )
-    orig_materials: Dict[int, List[Any]] = {}
     all_missing_mat = True
     for obj in mesh_objs:
-        orig_mats = list(obj.data.materials)
-        orig_materials[id(obj)] = orig_mats
-        if not orig_mats or all(m is None for m in orig_mats):
+        slot_mats = [slot.material for slot in obj.material_slots]
+        if not slot_mats or all(m is None for m in slot_mats):
             _assign_single_material(obj, fallback_diff_mat)
         else:
             all_missing_mat = False

@@ -1298,6 +1298,8 @@ def test_render3d_ingest_rejects_path_traversal_and_enforces_disable_autoexec(tm
     assert argv.index("--disable-autoexec") < argv.index("--python")
     assert kw.get("shell") is False
     assert kw.get("timeout") == 180
+    assert kw.get("encoding") == "utf-8"
+    assert kw.get("errors") == "replace"
     assert rep["backend"] == "blender"
     assert rep["blender_version"] == "5.3.1"
     assert Path(rep["spec"]).is_file()
@@ -1589,4 +1591,121 @@ def test_live_blender_3pass_64_and_128_qa_pass_and_glb_ingest_when_installed(tmp
         d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
         n_rgba = np.asarray(Image.open(out_glb / cache_glb["frames"][fid]["normal_png"]).convert("RGBA"), dtype=np.uint8)
         assert verify_normal_map_parity(d_rgba, n_rgba, label=f"glb_{fid}") == []
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_live_blender_ingest_object_linked_shared_mesh_and_border_override_regression(tmp_path: Path):
+    """Regression test for Fix Round 1:
+    - Two linked-duplicate cubes sharing ONE Mesh datablock
+    - OBJECT-linked pure-green Emission material (must NOT leak into Pass B normals!)
+    - Active render border (`use_border=True`, `use_crop_to_border=True`) and `view_layer.material_override`
+    Verifies valid OpenGL +Y/+Z normals (not green diffuse), distinct Part-IDs per object, and uncropped output.
+    """
+    from pixelsmith.blender_bridge import build_blender_argv, detect_blender, ingest_blender_asset
+
+    ws = tmp_path / "ws_obj_shared"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    blend_path = ws / "linked_object_mat_border.blend"
+    make_blend_script = ws / "make_blend.py"
+    make_blend_script.write_text(
+        "import bpy, sys\n"
+        "out_blend = sys.argv[sys.argv.index('--') + 1]\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "scene = bpy.context.scene\n"
+        "bpy.ops.mesh.primitive_cube_add(size=1.0, location=(-0.9, 0.0, 0.5))\n"
+        "cube_a = bpy.context.active_object\n"
+        "cube_a.name = 'LeftPillar'\n"
+        "shared_mesh = cube_a.data\n"
+        "cube_b = bpy.data.objects.new('RightPillar', shared_mesh)\n"
+        "scene.collection.objects.link(cube_b)\n"
+        "cube_b.location = (0.9, 0.0, 0.5)\n"
+        "# Pure-green Emission material linked on OBJECT slot (NOT DATA!)\n"
+        "gmat = bpy.data.materials.new('GreenObjOnly')\n"
+        "if bpy.app.version < (5, 0, 0):\n"
+        "    gmat.use_nodes = True\n"
+        "nt = gmat.node_tree\n"
+        "nt.nodes.clear()\n"
+        "em = nt.nodes.new('ShaderNodeEmission')\n"
+        "em.inputs['Color'].default_value = (0.0, 1.0, 0.0, 1.0)\n"
+        "out = nt.nodes.new('ShaderNodeOutputMaterial')\n"
+        "nt.links.new(em.outputs['Emission'], out.inputs['Surface'])\n"
+        "shared_mesh.materials.append(None)\n"
+        "for ob in (cube_a, cube_b):\n"
+        "    ob.material_slots[0].link = 'OBJECT'\n"
+        "    ob.material_slots[0].material = gmat\n"
+        "# Poison scene with tiny corner render border + view_layer.material_override\n"
+        "scene.render.use_border = True\n"
+        "scene.render.use_crop_to_border = True\n"
+        "scene.render.border_min_x = 0.0\n"
+        "scene.render.border_max_x = 0.05\n"
+        "scene.render.border_min_y = 0.0\n"
+        "scene.render.border_max_y = 0.05\n"
+        "for vl in scene.view_layers:\n"
+        "    if hasattr(vl, 'material_override'):\n"
+        "        vl.material_override = gmat\n"
+        "bpy.ops.wm.save_as_mainfile(filepath=out_blend)\n",
+        encoding="utf-8",
+    )
+
+    bl_info = detect_blender()
+    mk_res = subprocess.run(
+        build_blender_argv(bl_info["path"], make_blend_script, [str(blend_path)]),
+        shell=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert mk_res.returncode == 0, f"failed to build test .blend: {mk_res.stderr}"
+    assert blend_path.is_file()
+
+    out_dir = ws / "ingested_linked"
+    rep = ingest_blender_asset(
+        blend_path,
+        out_dir=out_dir,
+        size=(48, 48),
+        palette="sweetie16",
+        frames=2,
+        outline="selective",
+        normal_maps=True,
+        normal_y_convention="opengl",
+        workspace_root=ws,
+    )
+    spec = load_spec(rep["spec"], workspace_root=str(ws))
+    frames = resolve_frames(spec)
+    assert len(frames) == 2
+
+    # 1. Both pillars visible (NOT cropped away by use_border=True!)
+    f0 = frames[0]
+    opaque = f0.grid.data >= 0
+    assert int(opaque.sum()) >= 80, f"expected full uncropped pillars, got only {int(opaque.sum())}px"
+
+    # 2. Both objects MUST get distinct Part-IDs in master.parts (NOT collapsed onto 1 shared-mesh Part-ID!)
+    assert f0.m2_state is not None
+    body_parts = f0.m2_state.layer_parts["body"]
+    part_names = list(spec.anatomy_spec.part_names)
+    assert "leftpillar" in part_names and "rightpillar" in part_names, f"unexpected part names: {part_names}"
+    lp_idx = spec.anatomy_spec.part_to_idx["leftpillar"]
+    rp_idx = spec.anatomy_spec.part_to_idx["rightpillar"]
+    assert int((body_parts == lp_idx).sum()) >= 30, "LeftPillar missing or collapsed in Part-ID pass"
+    assert int((body_parts == rp_idx).sum()) >= 30, "RightPillar missing or collapsed in Part-ID pass"
+
+    # 3. Normals MUST be real OpenGL +Y/+Z normals (front-facing ~(128, 128, 255), NOT green diffuse ~(0, 255, 128)!)
+    cache = json.loads(Path(rep["normal_cache"]).read_text(encoding="utf-8"))
+    for rf in frames:
+        fid = rf.spec.id
+        d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        n_rgba = np.asarray(Image.open(out_dir / cache["frames"][fid]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(d_rgba, n_rgba, label=f"objlink_{fid}") == []
+        op_m = rf.grid.data >= 0
+        med_r = float(np.median(n_rgba[op_m, 0]))
+        med_g = float(np.median(n_rgba[op_m, 1]))
+        med_b = float(np.median(n_rgba[op_m, 2]))
+        assert 100.0 <= med_r <= 156.0, f"R channel corrupted by diffuse leak: median R={med_r}"
+        assert 100.0 <= med_g <= 156.0, f"G channel corrupted by OBJECT-linked green diffuse: median G={med_g}"
+        assert med_b >= 220.0, f"B channel corrupted (expected +Z toward camera >= 220): median B={med_b}"
+
 

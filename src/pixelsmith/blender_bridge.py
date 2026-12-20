@@ -228,6 +228,8 @@ def _probe_blender_executable(exe_path: str, source: str) -> Optional[Dict[str, 
             timeout=15,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1894,6 +1896,8 @@ def _run_blender_worker_and_read_passes(
                 shell=False,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=timeout_sec,
             )
         except subprocess.TimeoutExpired as exc:
