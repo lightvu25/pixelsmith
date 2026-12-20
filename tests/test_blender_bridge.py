@@ -976,3 +976,617 @@ def test_symlinked_ancestor_above_workspace_root_allowed_for_macos_var_folders(
     )
     assert Path(rep_standalone["spec"]).is_file()
     assert Path(rep_standalone["normal_cache"]).is_file()
+
+
+# ---------------------------------------------------------------------------
+# Task 4B Tests: Routing, Security, CLI, and Live Blender 5.3.1 End-to-End
+# ---------------------------------------------------------------------------
+
+
+def _make_minimal_skin_master_dir(base_dir: Path) -> Tuple[Path, Path, Path]:
+    """Create a tiny valid 32x32 hand-crafted M2 master (.pgrid + anatomy + layers) for --skin-master routing tests."""
+    from pixelsmith.anatomy import save_parts_grid
+    from pixelsmith.grid import Grid
+    from pixelsmith.layers import save_segments_grid
+
+    base_dir.mkdir(parents=True, exist_ok=True)
+    pal = load_palette("sweetie16")
+    h, w = 32, 32
+    c = np.full((h, w), -1, dtype=np.int16)
+    p = np.full((h, w), -1, dtype=np.int16)
+    s = np.full((h, w), -1, dtype=np.int16)
+    # 0=torso, 1=head, 2=hand_r
+    c[14:26, 12:20] = 2
+    p[14:26, 12:20] = 0
+    s[14:26, 12:20] = 0
+    c[8:14, 13:19] = 4
+    p[8:14, 13:19] = 1
+    s[8:14, 13:19] = 1
+    c[15:23, 20:24] = 6
+    p[15:23, 20:24] = 2
+    s[15:23, 20:24] = 2
+
+    master_p = base_dir / "master.pgrid"
+    Grid(c, pal).save(str(master_p))
+    save_parts_grid(str(base_dir / "master.parts"), p, ["torso", "head", "hand_r"])
+    save_segments_grid(str(base_dir / "master.segments"), s, ["seg_torso", "seg_head", "seg_hand_r"])
+
+    anat_p = base_dir / "anatomy.json"
+    anat_p.write_text(
+        json.dumps(
+            {
+                "schema": "pixelsmith-anatomy/1",
+                "master": "master.pgrid",
+                "parts_grid": "master.parts",
+                "handedness": "character",
+                "groups": {},
+                "parts": {
+                    "torso": {"parent": None, "mirror_of": None, "is_attachment_unit": False, "topology": "single", "connectivity": 8},
+                    "head": {"parent": "torso", "mirror_of": None, "is_attachment_unit": False, "topology": "single", "connectivity": 8},
+                    "hand_r": {"parent": "torso", "mirror_of": None, "is_attachment_unit": True, "topology": "single", "connectivity": 8},
+                },
+                "joints": {
+                    "j_head": {"child": "head", "connectivity": 8, "min_contact_edges": 1},
+                    "j_hand_r": {"child": "hand_r", "connectivity": 8, "min_contact_edges": 1},
+                },
+                "overlaps": [],
+                "separations": [],
+                "occlusions": [],
+                "cavities": [],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    layers_p = base_dir / "layers.json"
+    layers_p.write_text(
+        json.dumps(
+            {
+                "schema": "pixelsmith-layers/1",
+                "anatomy": "anatomy.json",
+                "flip_x_policy": "in_place_same_layer",
+                "segments_grid": "master.segments",
+                "layers": [
+                    {"id": "torso_core", "name": "Torso Core", "z": 10, "visible": True, "opacity": 255},
+                    {"id": "limbs_front", "name": "Limbs Front", "z": 20, "visible": True, "opacity": 255},
+                ],
+                "segments": {
+                    "seg_torso": {"part": "torso", "layer": "torso_core", "mirror_segment": None},
+                    "seg_head": {"part": "head", "layer": "torso_core", "mirror_segment": None},
+                    "seg_hand_r": {"part": "hand_r", "layer": "limbs_front", "mirror_segment": None},
+                },
+                "underpaint_contracts": [],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return master_p, anat_p, layers_p
+
+
+def test_rig_draft_default_stays_python_25d_and_backend_auto_routes_correctly(tmp_path: Path, monkeypatch):
+    import pixelsmith.blender_bridge as bb
+    from pixelsmith.rig25d import Rig25DError, draft_rig25d_animation, init_rig25d
+
+    ws = tmp_path / "ws_route"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    rig = init_rig25d(archetype="humanoid", canvas_size=(32, 32))
+    rp = ws / "hero.rig.json"
+    rp.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+
+    # Pretend Blender 5.3.1 is available & supported
+    monkeypatch.setattr(
+        bb,
+        "detect_blender",
+        lambda explicit_path=None: {
+            "available": True,
+            "path": "/mock/blender",
+            "version": "5.3.1",
+            "version_tuple": [5, 3, 1],
+            "supported": True,
+            "recommended_backend": "blender",
+            "source": "mock",
+        },
+    )
+
+    blender_calls: List[Dict[str, object]] = []
+
+    def _spy_draft_blender_rig(rig_path_arg, **kwargs):
+        blender_calls.append({"rig_path": str(rig_path_arg), **kwargs})
+        return {
+            "schema": "pixelsmith-blender-project/1",
+            "backend": "blender",
+            "source_backend": "blender",
+            "blender_version": "5.3.1",
+            "archetype": "humanoid",
+            "action": kwargs["action"],
+            "frames": kwargs.get("frames") or 6,
+            "ground_y": 30,
+            "out_dir": str(kwargs["out_dir"]),
+            "spec": str(Path(kwargs["out_dir"]) / "spec.json"),
+            "anchors": str(Path(kwargs["out_dir"]) / "anchors.json"),
+            "depth_swaps": [],
+            "vfx_frames": [],
+        }
+
+    monkeypatch.setattr(bb, "draft_blender_rig", _spy_draft_blender_rig)
+
+    # 1. Default (omitting backend) MUST stay pure-Python python_25d without invoking Blender
+    rep_default = draft_rig25d_animation(rp, action="idle", out_dir=ws / "out_default", frames=4)
+    assert rep_default["backend"] == "python_25d"
+    assert blender_calls == []
+    assert Path(rep_default["spec"]).is_file()
+
+    # 2. skin_master + backend="auto" MUST route to python_25d without invoking Blender (locked D3!)
+    master_p, anat_p, layers_p = _make_minimal_skin_master_dir(ws / "skin_src")
+    rep_skin = draft_rig25d_animation(
+        rp,
+        action="idle",
+        out_dir=ws / "out_skin_auto",
+        frames=4,
+        skin_master=master_p,
+        skin_anatomy=anat_p,
+        skin_layers=layers_p,
+        part_map={"hand_r": "hand_r"},
+        backend="auto",
+    )
+    assert rep_skin["skin_mode"] is True
+    assert rep_skin["backend"] == "python_25d"
+    assert blender_calls == []
+
+    # skin_master + backend="blender" MUST raise clear Rig25DError
+    with pytest.raises(Rig25DError) as ei_skin_bl:
+        draft_rig25d_animation(
+            rp,
+            action="idle",
+            out_dir=ws / "out_skin_blender",
+            frames=4,
+            skin_master=master_p,
+            skin_anatomy=anat_p,
+            skin_layers=layers_p,
+            part_map={"hand_r": "hand_r"},
+            backend="blender",
+        )
+    assert ei_skin_bl.value.code == "invalid-spec-field"
+    assert "python_25d" in str(ei_skin_bl.value)
+
+    # 3a. Procedural rig.json + backend="auto" when Blender available -> routes to draft_blender_rig
+    rep_auto_bl = draft_rig25d_animation(rp, action="attack", out_dir=ws / "out_auto_bl", frames=6, backend="auto")
+    assert rep_auto_bl["backend"] == "blender"
+    assert len(blender_calls) == 1
+    assert blender_calls[0]["action"] == "attack"
+    assert blender_calls[0]["frames"] == 6
+
+    # 3b. Procedural rig.json + backend="auto" when Blender absent -> falls back cleanly to python_25d
+    monkeypatch.setattr(
+        bb,
+        "detect_blender",
+        lambda explicit_path=None: {
+            "available": False,
+            "path": None,
+            "version": None,
+            "version_tuple": None,
+            "supported": False,
+            "recommended_backend": "python_25d",
+            "source": "none",
+        },
+    )
+    rep_auto_py = draft_rig25d_animation(rp, action="idle", out_dir=ws / "out_auto_py", frames=4, backend="auto")
+    assert rep_auto_py["backend"] == "python_25d"
+    assert len(blender_calls) == 1
+
+    # 4. Procedural rig.json + backend="blender" when Blender absent -> raises actionable BlenderBridgeError
+    monkeypatch.undo()
+    monkeypatch.setattr(
+        bb,
+        "detect_blender",
+        lambda explicit_path=None: {
+            "available": False,
+            "path": None,
+            "version": None,
+            "version_tuple": None,
+            "supported": False,
+            "recommended_backend": "python_25d",
+            "source": "none",
+        },
+    )
+    with pytest.raises(bb.BlenderBridgeError) as ei_unavail:
+        draft_rig25d_animation(rp, action="idle", out_dir=ws / "out_bl_missing", frames=4, backend="blender")
+    assert "python_25d" in str(ei_unavail.value)
+    assert "4.2" in str(ei_unavail.value)
+
+
+def test_render3d_ingest_rejects_path_traversal_and_enforces_disable_autoexec(tmp_path: Path, monkeypatch):
+    import pixelsmith.blender_bridge as bb
+
+    ws = tmp_path / "ws_ingest"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    # 1. Path traversal ../../../evil.blend MUST be rejected with path-escapes-trusted-root
+    with pytest.raises(SpecError) as ei_trav:
+        bb.ingest_blender_asset(
+            "../../../evil.blend",
+            out_dir=ws / "out_evil",
+            workspace_root=ws,
+        )
+    assert ei_trav.value.code == "path-escapes-trusted-root"
+
+    with pytest.raises(SpecError) as ei_trav_rel:
+        bb.ingest_blender_asset(
+            ws / ".." / ".." / ".." / "evil.blend",
+            out_dir=ws / "out_evil2",
+        )
+    assert ei_trav_rel.value.code == "path-escapes-trusted-root"
+
+    with pytest.raises(SpecError) as ei_rig_trav:
+        bb.draft_blender_rig(
+            "../../../evil.rig.json",
+            action="idle",
+            out_dir=ws / "out_evil_rig",
+            workspace_root=ws,
+        )
+    assert ei_rig_trav.value.code == "path-escapes-trusted-root"
+
+    # 2. Valid in-workspace .glb with mocked subprocess.run verifies --factory-startup, --disable-autoexec, shell=False
+    model_p = ws / "hero.glb"
+    model_p.write_bytes(b"glTF\x02\x00\x00\x00")
+
+    monkeypatch.setattr(
+        bb,
+        "detect_blender",
+        lambda explicit_path=None: {
+            "available": True,
+            "path": "/mock/bin/blender",
+            "version": "5.3.1",
+            "version_tuple": [5, 3, 1],
+            "supported": True,
+            "recommended_backend": "blender",
+            "source": "mock",
+        },
+    )
+
+    seen_calls: List[Tuple[List[str], Dict[str, object]]] = []
+
+    def _fake_blender_run(argv, **kwargs):
+        seen_calls.append((list(argv), dict(kwargs)))
+        job_idx = argv.index("--job") + 1
+        job = json.loads(Path(argv[job_idx]).read_text(encoding="utf-8"))
+        out_tmp = Path(job["render_dir"])
+        w, h = int(job["canvas_size"][0]), int(job["canvas_size"][1])
+        n_f = int(job["frames"])
+        for sub in ("diffuse", "normal", "partid"):
+            (out_tmp / sub).mkdir(parents=True, exist_ok=True)
+        raw_anc_frames: Dict[str, object] = {}
+        for k in range(n_f):
+            d, n, p = _make_synthetic_frame_passes(
+                h, w, [("body", (10, 8, 22, 26), (56, 183, 100), (255, 0, 0))]
+            )
+            Image.fromarray(d, mode="RGBA").save(out_tmp / "diffuse" / f"f{k}.png")
+            Image.fromarray(n, mode="RGBA").save(out_tmp / "normal" / f"f{k}.png")
+            Image.fromarray(p, mode="RGBA").save(out_tmp / "partid" / f"f{k}.png")
+            raw_anc_frames[f"f{k}"] = {"points": {"torso_center": {"x": 16.0, "y": 17.0}, "foot_r": {"x": 19.0, "y": 26.0}}}
+        (out_tmp / "raw_anchors.json").write_text(json.dumps({"frames": raw_anc_frames}), encoding="utf-8")
+        (out_tmp / "render_meta.json").write_text(
+            json.dumps({"part_id_legend": {"body": [255, 0, 0]}, "action": job.get("action") or "idle"}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_blender_run)
+
+    rep = bb.ingest_blender_asset(
+        model_p,
+        action="idle",
+        out_dir=ws / "out_ingested",
+        size=(32, 32),
+        palette="sweetie16",
+        frames=3,
+        ground_y=26,
+        workspace_root=ws,
+    )
+    assert len(seen_calls) == 1
+    argv, kw = seen_calls[0]
+    assert "--background" in argv
+    assert "--factory-startup" in argv
+    assert "--disable-autoexec" in argv
+    assert argv.index("--factory-startup") < argv.index("--python")
+    assert argv.index("--disable-autoexec") < argv.index("--python")
+    assert kw.get("shell") is False
+    assert kw.get("timeout") == 180
+    assert rep["backend"] == "blender"
+    assert rep["blender_version"] == "5.3.1"
+    assert Path(rep["spec"]).is_file()
+    assert Path(rep["normal_cache"]).is_file()
+
+    # 3. CLI `pixelsmith render3d ingest` end-to-end with mocked Blender subprocess
+    cli_out = ws / "out_ingested_cli"
+    rc_ing = cli_main([
+        "render3d",
+        "ingest",
+        str(model_p),
+        "-o",
+        str(cli_out),
+        "--action",
+        "idle",
+        "--size",
+        "32x32",
+        "--palette",
+        "sweetie16",
+        "--frames",
+        "3",
+        "--ground-y",
+        "26",
+        "--workspace-root",
+        str(ws),
+        "--json",
+    ])
+    assert rc_ing == 0
+    assert len(seen_calls) == 2
+    assert Path(cli_out / "spec.json").is_file()
+
+
+def test_cli_backend_detect_and_rig_draft_flags(tmp_path: Path, capsys, monkeypatch):
+    import pixelsmith.blender_bridge as bb
+    from pixelsmith.rig25d import init_rig25d
+
+    monkeypatch.setattr(
+        bb,
+        "detect_blender",
+        lambda explicit_path=None: {
+            "available": True,
+            "path": "/mock/blender",
+            "version": "5.3.1",
+            "version_tuple": [5, 3, 1],
+            "supported": True,
+            "recommended_backend": "blender",
+            "source": "mock",
+        },
+    )
+
+    # 1. `pixelsmith backend detect --json`
+    rc = cli_main(["backend", "detect", "--json"])
+    assert rc == 0
+    out_json = json.loads(capsys.readouterr().out)
+    assert out_json["available"] is True
+    assert out_json["supported"] is True
+    assert out_json["version"] == "5.3.1"
+    assert out_json["recommended_backend"] == "blender"
+
+    # 2. Compact human/LLM single-line summary without --json
+    rc_txt = cli_main(["backend", "detect"])
+    assert rc_txt == 0
+    txt = capsys.readouterr().out.strip()
+    assert "5.3.1" in txt and len(txt.splitlines()) == 1
+
+    # 3. `pixelsmith rig draft --backend python_25d`
+    rig = init_rig25d(archetype="humanoid", canvas_size=(32, 32))
+    rp = tmp_path / "cli_rig.json"
+    rp.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+    out_dir = tmp_path / "cli_draft_out"
+    rc_draft = cli_main([
+        "rig",
+        "draft",
+        str(rp),
+        "--action",
+        "idle",
+        "--out",
+        str(out_dir),
+        "--frames",
+        "4",
+        "--backend",
+        "python_25d",
+        "--json",
+    ])
+    assert rc_draft == 0
+    draft_rep = json.loads(capsys.readouterr().out)
+    assert draft_rep["backend"] == "python_25d"
+    assert Path(draft_rep["spec"]).is_file()
+
+
+def _blender_supported_on_host() -> bool:
+    from pixelsmith.blender_bridge import detect_blender
+
+    return bool(detect_blender()["supported"])
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_live_blender_3pass_64_and_128_qa_pass_and_glb_ingest_when_installed(tmp_path: Path):
+    from pixelsmith.blender_bridge import (
+        build_blender_argv,
+        detect_blender,
+        draft_blender_rig,
+        ingest_blender_asset,
+    )
+    from pixelsmith.qa import check_low_detail_large_parts, evaluate_anim_qa
+    from pixelsmith.rig25d import init_rig25d
+    from pixelsmith.visual_plan import load_visual_plan
+
+    ws = tmp_path / "ws_live_blender"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    # ------------------------------------------------------------------
+    # 1. 64x64 (6f) humanoid attack with blade attachment -> parity, 0px floor, moving weapon_tip, anim build manifest
+    # ------------------------------------------------------------------
+    rig64 = init_rig25d(archetype="humanoid", canvas_size=(64, 64))
+    rig64["attachments"] = [
+        {
+            "id": "sword",
+            "mount": "hand_r",
+            "shape": "blade",
+            "length_px": 14.0,
+            "width_px": 3.0,
+            "angle_offset_deg": -20.0,
+            "anchors": ["weapon_base", "weapon_tip"],
+        }
+    ]
+    rp64 = ws / "knight64.rig.json"
+    rp64.write_text(json.dumps(rig64, indent=2) + "\n", encoding="utf-8")
+
+    out64 = ws / "knight64_attack"
+    rep64 = draft_blender_rig(
+        rp64,
+        action="attack",
+        out_dir=out64,
+        frames=6,
+        normal_maps=True,
+        normal_y_convention="opengl",
+        outline="selective",
+        workspace_root=ws,
+    )
+    assert rep64["backend"] == "blender"
+    spec64 = load_spec(rep64["spec"], workspace_root=str(ws))
+    frames64 = resolve_frames(spec64)
+    assert len(frames64) == 6
+
+    gy64, gp_find64 = evaluate_ground_plane(spec64, frames64)
+    assert gy64 == rep64["ground_y"]
+    assert gp_find64 == [], f"64x64 ground penetration: {gp_find64}"
+
+    cache64 = json.loads(Path(rep64["normal_cache"]).read_text(encoding="utf-8"))
+    for rf in frames64:
+        fid = rf.spec.id
+        d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        n_rgba = np.asarray(Image.open(out64 / cache64["frames"][fid]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(d_rgba, n_rgba, label=f"live64_{fid}") == []
+
+    anc64 = load_anchors(rep64["anchors"])
+    wtips = [(anc64["frames"][f"f{k}"]["points"]["weapon_tip"]["x"], anc64["frames"][f"f{k}"]["points"]["weapon_tip"]["y"]) for k in range(6)]
+    max_wtip_disp = max(
+        float(np.hypot(x - wtips[0][0], y - wtips[0][1]))
+        for x, y in wtips[1:]
+    )
+    assert max_wtip_disp >= 3.0, f"weapon_tip barely moved across 64x64 attack: {wtips}"
+
+    build64_out = out64 / "out"
+    rc64 = cli_main([
+        "anim",
+        "build",
+        rep64["spec"],
+        "-o",
+        str(build64_out),
+        "--workspace-root",
+        str(ws),
+        "--aseprite",
+        "--normal-maps",
+    ])
+    assert rc64 == 0
+    mrep64 = verify_standalone_manifest(build64_out / "manifest.json", workspace_root=str(ws))
+    assert mrep64["ok"] is True
+    assert mrep64["rgba_diff_px"] == 0
+
+    # ------------------------------------------------------------------
+    # 2. 128x128 (12f) humanoid attack -> Condition C5b (check_low_detail_large_parts == []) + full QA checks
+    # ------------------------------------------------------------------
+    rig128 = init_rig25d(archetype="humanoid", canvas_size=(128, 128))
+    rp128 = ws / "knight128.rig.json"
+    rp128.write_text(json.dumps(rig128, indent=2) + "\n", encoding="utf-8")
+
+    out128 = ws / "knight128_attack"
+    rep128 = draft_blender_rig(
+        rp128,
+        action="attack",
+        out_dir=out128,
+        frames=12,
+        normal_maps=True,
+        normal_y_convention="opengl",
+        outline="selective",
+        workspace_root=ws,
+    )
+    spec128 = load_spec(rep128["spec"], workspace_root=str(ws))
+    frames128 = resolve_frames(spec128)
+    assert len(frames128) == 12
+    vp128 = load_visual_plan(rep128["visual_plan"])
+
+    # Condition C5b: check_low_detail_large_parts == [] on Frame 0 (and every frame!)
+    ld_findings = check_low_detail_large_parts(
+        frames128[0].grid,
+        anatomy_spec=spec128.anatomy_spec,
+        layers_spec=spec128.layers_spec,
+        m2_state=frames128[0].m2_state,
+        visual_plan=vp128,
+        frame_id="f0",
+        style=spec128.style,
+        spec_name=spec128.name,
+    )
+    assert ld_findings == [], f"128x128 failed Condition C5b low-detail-large-part: {ld_findings}"
+
+    gy128, gp_find128 = evaluate_ground_plane(spec128, frames128)
+    assert gy128 == rep128["ground_y"]
+    assert gp_find128 == [], f"128x128 ground penetration: {gp_find128}"
+
+    cache128 = json.loads(Path(rep128["normal_cache"]).read_text(encoding="utf-8"))
+    for rf in frames128:
+        fid = rf.spec.id
+        d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        n_rgba = np.asarray(Image.open(out128 / cache128["frames"][fid]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(d_rgba, n_rgba, label=f"live128_{fid}") == []
+
+    qa128 = evaluate_anim_qa(spec128, frames128, visual_plan=vp128)
+    all_qa_codes = {f["code"] for f in qa128["findings"]}
+    for forbidden in ("low-detail-large-part", "ground-plane-penetration", "material-color-violation"):
+        assert forbidden not in all_qa_codes, f"128x128 QA emitted {forbidden}: {qa128['findings']}"
+
+    # ------------------------------------------------------------------
+    # 3. Live .glb export via Blender -> ingest_blender_asset round-trip
+    # ------------------------------------------------------------------
+    glb_path = ws / "test_char.glb"
+    export_script = ws / "make_glb.py"
+    export_script.write_text(
+        "import bpy, sys\n"
+        "out_glb = sys.argv[sys.argv.index('--') + 1]\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=0.6, location=(0.0, 0.0, 0.8))\n"
+        "body = bpy.context.active_object\n"
+        "body.name = 'HeroBody'\n"
+        "body.keyframe_insert(data_path='location', frame=1)\n"
+        "body.location.z = 1.1\n"
+        "body.keyframe_insert(data_path='location', frame=6)\n"
+        "body.location.z = 0.8\n"
+        "body.keyframe_insert(data_path='location', frame=12)\n"
+        "bpy.ops.export_scene.gltf(filepath=out_glb, export_format='GLB')\n",
+        encoding="utf-8",
+    )
+    bl_info = detect_blender()
+    exp_res = subprocess.run(
+        build_blender_argv(bl_info["path"], export_script, [str(glb_path)]),
+        shell=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert exp_res.returncode == 0, f"GLB export failed: {exp_res.stderr}"
+    assert glb_path.is_file()
+
+    out_glb = ws / "ingested_glb"
+    rep_glb = ingest_blender_asset(
+        glb_path,
+        out_dir=out_glb,
+        size=(48, 48),
+        palette="sweetie16",
+        frames=4,
+        outline="selective",
+        normal_maps=True,
+        normal_y_convention="opengl",
+        workspace_root=ws,
+    )
+    assert rep_glb["backend"] == "blender"
+    assert rep_glb["layer_ids"] == ["vfx_back", "body", "detail_overlay", "vfx_front"]
+    spec_glb = load_spec(rep_glb["spec"], workspace_root=str(ws))
+    frames_glb = resolve_frames(spec_glb)
+    assert len(frames_glb) == 4
+    gy_glb, gp_glb = evaluate_ground_plane(spec_glb, frames_glb)
+    assert gy_glb == rep_glb["ground_y"]
+    assert gp_glb == [], f"GLB ingest ground penetration: {gp_glb}"
+    cache_glb = json.loads(Path(rep_glb["normal_cache"]).read_text(encoding="utf-8"))
+    for rf in frames_glb:
+        fid = rf.spec.id
+        d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        n_rgba = np.asarray(Image.open(out_glb / cache_glb["frames"][fid]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(d_rgba, n_rgba, label=f"glb_{fid}") == []
+

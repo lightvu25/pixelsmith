@@ -277,6 +277,13 @@ def verify_wheel_contents(wheel_path: Path, repo_root: Path, version: str) -> di
         if missing_py:
             raise ValueError(f"wheel missing runtime modules: {sorted(missing_py)}")
 
+        for req_blender in (
+            "pixelsmith/blender_scripts/__init__.py",
+            "pixelsmith/blender_scripts/render_pixel_rig.py",
+        ):
+            if req_blender not in names:
+                raise ValueError(f"wheel missing packaged Blender worker script: {req_blender}")
+
         dist_info = f"pixelsmith-{version}.dist-info/"
         for req in ("METADATA", "WHEEL", "RECORD", "entry_points.txt"):
             if f"{dist_info}{req}" not in names:

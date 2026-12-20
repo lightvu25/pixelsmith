@@ -3077,6 +3077,7 @@ def _draft_skin_master_animation(
 
     out_rep: Dict[str, Any] = {
         "schema": RIG25D_SCHEMA,
+        "backend": "python_25d",
         "skin_mode": True,
         "part_map": resolved_pm,
         "archetype": arch,
@@ -3112,8 +3113,15 @@ def draft_rig25d_animation(
     skin_anatomy: Optional[str | Path] = None,
     skin_layers: Optional[str | Path] = None,
     part_map: Optional[Dict[str, Any] | str | Path] = None,
+    backend: str = "python_25d",
+    blender_path: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Rasterize a `pixelsmith-rig25d/1` action into an editable M2 project, or drive a 2D `--skin-master`."""
+    if not isinstance(backend, str) or backend not in ("python_25d", "auto", "blender"):
+        raise Rig25DError(
+            f"invalid-spec-field: backend must be 'python_25d', 'auto', or 'blender', got {backend!r}",
+            code="invalid-spec-field",
+        )
     norm_conv = normalize_y_convention(normal_y_convention)
     rp = Path(rig_path)
     _assert_safe_path_components(rp)
@@ -3150,6 +3158,11 @@ def draft_rig25d_animation(
         raise Rig25DError(f"output path {out_p} exists and is not a directory", code="invalid-relative-path")
 
     if skin_master is not None:
+        if backend == "blender":
+            raise Rig25DError(
+                "--skin-master uses the pure-Python RotSprite backend; pass --backend python_25d or --backend auto",
+                code="invalid-spec-field",
+            )
         return _draft_skin_master_animation(
             rig,
             rp=rp,
@@ -3163,6 +3176,23 @@ def draft_rig25d_animation(
             skin_layers=skin_layers,
             part_map=part_map,
         )
+
+    if backend in ("auto", "blender"):
+        from . import blender_bridge as _bb
+
+        use_blender = backend == "blender" or bool(_bb.detect_blender(blender_path)["supported"])
+        if use_blender:
+            s3_outline = str((rig.get("style_3d") or {}).get("outline", "selective"))
+            return _bb.draft_blender_rig(
+                rp,
+                action=action,
+                out_dir=out_p,
+                frames=num_frames,
+                normal_maps=normal_maps,
+                normal_y_convention=norm_conv,
+                outline=s3_outline,
+                blender_path=blender_path,
+            )
 
     out_p.mkdir(parents=True, exist_ok=True)
 
@@ -3731,6 +3761,7 @@ def draft_rig25d_animation(
 
     out_rep: Dict[str, Any] = {
         "schema": RIG25D_SCHEMA,
+        "backend": "python_25d",
         "archetype": arch,
         "action": action,
         "frames": num_frames,

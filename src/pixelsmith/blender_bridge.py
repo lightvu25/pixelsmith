@@ -71,8 +71,24 @@ NORMAL_CACHE_SCHEMA = "pixelsmith-normal-cache/1"
 
 BLENDER_OUTLINE_MODES: Tuple[str, ...] = ("selective", "single_color", "lineless")
 BLENDER_FORM_MODES: Tuple[str, ...] = ("volumetric_2d", "flat_cel")
+BLENDER_CAMERA_VIEWS: Tuple[str, ...] = ("side", "3/4")
+SUPPORTED_3D_EXTENSIONS: Tuple[str, ...] = (".blend", ".glb", ".gltf", ".fbx")
 CYCLIC_ACTIONS = frozenset({"idle", "walk", "run"})
 OVERLAY_PART_NAMES: Tuple[str, ...] = ("vfx_back", "detail_overlay", "vfx_front")
+_DISTINCT_PARTID_RGBS: Tuple[Tuple[int, int, int], ...] = (
+    (255, 0, 0),
+    (0, 255, 0),
+    (0, 0, 255),
+    (255, 255, 0),
+    (0, 255, 255),
+    (255, 0, 255),
+    (255, 128, 0),
+    (128, 0, 255),
+    (0, 255, 128),
+    (255, 0, 128),
+    (128, 255, 0),
+    (0, 128, 255),
+)
 
 # 4 clean un-holed layers per locked Decision D4 & Condition C2b
 BLENDER_LAYER_SPECS: Tuple[Dict[str, Any], ...] = (
@@ -1715,3 +1731,768 @@ def quantize_blender_passes_to_m2_project(
     if normal_cache_p is not None:
         out_rep["normal_cache"] = str(normal_cache_p)
     return out_rep
+
+
+# ---------------------------------------------------------------------------
+# Headless Blender 4.2+ / 5.x Execution (`draft_blender_rig` & `ingest_blender_asset`)
+# ---------------------------------------------------------------------------
+
+
+def _worker_script_path() -> Path:
+    script = Path(__file__).resolve().parent / "blender_scripts" / "render_pixel_rig.py"
+    if not script.is_file():
+        raise BlenderBridgeError(
+            f"missing-referenced-file: packaged Blender worker script not found at {script}",
+            code="missing-referenced-file",
+        )
+    return script
+
+
+def _validate_contained_input_file(
+    file_path: str | Path,
+    workspace_root: Optional[Path],
+    *,
+    label: str,
+) -> Tuple[Path, Optional[Path]]:
+    """Verify an input file (`rig_path` / `model_path`) is contained, non-symlink, and exists."""
+    raw = os.fspath(file_path)
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise BlenderBridgeError(
+            f"invalid-relative-path: invalid {label} {file_path!r}",
+            code="invalid-relative-path",
+        )
+    fp = Path(raw)
+
+    if workspace_root is not None:
+        wr_raw = os.fspath(workspace_root)
+        if not wr_raw or "\x00" in wr_raw:
+            raise BlenderBridgeError(
+                f"invalid-relative-path: invalid workspace_root {workspace_root!r}",
+                code="invalid-relative-path",
+            )
+        _check_not_symlink(Path(workspace_root))
+        w_root = establish_trusted_workspace_root(
+            Path(os.path.abspath(fp)), workspace_root=workspace_root, err_cls=BlenderBridgeError
+        )
+        res_file, _ = verify_entry_contained(fp, w_root, err_cls=BlenderBridgeError)
+        return res_file, w_root
+
+    # Standalone (workspace_root is None): still reject '..' escapes above prefix/cwd or enclosing repo
+    parts = fp.parts
+    if ".." in parts:
+        dot_idx = parts.index("..")
+        if fp.is_absolute():
+            prefix = Path(*parts[:dot_idx]) if dot_idx > 0 else Path(fp.anchor)
+        else:
+            prefix = (Path.cwd().joinpath(*parts[:dot_idx])) if dot_idx > 0 else Path.cwd()
+        try:
+            inferred_pre_root = establish_trusted_workspace_root(
+                prefix / "__probe__", err_cls=BlenderBridgeError
+            )
+        except BlenderBridgeError as exc:
+            if exc.code != "untrusted-workspace-root":
+                raise
+            inferred_pre_root = None
+
+        if inferred_pre_root is not None:
+            res_file, _ = verify_entry_contained(fp, inferred_pre_root, err_cls=BlenderBridgeError)
+            return res_file, None
+
+        bound = prefix.resolve(strict=False)
+        resolved_cand = Path(os.path.abspath(fp)).resolve(strict=False)
+        if not resolved_cand.is_relative_to(bound):
+            raise BlenderBridgeError(
+                f"path-escapes-trusted-root: {label} {file_path!r} escapes trusted directory {bound}",
+                code="path-escapes-trusted-root",
+            )
+
+    file_abs = Path(os.path.abspath(fp))
+    try:
+        inferred_root = establish_trusted_workspace_root(file_abs, err_cls=BlenderBridgeError)
+    except BlenderBridgeError as exc:
+        if exc.code != "untrusted-workspace-root":
+            raise
+        inferred_root = None
+
+    if inferred_root is not None:
+        res_file, _ = verify_entry_contained(file_abs, inferred_root, err_cls=BlenderBridgeError)
+        return res_file, None
+
+    _check_not_symlink(fp)
+    _check_not_symlink(file_abs)
+    if not file_abs.exists():
+        raise BlenderBridgeError(
+            f"missing-referenced-file: {label} not found: {file_path}",
+            code="missing-referenced-file",
+        )
+    if not file_abs.is_file():
+        raise BlenderBridgeError(
+            f"missing-referenced-file: {label} is not a file: {file_path}",
+            code="missing-referenced-file",
+        )
+    return file_abs.resolve(strict=True), None
+
+
+def _validate_out_dir_for_blender(out_p: Path, explicit_w_root: Optional[Path]) -> None:
+    if explicit_w_root is None and ".." in out_p.parts:
+        dot_idx = out_p.parts.index("..")
+        if out_p.is_absolute():
+            prefix = Path(*out_p.parts[:dot_idx]) if dot_idx > 0 else Path(out_p.anchor)
+        else:
+            prefix = Path.cwd().joinpath(*out_p.parts[:dot_idx]) if dot_idx > 0 else Path.cwd()
+        bound = prefix.resolve(strict=False)
+        resolved_cand = Path(os.path.abspath(out_p)).resolve(strict=False)
+        if not resolved_cand.is_relative_to(bound):
+            raise BlenderBridgeError(
+                f"path-escapes-trusted-root: out_dir {out_p!r} escapes trusted directory {bound}",
+                code="path-escapes-trusted-root",
+            )
+    _validate_out_dir_contained(out_p, explicit_w_root)
+
+
+def _require_supported_blender(blender_path: Optional[str | Path]) -> Dict[str, Any]:
+    info = detect_blender(blender_path)
+    if info["supported"]:
+        return info
+    if info["available"]:
+        raise BlenderBridgeError(
+            f"Blender {info['version']} at {info['path']} is below minimum supported version "
+            f"{MIN_BLENDER_VERSION[0]}.{MIN_BLENDER_VERSION[1]}. Install Blender >= 4.2 or pass "
+            f"--backend python_25d to use the built-in pure-Python renderer.",
+            code="blender-unavailable",
+        )
+    raise BlenderBridgeError(
+        f"Blender >= {MIN_BLENDER_VERSION[0]}.{MIN_BLENDER_VERSION[1]} was not found "
+        f"(checked explicit path, BLENDER_CLI, PATH, registry, standard paths). "
+        f"Install Blender >= 4.2, pass --blender PATH, or use --backend python_25d.",
+        code="blender-unavailable",
+    )
+
+
+def _run_blender_worker_and_read_passes(
+    blender_exe: str,
+    job_payload: Dict[str, Any],
+    *,
+    num_frames: int,
+    timeout_sec: int,
+) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray], Dict[str, Any], Dict[str, Any]]:
+    script_p = _worker_script_path()
+    with tempfile.TemporaryDirectory(prefix="pixelsmith-blender-") as tmp_str:
+        tmp_dir = Path(tmp_str)
+        render_dir = tmp_dir / "render"
+        render_dir.mkdir(parents=True, exist_ok=True)
+
+        full_job = dict(job_payload)
+        full_job["render_dir"] = str(render_dir)
+        job_p = tmp_dir / "job.json"
+        job_p.write_text(json.dumps(full_job, indent=2) + "\n", encoding="utf-8")
+
+        argv = build_blender_argv(blender_exe, script_p, ["--job", str(job_p)])
+        try:
+            res = subprocess.run(
+                argv,
+                shell=False,
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise BlenderBridgeError(
+                f"Blender render timed out after {timeout_sec}s (pass --timeout to increase).",
+                code="blender-timeout",
+            ) from exc
+        except OSError as exc:
+            raise BlenderBridgeError(
+                f"Failed to launch Blender executable {blender_exe!r}: {exc}",
+                code="blender-render-failed",
+            ) from exc
+
+        if res.returncode != 0:
+            tail = ((res.stderr or "") + "\n" + (res.stdout or "")).strip()[-800:]
+            raise BlenderBridgeError(
+                f"Blender worker exited with code {res.returncode}: {tail}",
+                code="blender-render-failed",
+            )
+
+        diff_frames: List[np.ndarray] = []
+        norm_frames: List[np.ndarray] = []
+        pid_frames: List[np.ndarray] = []
+        for k in range(num_frames):
+            dp = render_dir / "diffuse" / f"f{k}.png"
+            np_p = render_dir / "normal" / f"f{k}.png"
+            pp = render_dir / "partid" / f"f{k}.png"
+            for label_p, fp_req in (("diffuse", dp), ("normal", np_p), ("partid", pp)):
+                if not fp_req.is_file():
+                    raise BlenderBridgeError(
+                        f"Blender worker did not emit expected {label_p} frame {fp_req.name}",
+                        code="blender-render-failed",
+                    )
+            with Image.open(dp) as im_d:
+                diff_frames.append(np.asarray(im_d.convert("RGBA"), dtype=np.uint8))
+            with Image.open(np_p) as im_n:
+                norm_frames.append(np.asarray(im_n.convert("RGBA"), dtype=np.uint8))
+            with Image.open(pp) as im_p:
+                pid_frames.append(np.asarray(im_p.convert("RGBA"), dtype=np.uint8))
+
+        raw_anc_p = render_dir / "raw_anchors.json"
+        raw_anchors = json.loads(raw_anc_p.read_text(encoding="utf-8")) if raw_anc_p.is_file() else {}
+        meta_p = render_dir / "render_meta.json"
+        render_meta = json.loads(meta_p.read_text(encoding="utf-8")) if meta_p.is_file() else {}
+        return diff_frames, norm_frames, pid_frames, raw_anchors, render_meta
+
+
+def _build_draft_rig_job_payload(
+    rig: Dict[str, Any],
+    *,
+    action: str,
+    poses: Sequence[Dict[str, Any]],
+    ground_y: int,
+    camera_view: str,
+) -> Tuple[Dict[str, Any], Dict[str, Tuple[int, int, int]]]:
+    """Pre-solve `pixelsmith-rig25d/1` 3D kinematics into a self-contained job JSON for Blender."""
+    from .kinematics import solve_two_bone_2d
+    from .rig25d import (
+        _build_material_ramps,
+        _dedup_keep_order,
+        _primary_driver_limb,
+        _resolve_attachment_mount,
+        _resolve_surface_detail_cfg,
+        _rot_yaw_lean,
+    )
+
+    w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
+    scale = min(w_c, h_c) / 64.0
+    arch = str(rig["archetype"])
+    props = rig["proportions"]
+    chains = rig["ik_chains"]
+    pal_hex = list(rig["palette"])
+    pal_rgb = [parse_hex(hx) for hx in pal_hex]
+    pal_lum = srgb_to_lab(np.array(pal_rgb, dtype=np.uint8))[:, 0]
+    ramps = _build_material_ramps(pal_hex)
+
+    limb_names = list(chains.keys())
+    body_part_names = ["torso", "head", *limb_names]
+    part_id_legend: Dict[str, Tuple[int, int, int]] = {
+        pname: _DISTINCT_PARTID_RGBS[idx % len(_DISTINCT_PARTID_RGBS)]
+        for idx, pname in enumerate(body_part_names)
+    }
+
+    # Build 4-stop RGB ramps per semantic part (ensure >= 4 luminance levels when palette permits)
+    pal_order = sorted(range(len(pal_rgb)), key=lambda idx: (float(pal_lum[idx]), idx))
+
+    def _ramp_rgbs(idxs: Sequence[int]) -> List[List[int]]:
+        clean = list(idxs)
+        if len(clean) < 4 and len(pal_order) >= 4:
+            for frac in (0.10, 0.36, 0.65, 0.90):
+                cand = pal_order[min(len(pal_order) - 1, int(round(frac * (len(pal_order) - 1))))]
+                if cand not in clean:
+                    clean.append(cand)
+            clean.sort(key=lambda idx: (float(pal_lum[idx]), idx))
+        return [[int(pal_rgb[i][0]), int(pal_rgb[i][1]), int(pal_rgb[i][2])] for i in clean]
+
+    part_ramps: Dict[str, List[List[int]]] = {
+        "torso": _ramp_rgbs(ramps["torso"]),
+        "head": _ramp_rgbs(ramps["head"]),
+    }
+    for ln in limb_names:
+        base_r = ramps["limb_fg"] if ln.endswith("_r") else ramps["limb_bg"]
+        part_ramps[ln] = _ramp_rgbs(base_r)
+
+    # Limb radii per archetype (matching rig25d.py proportions)
+    if arch == "heavy_boss":
+        r_up, r_mid, r_tip = max(2.2, 3.1 * scale), max(2.0, 2.7 * scale), max(1.7, 2.3 * scale)
+    elif arch == "quadruped":
+        r_up, r_mid, r_tip = max(1.7, 2.1 * scale), max(1.5, 1.8 * scale), max(1.3, 1.5 * scale)
+    elif arch == "slime_blob":
+        r_up, r_mid, r_tip = max(1.9, 2.5 * scale), max(1.7, 2.1 * scale), max(1.5, 1.8 * scale)
+    else:
+        r_up, r_mid, r_tip = max(1.7, 2.2 * scale), max(1.5, 1.9 * scale), max(1.4, 1.6 * scale)
+
+    root_h = float(props["root_height_px"])
+    torso_w = float(props["torso_width_px"])
+    torso_h = float(props["torso_height_px"])
+    head_r = float(props["head_radius_px"])
+    depth_t = float(props["depth_thickness_px"])
+    by_c = h_c - 1.0
+
+    # Prepare static attachment specs
+    raw_atts = list(rig.get("attachments") or [])
+    atts_meta: List[Dict[str, Any]] = []
+    for att in raw_atts:
+        target_part, anchor_kind = _resolve_attachment_mount(str(att["mount"]), chains)
+        att_entry: Dict[str, Any] = {
+            "id": str(att["id"]),
+            "mount": str(att["mount"]),
+            "target_part": target_part,
+            "anchor_kind": anchor_kind,
+            "shape": str(att["shape"]),
+            "length_px": float(att["length_px"]),
+            "width_px": float(att["width_px"]),
+            "angle_offset_deg": float(att.get("angle_offset_deg", 0.0)),
+            "offset_px": list(att.get("offset_px", [0.0, 0.0])),
+            "anchors": list(att.get("anchors") or []),
+        }
+        if att.get("color_indices"):
+            cidxs = _dedup_keep_order([int(c) for c in att["color_indices"]])
+            cidxs.sort(key=lambda idx: (float(pal_lum[idx]), idx))
+            att_entry["ramp_rgb"] = [list(pal_rgb[i]) for i in cidxs]
+        atts_meta.append(att_entry)
+
+    frames_payload: List[Dict[str, Any]] = []
+    for pose in poses:
+        ro_x, ro_y = float(pose["root_offset"][0]), float(pose["root_offset"][1])
+        sx_sq, sy_sq = float(pose["squash"][0]), float(pose["squash"][1])
+        sz_sq = 1.0 / max(0.35, min(2.5, sx_sq * sy_sq))
+        yaw_rad = math.radians(float(pose["torso_yaw_deg"]))
+        lean_rad = math.radians(float(pose["torso_lean_deg"]))
+        head_yaw_rad = math.radians(float(pose.get("head_yaw_deg", 0.0)))
+        d_off = float(pose.get("depth_offset", 0.0))
+
+        def _to_world(lx: float, ly: float, lz: float) -> Tuple[float, float, float]:
+            rx, ry, rz = _rot_yaw_lean(lx * sx_sq, ly * sy_sq, lz * sz_sq, yaw_rad, lean_rad)
+            return (rx + ro_x, ry + root_h + ro_y, rz + d_off)
+
+        torso_axes = [
+            list(_rot_yaw_lean(1.0, 0.0, 0.0, yaw_rad, lean_rad)),
+            list(_rot_yaw_lean(0.0, 1.0, 0.0, yaw_rad, lean_rad)),
+            list(_rot_yaw_lean(0.0, 0.0, 1.0, yaw_rad, lean_rad)),
+        ]
+        head_axes = [
+            list(_rot_yaw_lean(1.0, 0.0, 0.0, yaw_rad + head_yaw_rad, lean_rad)),
+            list(_rot_yaw_lean(0.0, 1.0, 0.0, yaw_rad + head_yaw_rad, lean_rad)),
+            list(_rot_yaw_lean(0.0, 0.0, 1.0, yaw_rad + head_yaw_rad, lean_rad)),
+        ]
+
+        if arch == "quadruped":
+            t_local_c = (0.0, 0.45 * torso_h, 0.0)
+            t_radii = [max(2.0, 0.52 * torso_w * sx_sq + 1.0), max(2.0, 0.55 * torso_h * sy_sq + 1.0), max(2.0, 0.5 * depth_t * sz_sq)]
+            h_local_c = (0.48 * torso_w + 0.1 * head_r, 0.65 * torso_h, 0.0)
+            h_radii = [max(1.8, head_r * sx_sq), max(1.8, head_r * sy_sq), max(1.8, head_r * sz_sq)]
+        elif arch == "slime_blob":
+            t_local_c = (0.0, -0.15 * torso_h, 0.0)
+            t_radii = [max(2.5, 0.5 * torso_w * sx_sq), max(2.5, 0.5 * torso_h * sy_sq), max(2.0, 0.5 * depth_t * sz_sq)]
+            h_local_c = (0.0, 0.32 * torso_h, 0.22 * depth_t)
+            h_radii = [max(1.8, 0.52 * head_r * sx_sq), max(1.8, 0.52 * head_r * sy_sq), max(1.8, 0.52 * head_r * sz_sq)]
+        else:
+            t_local_c = (0.0, 0.5 * torso_h, 0.0)
+            t_radii = [max(2.2, 0.52 * torso_w * sx_sq + 1.2), max(2.2, 0.54 * torso_h * sy_sq + 1.6), max(2.0, 0.5 * depth_t * sz_sq)]
+            h_local_c = (0.0, torso_h + 0.55 * head_r, 0.0)
+            h_radii = [max(1.8, head_r * sx_sq), max(1.8, head_r * sy_sq), max(1.8, head_r * sz_sq)]
+
+        torso_wc = _to_world(*t_local_c)
+        head_wc = _to_world(*h_local_c)
+
+        limbs_f: Dict[str, Any] = {}
+        chain_joints: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = {}
+        for cname, ch in chains.items():
+            ox_raw, oy_raw = float(ch["origin"][0]), float(ch["origin"][1])
+            lx_sock = ox_raw * 0.80
+            ly_sock = (oy_raw - root_h) * 0.85
+            lz_sock = -0.35 if (arch == "quadruped" and cname.endswith("_l")) else (0.35 if (arch == "quadruped" and cname.endswith("_r")) else 0.0)
+            ox_w, oy_w, oz_w = _to_world(lx_sock, ly_sock, lz_sock)
+
+            tx_raw, ty_raw = float(pose["ik_targets"][cname][0]), float(pose["ik_targets"][cname][1])
+            tx_w = tx_raw + ro_x
+            min_ty_w = max(1.5 * scale, (by_c - float(ground_y)) + r_tip)
+            ty_w = max(min_ty_w, ty_raw + ro_y)
+            tz_w = (tx_raw * math.sin(yaw_rad) + lz_sock * math.cos(yaw_rad)) + d_off
+            if abs(d_off) > 1e-6 and ((ox_raw >= 0 and d_off > 0) or (ox_raw < 0 and d_off < 0)):
+                tz_w += d_off * 0.5
+
+            ik_res = solve_two_bone_2d(
+                (ox_w, oy_w),
+                (tx_w, ty_w),
+                float(ch["l1"]),
+                float(ch["l2"]),
+                bend_sign=int(ch.get("bend_sign", 1)),
+                target_space="root",
+            )
+            ex_w, ey_w = float(ik_res["elbow_xy"][0]), float(ik_res["elbow_xy"][1])
+            sx_t, sy_t = float(ik_res["solved_target"][0]), float(ik_res["solved_target"][1])
+            ez_w = 0.5 * (oz_w + tz_w)
+
+            chain_joints[cname] = ((ox_w, oy_w, oz_w), (ex_w, ey_w, ez_w), (sx_t, sy_t, tz_w))
+            limbs_f[cname] = {
+                "origin": [ox_w, oy_w, oz_w],
+                "elbow": [ex_w, ey_w, ez_w],
+                "target": [sx_t, sy_t, tz_w],
+                "r_up": r_up,
+                "r_mid": r_mid,
+                "r_tip": r_tip,
+            }
+
+        atts_f: List[Dict[str, Any]] = []
+        for att in atts_meta:
+            tpart = att["target_part"]
+            akind = att["anchor_kind"]
+            shape = att["shape"]
+            if tpart == "torso":
+                if shape == "cape":
+                    base_w = _to_world(0.0, 0.85 * torso_h, -0.42 * depth_t)
+                    nat_dx = -0.32 * math.cos(lean_rad) - 0.55 * math.sin(lean_rad)
+                    nat_dy = -0.95
+                else:
+                    base_w = torso_wc
+                    nat_dx, nat_dy = torso_axes[1][0], torso_axes[1][1]
+            elif tpart == "head":
+                if shape == "horn":
+                    base_w = _to_world(h_local_c[0], h_local_c[1] + 0.65 * head_r, h_local_c[2] + 0.1 * head_r)
+                else:
+                    base_w = head_wc
+                nat_dx, nat_dy = head_axes[1][0], head_axes[1][1]
+            else:
+                orig_w, elb_w, tip_w_j = chain_joints[tpart]
+                if akind == "chain_origin" or shape == "pauldron":
+                    base_w = orig_w
+                    side_s = 1.0 if orig_w[0] >= torso_wc[0] else -1.0
+                    nat_dx, nat_dy = side_s, 0.35
+                else:
+                    base_w = tip_w_j
+                    nat_dx, nat_dy = tip_w_j[0] - elb_w[0], tip_w_j[1] - elb_w[1]
+
+            nlen = math.hypot(nat_dx, nat_dy)
+            dir_x, dir_y = (1.0, 0.0) if nlen <= 1e-6 else (nat_dx / nlen, nat_dy / nlen)
+            ang_rad = math.radians(float(att["angle_offset_deg"]))
+            ca, sa = math.cos(ang_rad), math.sin(ang_rad)
+            fx = dir_x * ca - dir_y * sa
+            fy = dir_x * sa + dir_y * ca
+            off_xy = att["offset_px"]
+            bx = float(base_w[0]) + float(off_xy[0])
+            by = float(base_w[1]) + float(off_xy[1])
+            bz = float(base_w[2]) + (-0.6 if shape == "cape" else 0.45)
+            l_px = float(att["length_px"])
+            tip_w = (bx + fx * l_px, by + fy * l_px, bz + 0.12 * l_px * math.sin(yaw_rad))
+            mid_w = (0.5 * (bx + tip_w[0]), 0.5 * (by + tip_w[1]), 0.5 * (bz + tip_w[2]))
+
+            att_ancs: Dict[str, List[float]] = {}
+            if shape in ("blade", "staff"):
+                att_ancs["weapon_base"] = [bx, by, bz]
+                att_ancs["weapon_tip"] = [tip_w[0], tip_w[1], tip_w[2]]
+            req_ancs = att["anchors"]
+            n_anc = len(req_ancs)
+            for a_i, aname in enumerate(req_ancs):
+                low_a = aname.lower()
+                if low_a.endswith(("_base", "_root", "_hilt")):
+                    pt3 = [bx, by, bz]
+                elif low_a.endswith(("_tip", "_end")):
+                    pt3 = [tip_w[0], tip_w[1], tip_w[2]]
+                elif n_anc == 1:
+                    pt3 = [mid_w[0], mid_w[1], mid_w[2]]
+                elif a_i == 0:
+                    pt3 = [bx, by, bz]
+                elif a_i == n_anc - 1:
+                    pt3 = [tip_w[0], tip_w[1], tip_w[2]]
+                else:
+                    u = float(a_i) / float(n_anc - 1)
+                    pt3 = [bx + u * (tip_w[0] - bx), by + u * (tip_w[1] - by), bz + u * (tip_w[2] - bz)]
+                att_ancs[aname] = pt3
+
+            atts_f.append({
+                "id": att["id"],
+                "base": [bx, by, bz],
+                "tip": [tip_w[0], tip_w[1], tip_w[2]],
+                "anchors": att_ancs,
+            })
+
+        frames_payload.append({
+            "torso_center": list(torso_wc),
+            "torso_axes": torso_axes,
+            "torso_radii": t_radii,
+            "head_center": list(head_wc),
+            "head_axes": head_axes,
+            "head_radii": h_radii,
+            "limbs": limbs_f,
+            "attachments": atts_f,
+        })
+
+    sd_cfg = _resolve_surface_detail_cfg(rig)
+    job = {
+        "mode": "draft_rig",
+        "action": action,
+        "archetype": arch,
+        "canvas_size": [w_c, h_c],
+        "ground_y": ground_y,
+        "camera_view": camera_view,
+        "style_3d": dict(rig.get("style_3d") or {}),
+        "detail_preset": str(sd_cfg.get("preset", "armored")),
+        "part_ramps": part_ramps,
+        "part_id_legend": {k: list(v) for k, v in part_id_legend.items()},
+        "driver_limb": _primary_driver_limb(rig),
+        "attachments": atts_meta,
+        "frames": frames_payload,
+    }
+    return job, part_id_legend
+
+
+def draft_blender_rig(
+    rig_path: str | Path,
+    *,
+    action: str,
+    out_dir: str | Path,
+    frames: Optional[int] = None,
+    normal_maps: bool = True,
+    normal_y_convention: str = "opengl",
+    outline: str = "selective",
+    camera_view: str = "side",
+    blender_path: Optional[str | Path] = None,
+    timeout_sec: int = 180,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Render a `pixelsmith-rig25d/1` rig action via headless Blender (`>= 4.2`) into a 4-layer M2 project."""
+    from .rig25d import (
+        Rig25DError,
+        _frame_durations_with_ease,
+        _resolve_procedural_ground_y,
+        sample_action_poses,
+        validate_rig25d,
+    )
+
+    if camera_view not in BLENDER_CAMERA_VIEWS:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: camera_view must be one of {BLENDER_CAMERA_VIEWS}, got {camera_view!r}",
+            code="invalid-spec-field",
+        )
+    if outline not in BLENDER_OUTLINE_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if not is_int_strict(timeout_sec) or int(timeout_sec) < 1:
+        raise BlenderBridgeError(
+            f"invalid-field-type: timeout_sec must be integer >= 1, got {timeout_sec!r}",
+            code="invalid-field-type",
+        )
+    try:
+        norm_conv = normalize_y_convention(normal_y_convention)
+    except ValueError as exc:
+        raise BlenderBridgeError(str(exc), code="invalid-spec-field") from exc
+
+    wr_p = Path(workspace_root) if workspace_root is not None else None
+    res_rig, explicit_w_root = _validate_contained_input_file(rig_path, wr_p, label="rig_path")
+    out_p = Path(out_dir)
+    _validate_out_dir_for_blender(out_p, explicit_w_root)
+
+    try:
+        raw_rig = json.loads(res_rig.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise BlenderBridgeError(f"{res_rig}: invalid JSON ({exc})", code="invalid-spec-field") from exc
+
+    val_rep = validate_rig25d(raw_rig)
+    rig = val_rep["rig"]
+    if not isinstance(action, str) or action not in rig["actions"]:
+        raise Rig25DError(
+            f"unknown action {action!r}; available: {sorted(rig['actions'])}",
+            code="unknown-reference-id",
+        )
+
+    keyframes = rig["actions"][action]
+    if frames is None:
+        num_frames = max(12, len(keyframes))
+    else:
+        if not is_int_strict(frames) or int(frames) < max(2, len(keyframes)):
+            raise Rig25DError(
+                f"frames must be integer >= max(2, {len(keyframes)})={max(2, len(keyframes))}, got {frames!r}",
+                code="invalid-spec-field",
+            )
+        num_frames = int(frames)
+
+    bl_info = _require_supported_blender(blender_path)
+
+    is_loop = action.strip().lower() in CYCLIC_ACTIONS
+    ground_y = _resolve_procedural_ground_y(rig)
+    poses = sample_action_poses(rig, action, num_frames, loop=is_loop, easing="smoothstep")
+    durations = _frame_durations_with_ease(num_frames, action, poses)
+
+    job, part_id_legend = _build_draft_rig_job_payload(
+        rig,
+        action=action,
+        poses=poses,
+        ground_y=ground_y,
+        camera_view=camera_view,
+    )
+    diff_frames, norm_frames, pid_frames, raw_anchors, _meta = _run_blender_worker_and_read_passes(
+        str(bl_info["path"]),
+        job,
+        num_frames=num_frames,
+        timeout_sec=int(timeout_sec),
+    )
+
+    s3 = rig.get("style_3d") or {}
+    is_cel_only = bool(s3.get("cel_only", False)) or (s3.get("surface_detail") is False)
+    form_mode = "flat_cel" if is_cel_only else "volumetric_2d"
+    pal_spec_str = ",".join(str(hx) for hx in rig["palette"])
+
+    rep = quantize_blender_passes_to_m2_project(
+        diffuse_frames=diff_frames,
+        normal_frames=norm_frames,
+        partid_frames=pid_frames,
+        part_id_legend=part_id_legend,
+        raw_anchors=raw_anchors,
+        palette_spec=pal_spec_str,
+        outline_mode=outline,
+        form_mode=form_mode,
+        ground_y=ground_y,
+        action=action,
+        out_dir=out_p,
+        durations_ms=durations,
+        normal_maps=bool(normal_maps),
+        normal_y_convention=norm_conv,
+        workspace_root=explicit_w_root,
+        spec_name=f"{rig['archetype']}_{_slugify(action)}",
+        loop=is_loop,
+    )
+    rep["backend"] = "blender"
+    rep["blender_version"] = bl_info["version"]
+    rep["blender_path"] = bl_info["path"]
+    rep["archetype"] = rig["archetype"]
+    rep["depth_swaps"] = []
+    rep["vfx_frames"] = []
+    return rep
+
+
+def ingest_blender_asset(
+    model_path: str | Path,
+    *,
+    action: Optional[str] = None,
+    out_dir: str | Path,
+    size: Tuple[int, int] = (64, 64),
+    palette: str = "sweetie16",
+    frames: int = 12,
+    camera_view: str = "side",
+    outline: str = "selective",
+    ground_y: Optional[int] = None,
+    normal_maps: bool = True,
+    normal_y_convention: str = "opengl",
+    blender_path: Optional[str | Path] = None,
+    timeout_sec: int = 180,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Ingest a `.blend`/`.glb`/`.gltf`/`.fbx` asset via headless Blender into a 4-layer M2 project."""
+    if camera_view not in BLENDER_CAMERA_VIEWS:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: camera_view must be one of {BLENDER_CAMERA_VIEWS}, got {camera_view!r}",
+            code="invalid-spec-field",
+        )
+    if outline not in BLENDER_OUTLINE_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if (
+        not isinstance(size, (tuple, list))
+        or len(size) != 2
+        or not all(is_int_strict(v) and int(v) >= 8 for v in size)
+    ):
+        raise BlenderBridgeError(
+            f"invalid-spec-field: size must be (width, height) integers >= 8, got {size!r}",
+            code="invalid-spec-field",
+        )
+    w_c, h_c = int(size[0]), int(size[1])
+
+    if not is_int_strict(frames) or int(frames) < 1:
+        raise BlenderBridgeError(
+            f"invalid-field-type: frames must be an integer >= 1, got {frames!r}",
+            code="invalid-field-type",
+        )
+    n_frames = int(frames)
+
+    if not is_int_strict(timeout_sec) or int(timeout_sec) < 1:
+        raise BlenderBridgeError(
+            f"invalid-field-type: timeout_sec must be integer >= 1, got {timeout_sec!r}",
+            code="invalid-field-type",
+        )
+    try:
+        norm_conv = normalize_y_convention(normal_y_convention)
+    except ValueError as exc:
+        raise BlenderBridgeError(str(exc), code="invalid-spec-field") from exc
+
+    if ground_y is None:
+        scale = min(w_c, h_c) / 64.0
+        eff_ground_y = int(h_c - max(2, int(round(3.0 * scale))))
+    else:
+        if not is_int_strict(ground_y):
+            raise BlenderBridgeError(
+                f"invalid-field-type: ground_y must be an integer, got {ground_y!r}",
+                code="invalid-field-type",
+            )
+        eff_ground_y = int(ground_y)
+        if eff_ground_y < 0 or eff_ground_y >= h_c:
+            raise BlenderBridgeError(
+                f"invalid-spec-field: ground_y={eff_ground_y} out of bounds for canvas height {h_c}",
+                code="invalid-spec-field",
+            )
+
+    wr_p = Path(workspace_root) if workspace_root is not None else None
+    res_model, explicit_w_root = _validate_contained_input_file(model_path, wr_p, label="model_path")
+    out_p = Path(out_dir)
+    _validate_out_dir_for_blender(out_p, explicit_w_root)
+
+    ext = res_model.suffix.lower()
+    if ext not in SUPPORTED_3D_EXTENSIONS:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: unsupported 3D asset format {ext!r}; expected one of {SUPPORTED_3D_EXTENSIONS}",
+            code="invalid-spec-field",
+        )
+
+    # Validate palette containment before launching Blender
+    pal_rgb = _load_contained_palette(palette, explicit_w_root)
+    bl_info = _require_supported_blender(blender_path)
+
+    job: Dict[str, Any] = {
+        "mode": "ingest",
+        "model_path": str(res_model),
+        "action": action,
+        "canvas_size": [w_c, h_c],
+        "ground_y": eff_ground_y,
+        "frames": n_frames,
+        "camera_view": camera_view,
+        "palette_rgb": [[int(c[0]), int(c[1]), int(c[2])] for c in pal_rgb],
+    }
+    diff_frames, norm_frames, pid_frames, raw_anchors, meta = _run_blender_worker_and_read_passes(
+        str(bl_info["path"]),
+        job,
+        num_frames=n_frames,
+        timeout_sec=int(timeout_sec),
+    )
+
+    raw_legend = meta.get("part_id_legend") if isinstance(meta, dict) else None
+    if isinstance(raw_legend, dict) and raw_legend:
+        part_id_legend: Dict[str, Tuple[int, int, int]] = {
+            str(k): (int(v[0]), int(v[1]), int(v[2]))
+            for k, v in raw_legend.items()
+        }
+    else:
+        part_id_legend = {"body": (255, 0, 0)}
+
+    resolved_action = (
+        action.strip()
+        if isinstance(action, str) and action.strip()
+        else str(meta.get("action") or "idle")
+    )
+    durations = [100] * n_frames
+    spec_stem = _slugify(res_model.stem)
+    act_slug = _slugify(resolved_action)
+
+    rep = quantize_blender_passes_to_m2_project(
+        diffuse_frames=diff_frames,
+        normal_frames=norm_frames,
+        partid_frames=pid_frames,
+        part_id_legend=part_id_legend,
+        raw_anchors=raw_anchors,
+        palette_spec=palette,
+        outline_mode=outline,
+        form_mode="volumetric_2d",
+        ground_y=eff_ground_y,
+        action=resolved_action,
+        out_dir=out_p,
+        durations_ms=durations,
+        normal_maps=bool(normal_maps),
+        normal_y_convention=norm_conv,
+        workspace_root=explicit_w_root,
+        spec_name=f"{spec_stem}_{act_slug}",
+    )
+    rep["backend"] = "blender"
+    rep["blender_version"] = bl_info["version"]
+    rep["blender_path"] = bl_info["path"]
+    rep["model_path"] = str(res_model)
+    return rep

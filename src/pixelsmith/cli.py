@@ -13,6 +13,7 @@ import numpy as np
 from PIL import Image
 
 from . import __version__
+from . import blender_bridge as _blender_bridge
 from . import brief as briefmod
 from .anatomy import (
     AnatomyError,
@@ -1943,14 +1944,62 @@ def cmd_rig_draft(a: argparse.Namespace) -> int:
         skin_anatomy=a.anatomy,
         skin_layers=a.layers,
         part_map=a.part_map,
+        backend=a.backend,
+        blender_path=a.blender,
     )
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
         mode = " skin-master" if rep.get("skin_mode") else ""
+        b_tag = f", backend={rep.get('backend', 'python_25d')}"
         _print(
             f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}{mode}, "
-            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+            f"{rep['frames']}f, swaps={len(rep.get('depth_swaps', []))}, vfx={len(rep.get('vfx_frames', []))}{b_tag})"
+        )
+    return 0
+
+
+def cmd_backend_detect(a: argparse.Namespace) -> int:
+    rep = _blender_bridge.detect_blender(a.blender)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        if rep["available"]:
+            _print(
+                f"backend: blender {rep['version']} (supported={str(rep['supported']).lower()}, "
+                f"recommended={rep['recommended_backend']}, source={rep['source']}, path={rep['path']})"
+            )
+        else:
+            _print(
+                f"backend: python_25d (blender=unavailable, recommended={rep['recommended_backend']})"
+            )
+    return 0
+
+
+def cmd_render3d_ingest(a: argparse.Namespace) -> int:
+    rep = _blender_bridge.ingest_blender_asset(
+        a.model,
+        action=a.action,
+        out_dir=a.out,
+        size=a.size,
+        palette=a.palette,
+        frames=a.frames,
+        camera_view=a.camera_view,
+        outline=a.outline,
+        ground_y=a.ground_y,
+        normal_maps=bool(a.normal_maps),
+        normal_y_convention=a.normal_y_convention,
+        blender_path=a.blender,
+        timeout_sec=a.timeout,
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        w, h = rep["size"]
+        _print(
+            f"ingested {rep['out_dir']} ({rep['action']}, {w}x{h}, {rep['frames']}f, "
+            f"ground_y={rep['ground_y']}, backend=blender {rep['blender_version']})"
         )
     return 0
 
@@ -2617,8 +2666,38 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--anatomy", help="anatomy.json for --skin-master (default: sibling anatomy.json)")
     x.add_argument("--layers", help="layers.json for --skin-master (default: sibling layers.json if present)")
     x.add_argument("--part-map", help="JSON file path or inline JSON mapping IK chain -> part or [upper, lower]")
+    x.add_argument("--backend", choices=["python_25d", "auto", "blender"], default="python_25d", help="drafting backend (default python_25d)")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender >= 4.2 executable")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_draft)
+
+    s = sub.add_parser("backend", help="inspect optional rendering backends (pure-Python 2.5D and Blender >= 4.2)")
+    bks = s.add_subparsers(dest="bkcmd", required=True)
+    x = bks.add_parser("detect", help="auto-detect optional Blender >= 4.2 installation and recommended backend")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender executable")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_backend_detect)
+
+    s = sub.add_parser("render3d", help="headless Blender 3-pass pixel-art ingest (.blend/.glb/.gltf/.fbx)")
+    r3s = s.add_subparsers(dest="r3cmd", required=True)
+    x = r3s.add_parser("ingest", help="ingest a 3D model via headless Blender into a 4-layer M2 Pixelsmith project")
+    x.add_argument("model", help="path to .blend, .glb, .gltf, or .fbx asset")
+    x.add_argument("-o", "--out", required=True, help="output M2 animation project directory")
+    x.add_argument("--action", default=None, help="optional Blender action name to sample")
+    x.add_argument("--size", type=_parse_size, default=(64, 64), help="canvas WxH (default 64x64)")
+    x.add_argument("--palette", default="sweetie16", help="palette preset, file, or comma-separated hex list (default sweetie16)")
+    x.add_argument("--frames", type=int, default=12, help="number of frames to sample (default 12)")
+    x.add_argument("--camera-view", choices=["side", "3/4"], default="side", help="orthographic camera angle (default side)")
+    x.add_argument("--outline", choices=list(_blender_bridge.BLENDER_OUTLINE_MODES), default="selective", help="interior pixel outline style (default selective)")
+    x.add_argument("--ground-y", type=int, default=None, help="fixed floor row index (0 <= ground_y < height)")
+    x.add_argument("--normal-maps", action="store_true", default=True, help="emit pixel-exact tangent-space normal maps (default on)")
+    x.add_argument("--no-normal-maps", dest="normal_maps", action="store_false", help="disable normal map cache generation")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default="opengl", help="normal map green-channel convention (default opengl)")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender >= 4.2 executable")
+    x.add_argument("--timeout", type=int, default=180, help="Blender subprocess timeout in seconds (default 180)")
+    x.add_argument("--workspace-root", default=None, help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_render3d_ingest)
 
     s = sub.add_parser("normal-map", help="generate a pixel-snapped tangent-space normal map PNG (Unity 2D URP ready)")
     s.add_argument("input", help="input .pgrid or .png sprite")
