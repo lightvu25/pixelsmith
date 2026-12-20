@@ -373,34 +373,9 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
     raw_body_lock = raw.get("body_lock")
     body_lock_val: Optional[dict] = None
     if raw_body_lock is not None:
-        if not isinstance(raw_body_lock, dict):
-            raise SpecError(f"{p}: body_lock must be an object", code="invalid-field-type")
-        check_no_approval_keys(raw_body_lock, err_cls=SpecError)
-        check_closed_keys(
-            raw_body_lock,
-            {"locked_layers", "frame_digests"},
-            {"schema"},
-            f"{p}: body_lock",
-            err_cls=SpecError,
-        )
-        ll = raw_body_lock["locked_layers"]
-        if not isinstance(ll, list) or not all(isinstance(x, str) and bool(x.strip()) for x in ll):
-            raise SpecError(f"{p}: body_lock.locked_layers must be a list of non-empty strings", code="invalid-field-type")
-        fd = raw_body_lock["frame_digests"]
-        if not isinstance(fd, dict):
-            raise SpecError(f"{p}: body_lock.frame_digests must be an object", code="invalid-field-type")
-        for f_k, l_map in fd.items():
-            if not isinstance(f_k, str) or not isinstance(l_map, dict):
-                raise SpecError(f"{p}: body_lock.frame_digests[{f_k!r}] must be an object", code="invalid-field-type")
-            for l_k, dg in l_map.items():
-                if not isinstance(l_k, str) or not isinstance(dg, str) or not dg.strip():
-                    raise SpecError(
-                        f"{p}: body_lock.frame_digests[{f_k!r}][{l_k!r}] must be a non-empty digest string",
-                        code="invalid-field-type",
-                    )
-        if "schema" in raw_body_lock and (not isinstance(raw_body_lock["schema"], str) or not raw_body_lock["schema"].strip()):
-            raise SpecError(f"{p}: body_lock.schema must be a non-empty string", code="invalid-field-type")
-        body_lock_val = raw_body_lock
+        from .body_lock import validate_body_lock_dict
+
+        body_lock_val = validate_body_lock_dict(raw_body_lock, ctx=f"{p}: body_lock")
 
     spec = AnimSpec(
         name=str(raw["name"]),

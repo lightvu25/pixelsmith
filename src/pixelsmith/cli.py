@@ -15,6 +15,7 @@ from PIL import Image
 from . import __version__
 from . import blender_bridge as _blender_bridge
 from . import brief as briefmod
+from .body_lock import lock_body_layers, unlock_body_layers
 from .anatomy import (
     AnatomyError,
     LockError,
@@ -591,6 +592,28 @@ def cmd_anim_draft(a: argparse.Namespace) -> int:
         )
         for d in rep["diagnostics"]:
             _print(f"{d['level'].upper()} [{d['code']}] {d['message']}")
+    return 0
+
+
+def cmd_anim_lock_body(a: argparse.Namespace) -> int:
+    if a.unlock:
+        rep = unlock_body_layers(a.spec, workspace_root=a.workspace_root)
+        if a.json:
+            _print(json.dumps(rep, indent=2))
+        else:
+            state = "unlocked" if rep["had_body_lock"] else "already unlocked"
+            _print(f"body-lock {state}: {rep['spec']}")
+        return 0
+    rep = lock_body_layers(a.spec, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        added = ",".join(rep["overlay_layers_added"]) if rep["overlay_layers_added"] else "none"
+        z_seq = ",".join(f"{it['id']}={it['z']}" for it in rep["layer_z_order"])
+        _print(
+            f"locked {len(rep['locked_layers'])} layer(s) ({','.join(rep['locked_layers'])}) "
+            f"across {rep['frames_locked']} frame(s); added={added}; z=[{z_seq}]"
+        )
     return 0
 
 
@@ -2246,6 +2269,12 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_anim_draft)
+    x = asub.add_parser("lock-body", help="lock Pass-1 body layers with SHA-256 digests and ensure Pass-2 overlay layers")
+    x.add_argument("spec", help="M2 spec.json (or animation directory)")
+    x.add_argument("--unlock", action="store_true", help="remove body_lock from spec.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_lock_body)
     x = asub.add_parser("lint", help="consistency checks across frames")
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")

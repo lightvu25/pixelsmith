@@ -30,7 +30,7 @@ from .anatomy import (
 from .anim import DEFAULT_CHECKS, STYLE_CHECKS, AnimSpec, ResolvedFrame
 from .animlint import lint_animation
 from .grid import Grid
-from .ground import evaluate_ground_plane
+from .ground import evaluate_ground_plane, is_detail_overlay_layer
 from .layers import LayersSpec, check_layers_f0, compute_composite_stack
 from .lint import lint_grid
 from .palette import CHARSET, load_palette, parse_hex, srgb_to_lab, to_hex
@@ -1017,6 +1017,12 @@ def evaluate_anim_qa(
 
     resolved_ground_y, gp_findings = evaluate_ground_plane(spec, frames)
     findings.extend(gp_findings)
+
+    # Tier-1: 2-Stage Body Lock invariant (Pass-1 locked body layers must remain bit-exact)
+    if spec.body_lock is not None:
+        from .body_lock import verify_body_lock
+
+        findings.extend(verify_body_lock(spec, frames))
 
     _, f0_cl_metrics = check_cluster_and_silhouette(g0, visual_plan, frame_id=f0.spec.id)
     base_lone_ratio = float(f0_cl_metrics["lone_ratio"])
@@ -2441,6 +2447,12 @@ def _evaluate_v151_craft_anim_qa(
     f0_bb = _mask_bbox_xyxy(nv_masks[0])
 
     vfx_layers = list(((choreo or {}).get("motion_contract") or {}).get("vfx_layers") or [])
+    det_lidx: Optional[int] = None
+    if spec.layers_spec is not None:
+        for i_l, ld_l in enumerate(spec.layers_spec.layers):
+            if is_detail_overlay_layer(ld_l.id):
+                det_lidx = i_l
+                break
     vfx_masks: List[np.ndarray] = []
     for rf in frames:
         vm = ephemeral_vfx_mask(rf, spec).copy()
@@ -2451,6 +2463,11 @@ def _evaluate_v151_craft_anim_qa(
             for vlid in vfx_layers:
                 if vlid in rf.m2_state.layer_colors:
                     vm |= rf.m2_state.layer_colors[vlid] >= 0
+        # Condition C2a: exclude detail_overlay strictly by top visible layer AFTER LINEAGE_VFX_SMEAR,
+        # so overlapping vfx_front pixels remain counted in vfx_masks while interior detail_overlay
+        # pixels never spoof attack-missing-smear-trail or falsely trip attack-cramped-reach.
+        if det_lidx is not None and rf.m2_state is not None:
+            vm &= rf.m2_state.stack.top_layer_idx != det_lidx
         vfx_masks.append(vm)
 
     # 1. `low-detail-large-part` (rigged >= 10f)

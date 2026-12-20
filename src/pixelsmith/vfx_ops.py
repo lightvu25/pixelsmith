@@ -1417,7 +1417,12 @@ def apply_m2_vfx(
     eph_cands, has_exp = _filter_explicit(exp_layer, exp_part, exp_seg)
 
     if parsed.kind == "vfx_clear":
-        targets = eph_cands if has_exp else eph_segs
+        if has_exp:
+            targets = eph_cands
+        else:
+            from .ground import is_detail_overlay_layer
+
+            targets = [s for s in eph_segs if not is_detail_overlay_layer(s.layer)]
         segs_by_layer: Dict[str, List[Any]] = {}
         for sdef in targets:
             segs_by_layer.setdefault(sdef.layer, []).append(sdef)
