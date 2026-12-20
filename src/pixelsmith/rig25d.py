@@ -8,6 +8,7 @@ import math
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -29,6 +30,12 @@ from .anatomy import (
     save_parts_grid,
     verify_entry_contained,
     write_anatomy_lock,
+)
+from .anchors import (
+    ATTACHMENT_SHAPES,
+    build_anchors_doc,
+    extract_anchors_from_frames,
+    save_anchors,
 )
 from .choreo import ACTION_CLASSES, V1_PHASES, validate_choreography
 from .grid import TRANSPARENT, Grid, load_grid
@@ -68,9 +75,39 @@ class Rig25DError(SpecError):
 
 
 _RIG_TOP_REQ = {"schema", "archetype", "canvas_size", "palette", "proportions", "ik_chains", "actions"}
-_RIG_TOP_OPT = {"notes", "surface_detail", "ground_y"}
+_RIG_TOP_OPT = {"notes", "surface_detail", "ground_y", "style_3d", "attachments"}
 _SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides"}
 _SURFACE_PART_OVERRIDE_OPT = {"preset", "bands", "joint_accent", "grit"}
+_STYLE_3D_OPT = {"outline", "cel_bands", "surface_detail", "cel_only", "camera_elevation_deg", "light_dir"}
+_STYLE_3D_OUTLINES = ("selective", "single_color", "lineless")
+_ATTACHMENT_REQ = {"id", "mount", "shape", "length_px", "width_px"}
+_ATTACHMENT_OPT = {"angle_offset_deg", "offset_px", "color_indices", "anchors"}
+_MOUNT_CHAIN_ALIASES: Dict[str, Tuple[Tuple[str, ...], str]] = {
+    "arm_r": (("hand_r", "fore_r", "pseudopod_r"), "chain_tip"),
+    "arm_l": (("hand_l", "fore_l", "pseudopod_l"), "chain_tip"),
+    "leg_r": (("foot_r", "hind_r"), "chain_tip"),
+    "leg_l": (("foot_l", "hind_l"), "chain_tip"),
+    "shoulder_r": (("hand_r", "fore_r", "pseudopod_r"), "chain_origin"),
+    "shoulder_l": (("hand_l", "fore_l", "pseudopod_l"), "chain_origin"),
+}
+
+
+def _resolve_attachment_mount(mount: str, chains: Dict[str, Any]) -> Tuple[str, str]:
+    """Resolve an attachment `mount` name to `(target_part, anchor_kind)`."""
+    if mount in ("torso", "head"):
+        return (mount, "body")
+    if mount in chains:
+        return (mount, "chain_tip")
+    alias = _MOUNT_CHAIN_ALIASES.get(mount)
+    if alias is not None:
+        cands, kind = alias
+        for cname in cands:
+            if cname in chains:
+                return (cname, kind)
+    raise Rig25DError(
+        f"unknown-reference-id: attachment mount {mount!r} does not match torso/head or any IK chain ({sorted(chains)})",
+        code="unknown-reference-id",
+    )
 
 _PROP_REQ = {
     "root_height_px",
@@ -707,6 +744,134 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
                 po_norm[pname] = entry_p
             sd_norm["part_overrides"] = po_norm
         rig_norm["surface_detail"] = sd_norm
+
+    if "style_3d" in raw:
+        s3_raw = raw["style_3d"]
+        if not isinstance(s3_raw, dict):
+            raise Rig25DError("invalid-field-type: rig25d.style_3d must be an object", code="invalid-field-type")
+        check_closed_keys(s3_raw, set(), _STYLE_3D_OPT, "rig25d.style_3d", err_cls=Rig25DError)
+        s3_norm: Dict[str, Any] = {}
+        if "outline" in s3_raw:
+            ov = s3_raw["outline"]
+            if not isinstance(ov, str):
+                raise Rig25DError("invalid-field-type: style_3d.outline must be a string", code="invalid-field-type")
+            if ov not in _STYLE_3D_OUTLINES:
+                raise Rig25DError(
+                    f"invalid-spec-field: style_3d.outline must be one of {_STYLE_3D_OUTLINES}, got {ov!r}",
+                    code="invalid-spec-field",
+                )
+            s3_norm["outline"] = ov
+        if "cel_bands" in s3_raw:
+            cb = s3_raw["cel_bands"]
+            if not is_int_strict(cb):
+                raise Rig25DError("invalid-field-type: style_3d.cel_bands must be an integer", code="invalid-field-type")
+            if int(cb) < 1 or int(cb) > 12:
+                raise Rig25DError(
+                    f"invalid-spec-field: style_3d.cel_bands must be 1..12, got {cb!r}",
+                    code="invalid-spec-field",
+                )
+            s3_norm["cel_bands"] = int(cb)
+        if "surface_detail" in s3_raw:
+            if not isinstance(s3_raw["surface_detail"], bool):
+                raise Rig25DError("invalid-field-type: style_3d.surface_detail must be boolean", code="invalid-field-type")
+            s3_norm["surface_detail"] = s3_raw["surface_detail"]
+        if "cel_only" in s3_raw:
+            if not isinstance(s3_raw["cel_only"], bool):
+                raise Rig25DError("invalid-field-type: style_3d.cel_only must be boolean", code="invalid-field-type")
+            s3_norm["cel_only"] = s3_raw["cel_only"]
+        if "camera_elevation_deg" in s3_raw:
+            s3_norm["camera_elevation_deg"] = _check_finite_num(
+                s3_raw["camera_elevation_deg"], "style_3d.camera_elevation_deg", min_val=-89.0, max_val=89.0
+            )
+        if "light_dir" in s3_raw:
+            ld_raw = s3_raw["light_dir"]
+            if not isinstance(ld_raw, (list, tuple)) or len(ld_raw) != 3:
+                raise Rig25DError("invalid-field-type: style_3d.light_dir must be [x, y, z]", code="invalid-field-type")
+            ld_vec = [_check_finite_num(ld_raw[i], f"style_3d.light_dir[{i}]") for i in range(3)]
+            if ld_vec[0] * ld_vec[0] + ld_vec[1] * ld_vec[1] + ld_vec[2] * ld_vec[2] <= 1e-12:
+                raise Rig25DError("invalid-spec-field: style_3d.light_dir cannot be zero vector", code="invalid-spec-field")
+            s3_norm["light_dir"] = ld_vec
+        rig_norm["style_3d"] = s3_norm
+
+    if "attachments" in raw:
+        atts_raw = raw["attachments"]
+        if not isinstance(atts_raw, list):
+            raise Rig25DError("invalid-field-type: rig25d.attachments must be a list", code="invalid-field-type")
+        atts_norm: List[Dict[str, Any]] = []
+        seen_att_ids = set()
+        n_pal = len(palette_norm)
+        for idx, att in enumerate(atts_raw):
+            actx = f"rig25d.attachments[{idx}]"
+            check_closed_keys(att, _ATTACHMENT_REQ, _ATTACHMENT_OPT, actx, err_cls=Rig25DError)
+            aid = att["id"]
+            if not isinstance(aid, str) or not aid.strip():
+                raise Rig25DError(f"invalid-field-type: {actx}.id must be a non-empty string", code="invalid-field-type")
+            if aid in seen_att_ids:
+                raise Rig25DError(f"invalid-spec-field: duplicate attachment id {aid!r}", code="invalid-spec-field")
+            seen_att_ids.add(aid)
+
+            mount = att["mount"]
+            if not isinstance(mount, str) or not mount.strip():
+                raise Rig25DError(f"invalid-field-type: {actx}.mount must be a non-empty string", code="invalid-field-type")
+            _resolve_attachment_mount(mount, chains_norm)
+
+            shape = att["shape"]
+            if not isinstance(shape, str):
+                raise Rig25DError(f"invalid-field-type: {actx}.shape must be a string", code="invalid-field-type")
+            if shape not in ATTACHMENT_SHAPES:
+                raise Rig25DError(
+                    f"invalid-spec-field: {actx}.shape must be one of {ATTACHMENT_SHAPES}, got {shape!r}",
+                    code="invalid-spec-field",
+                )
+
+            att_entry: Dict[str, Any] = {
+                "id": aid,
+                "mount": mount,
+                "shape": shape,
+                "length_px": _check_finite_num(att["length_px"], f"{actx}.length_px", exclusive_min=0.0),
+                "width_px": _check_finite_num(att["width_px"], f"{actx}.width_px", exclusive_min=0.0),
+                "angle_offset_deg": _check_finite_num(
+                    att.get("angle_offset_deg", 0.0), f"{actx}.angle_offset_deg", min_val=-360.0, max_val=360.0
+                ),
+            }
+            if "offset_px" in att:
+                att_entry["offset_px"] = _check_vec2(att["offset_px"], f"{actx}.offset_px")
+            if "color_indices" in att:
+                ci_raw = att["color_indices"]
+                if not isinstance(ci_raw, list) or not ci_raw:
+                    raise Rig25DError(
+                        f"invalid-spec-field: {actx}.color_indices must be a non-empty list of palette indices",
+                        code="invalid-spec-field",
+                    )
+                ci_norm: List[int] = []
+                for ci_k, ci_v in enumerate(ci_raw):
+                    if not is_int_strict(ci_v):
+                        raise Rig25DError(
+                            f"invalid-field-type: {actx}.color_indices[{ci_k}] must be an integer",
+                            code="invalid-field-type",
+                        )
+                    ci_int = int(ci_v)
+                    if ci_int < 0 or ci_int >= n_pal:
+                        raise Rig25DError(
+                            f"invalid-spec-field: {actx}.color_indices[{ci_k}]={ci_int} out of palette range 0..{n_pal - 1}",
+                            code="invalid-spec-field",
+                        )
+                    ci_norm.append(ci_int)
+                att_entry["color_indices"] = ci_norm
+            if "anchors" in att:
+                anc_raw = att["anchors"]
+                if (
+                    not isinstance(anc_raw, list)
+                    or not all(isinstance(a, str) and bool(a.strip()) for a in anc_raw)
+                    or len(set(anc_raw)) != len(anc_raw)
+                ):
+                    raise Rig25DError(
+                        f"invalid-spec-field: {actx}.anchors must be a list of unique non-empty strings",
+                        code="invalid-spec-field",
+                    )
+                att_entry["anchors"] = list(anc_raw)
+            atts_norm.append(att_entry)
+        rig_norm["attachments"] = atts_norm
 
     ik_diagnostics: List[Dict[str, Any]] = []
     unreachable_count = 0
@@ -1490,6 +1655,291 @@ def _resolve_procedural_ground_y(rig: Dict[str, Any]) -> int:
     return int(h_c - max(2, int(round(3.0 * scale))))
 
 
+def _rasterize_attachments(
+    rig: Dict[str, Any],
+    *,
+    zbufs: Dict[str, np.ndarray],
+    cbufs: Dict[str, np.ndarray],
+    pbufs: Dict[str, np.ndarray],
+    sbufs: Dict[str, np.ndarray],
+    shbufs: Dict[str, np.ndarray],
+    nbufs: Dict[str, np.ndarray],
+    part_to_idx: Dict[str, int],
+    seg_to_idx: Dict[str, int],
+    ramps: Dict[str, List[int]],
+    limb_layers: Dict[str, str],
+    limb_sids: Dict[str, str],
+    chain_joints: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]],
+    torso_world_c: Tuple[float, float, float],
+    head_world_c: Tuple[float, float, float],
+    torso_axes: Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]],
+    head_axes: Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]],
+    h_local_c: Tuple[float, float, float],
+    torso_h: float,
+    head_r: float,
+    depth_t: float,
+    to_world_fn: Any,
+    light_dir: Tuple[float, float, float],
+    w_c: int,
+    h_c: int,
+    scale: float,
+    yaw_rad: float,
+    lean_rad: float,
+    r_tip: float,
+    pal_lum: Optional[np.ndarray],
+) -> Dict[str, Dict[str, Any]]:
+    """Rasterize optional `rig["attachments"]` onto their mounted parent layer/part/segment and return screen anchors."""
+    atts = rig.get("attachments")
+    if not atts:
+        return {}
+
+    chains = rig["ik_chains"]
+    cx_c = (w_c - 1) * 0.5
+    by_c = h_c - 1.0
+    att_anchors: Dict[str, Dict[str, Any]] = {}
+
+    def _to_scr(wx: float, wy: float) -> Tuple[float, float]:
+        return (
+            round(max(0.0, min(float(w_c - 1), cx_c + wx)), 2),
+            round(max(0.0, min(float(h_c - 1), by_c - wy)), 2),
+        )
+
+    for att in atts:
+        mount = str(att["mount"])
+        shape = str(att["shape"])
+        target_part, anchor_kind = _resolve_attachment_mount(mount, chains)
+
+        if target_part == "torso":
+            lid = "torso_core"
+            pidx = part_to_idx["torso"]
+            sidx = seg_to_idx["seg_torso"]
+            default_ramp = ramps["torso"]
+            if shape == "cape":
+                base_w = to_world_fn(0.0, 0.85 * torso_h, -0.42 * depth_t)
+                nat_dx = -0.32 * math.cos(lean_rad) - 0.55 * math.sin(lean_rad)
+                nat_dy = -0.95
+            else:
+                base_w = torso_world_c
+                nat_dx, nat_dy = torso_axes[1][0], torso_axes[1][1]
+        elif target_part == "head":
+            lid = "torso_core"
+            pidx = part_to_idx["head"]
+            sidx = seg_to_idx["seg_head"]
+            default_ramp = ramps["head"]
+            if shape == "horn":
+                base_w = to_world_fn(h_local_c[0], h_local_c[1] + 0.65 * head_r, h_local_c[2] + 0.1 * head_r)
+            else:
+                base_w = head_world_c
+            nat_dx, nat_dy = head_axes[1][0], head_axes[1][1]
+        else:
+            lid = limb_layers[target_part]
+            pidx = part_to_idx[target_part]
+            sidx = seg_to_idx[limb_sids[target_part]]
+            default_ramp = ramps["limb_fg"] if lid == "limbs_front" else ramps["limb_bg"]
+            orig_w, elb_w, tip_w_joint = chain_joints[target_part]
+            if anchor_kind == "chain_origin" or shape == "pauldron":
+                base_w = orig_w
+                side_s = 1.0 if orig_w[0] >= torso_world_c[0] else -1.0
+                nat_dx, nat_dy = side_s, 0.35
+            else:
+                base_w = tip_w_joint
+                nat_dx, nat_dy = tip_w_joint[0] - elb_w[0], tip_w_joint[1] - elb_w[1]
+
+        nlen = math.hypot(nat_dx, nat_dy)
+        if nlen <= 1e-6:
+            dir_x, dir_y = (1.0, 0.0)
+        else:
+            dir_x, dir_y = (nat_dx / nlen, nat_dy / nlen)
+
+        ang_rad = math.radians(float(att.get("angle_offset_deg", 0.0)))
+        ca, sa = math.cos(ang_rad), math.sin(ang_rad)
+        fx = dir_x * ca - dir_y * sa
+        fy = dir_x * sa + dir_y * ca
+        px_v, py_v = -fy, fx
+
+        off_xy = att.get("offset_px", [0.0, 0.0])
+        bx = float(base_w[0]) + float(off_xy[0])
+        by = float(base_w[1]) + float(off_xy[1])
+        bz = float(base_w[2]) + (-0.6 if shape == "cape" else 0.45)
+
+        length_px = float(att["length_px"])
+        width_px = float(att["width_px"])
+        r_half = max(0.85, 0.5 * width_px)
+        tip_w = (bx + fx * length_px, by + fy * length_px, bz + 0.12 * length_px * math.sin(yaw_rad))
+
+        if att.get("color_indices"):
+            cidxs = _dedup_keep_order([int(c) for c in att["color_indices"]])
+            if pal_lum is not None and len(cidxs) > 1:
+                cidxs = sorted(cidxs, key=lambda idx: (float(pal_lum[idx]), idx))
+            att_ramp = cidxs
+        else:
+            att_ramp = list(default_ramp)
+
+        if max(w_c, h_c) >= 48:
+            att_dcfg: Dict[str, Any] = {
+                "preset": "cloth_draped" if shape == "cape" else "armored",
+                "rim_highlight": True,
+                "uv_lock": True,
+                "bands": 4,
+                "joint_accent": True,
+                "grit": 0.18,
+            }
+        else:
+            att_dcfg = {"preset": "none", "rim_highlight": False, "uv_lock": False}
+
+        overlap = max(0.8, 0.55 * r_tip)
+        if shape == "blade":
+            p_start = (bx - fx * overlap, by - fy * overlap, bz)
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=p_start, p_b=tip_w,
+                r_a=max(1.1, r_half), r_b=max(0.75, 0.45 * r_half),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.10,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+            # Compact crossguard near hilt
+            gx = bx + fx * min(2.0 * scale, 0.15 * length_px)
+            gy_w = by + fy * min(2.0 * scale, 0.15 * length_px)
+            g_span = max(1.2, min(0.85 * width_px, 3.0 * scale))
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=(gx - px_v * g_span, gy_w - py_v * g_span, bz + 0.15),
+                p_b=(gx + px_v * g_span, gy_w + py_v * g_span, bz + 0.15),
+                r_a=max(0.8, 0.35 * width_px), r_b=max(0.8, 0.35 * width_px),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.04,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+        elif shape == "staff":
+            p_butt = (bx - fx * 0.25 * length_px, by - fy * 0.25 * length_px, bz)
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=p_butt, p_b=tip_w,
+                r_a=max(0.9, r_half), r_b=max(0.9, r_half),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.06,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+            fin_r = max(1.2, r_half * 1.35)
+            _rasterize_ellipsoid(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                center_world=tip_w,
+                axes_world=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+                radii=(fin_r, fin_r, fin_r),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.14,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+        elif shape == "shield":
+            sc_w = (bx + fx * 0.25 * length_px, by + fy * 0.25 * length_px, bz + 0.6)
+            sh_axes = ((fx, fy, 0.0), (px_v, py_v, 0.0), (0.0, 0.0, 1.0))
+            _rasterize_ellipsoid(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                center_world=sc_w,
+                axes_world=sh_axes,
+                radii=(max(1.5, 0.5 * length_px), max(1.5, 0.5 * width_px), max(1.2, 0.35 * min(length_px, width_px))),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.08,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+        elif shape == "cape":
+            mid_w = (
+                bx + fx * 0.5 * length_px - 0.12 * length_px * math.sin(lean_rad),
+                by + fy * 0.5 * length_px,
+                bz - 0.4,
+            )
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=(bx, by, bz), p_b=mid_w,
+                r_a=max(1.4, 0.38 * width_px), r_b=max(1.6, 0.48 * width_px),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=-0.06,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=mid_w, p_b=tip_w,
+                r_a=max(1.6, 0.48 * width_px), r_b=max(1.8, 0.55 * width_px),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=-0.08,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+        elif shape == "horn":
+            p_root = (bx - fx * 0.8, by - fy * 0.8, bz)
+            mid_h = (bx + fx * 0.55 * length_px + px_v * 0.14 * length_px, by + fy * 0.55 * length_px + py_v * 0.14 * length_px, bz + 0.1)
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=p_root, p_b=mid_h,
+                r_a=max(1.0, r_half), r_b=max(0.85, 0.7 * r_half),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.06,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=mid_h, p_b=tip_w,
+                r_a=max(0.85, 0.7 * r_half), r_b=max(0.65, 0.35 * r_half),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.10,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+        else:  # pauldron
+            pc_w = (bx + fx * 0.15 * length_px, by + fy * 0.15 * length_px, bz + 0.5)
+            p_axes = ((fx, fy, 0.0), (px_v, py_v, 0.0), (0.0, 0.0, 1.0))
+            _rasterize_ellipsoid(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                center_world=pc_w,
+                axes_world=p_axes,
+                radii=(max(1.4, 0.5 * length_px), max(1.4, 0.5 * width_px), max(1.2, 0.45 * min(length_px, width_px))),
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=pidx, seg_idx=sidx,
+                ramp=att_ramp, light_dir=light_dir, shade_bias=0.10,
+                shbuf=shbufs[lid], nbuf=nbufs[lid], detail_cfg=att_dcfg,
+            )
+
+        base_scr = _to_scr(bx, by)
+        tip_scr = _to_scr(tip_w[0], tip_w[1])
+        mid_scr = (round(0.5 * (base_scr[0] + tip_scr[0]), 2), round(0.5 * (base_scr[1] + tip_scr[1]), 2))
+
+        if shape in ("blade", "staff"):
+            att_anchors.setdefault("weapon_base", {"x": base_scr[0], "y": base_scr[1], "z_layer": lid, "visible": True})
+            att_anchors.setdefault("weapon_tip", {"x": tip_scr[0], "y": tip_scr[1], "z_layer": lid, "visible": True})
+
+        req_ancs = att.get("anchors") or ()
+        n_anc = len(req_ancs)
+        for a_i, aname in enumerate(req_ancs):
+            low_a = aname.lower()
+            if low_a.endswith(("_base", "_root", "_hilt")):
+                pt_xy = base_scr
+            elif low_a.endswith(("_tip", "_end")):
+                pt_xy = tip_scr
+            elif n_anc == 1:
+                pt_xy = mid_scr
+            elif a_i == 0:
+                pt_xy = base_scr
+            elif a_i == n_anc - 1:
+                pt_xy = tip_scr
+            else:
+                u = float(a_i) / float(n_anc - 1)
+                pt_xy = (
+                    round(base_scr[0] + u * (tip_scr[0] - base_scr[0]), 2),
+                    round(base_scr[1] + u * (tip_scr[1] - base_scr[1]), 2),
+                )
+            att_anchors[aname] = {"x": pt_xy[0], "y": pt_xy[1], "z_layer": lid, "visible": True}
+
+    return att_anchors
+
+
 def _render_pose_m2(
     rig: Dict[str, Any],
     pose: Dict[str, Any],
@@ -1499,6 +1949,7 @@ def _render_pose_m2(
     ramps: Dict[str, List[int]],
     has_head: bool,
     ground_y: Optional[int] = None,
+    pal_lum: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """Rasterize one 3D pose onto M2 layers (`limbs_back`, `torso_core`, `limbs_front`)."""
     w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
@@ -1506,7 +1957,9 @@ def _render_pose_m2(
     arch = str(rig["archetype"])
     props = rig["proportions"]
     chains = rig["ik_chains"]
-    light_dir = _norm3(_DEFAULT_LIGHT_3D)
+    s3_cfg = rig.get("style_3d") or {}
+    raw_ldir = s3_cfg.get("light_dir")
+    light_dir = _norm3((float(raw_ldir[0]), float(raw_ldir[1]), float(raw_ldir[2]))) if raw_ldir is not None else _norm3(_DEFAULT_LIGHT_3D)
 
     ro_x, ro_y = float(pose["root_offset"][0]), float(pose["root_offset"][1])
     sx_sq, sy_sq = float(pose["squash"][0]), float(pose["squash"][1])
@@ -1567,9 +2020,11 @@ def _render_pose_m2(
     base_dcfg = _resolve_surface_detail_cfg(rig)
 
     # Torso + optional head onto torso_core
+    torso_world_c = _to_world(*t_local_c)
+    head_world_c = _to_world(*h_local_c)
     _rasterize_ellipsoid(
         zbufs["torso_core"], cbufs["torso_core"], pbufs["torso_core"], sbufs["torso_core"],
-        center_world=_to_world(*t_local_c),
+        center_world=torso_world_c,
         axes_world=torso_axes,
         radii=t_radii,
         w_canvas=w_c, h_canvas=h_c,
@@ -1585,7 +2040,7 @@ def _render_pose_m2(
         part_ramps[part_to_idx["head"]] = list(ramps["head"])
         _rasterize_ellipsoid(
             zbufs["torso_core"], cbufs["torso_core"], pbufs["torso_core"], sbufs["torso_core"],
-            center_world=_to_world(*h_local_c),
+            center_world=head_world_c,
             axes_world=head_axes,
             radii=h_radii,
             w_canvas=w_c, h_canvas=h_c,
@@ -1609,7 +2064,9 @@ def _render_pose_m2(
         r_up, r_mid, r_tip = max(1.7, 2.2 * scale), max(1.5, 1.9 * scale), max(1.4, 1.6 * scale)
 
     limb_layers: Dict[str, str] = {}
+    limb_sids: Dict[str, str] = {}
     limb_tips_canvas: Dict[str, Tuple[int, int]] = {}
+    chain_joints: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]] = {}
     cx_c = (w_c - 1) * 0.5
     by_c = h_c - 1.0
 
@@ -1651,6 +2108,8 @@ def _render_pose_m2(
         lid = "limbs_front" if is_fg else "limbs_back"
         sid = f"seg_{cname}_{'fg' if is_fg else 'bg'}"
         limb_layers[cname] = lid
+        limb_sids[cname] = sid
+        chain_joints[cname] = ((ox_w, oy_w, oz_w), (ex_w, ey_w, ez_w), (sx_t, sy_t, tz_w))
         limb_tips_canvas[cname] = (
             max(1, min(w_c - 2, int(round(cx_c + sx_t)))),
             max(1, min(h_c - 2, int(round(by_c - sy_t)))),
@@ -1701,6 +2160,39 @@ def _render_pose_m2(
         ao_strength=float(base_dcfg["ao_strength"]),
         scale=scale,
         light_dir=light_dir,
+    )
+
+    att_anchors = _rasterize_attachments(
+        rig,
+        zbufs=zbufs,
+        cbufs=cbufs,
+        pbufs=pbufs,
+        sbufs=sbufs,
+        shbufs=shbufs,
+        nbufs=nbufs,
+        part_to_idx=part_to_idx,
+        seg_to_idx=seg_to_idx,
+        ramps=ramps,
+        limb_layers=limb_layers,
+        limb_sids=limb_sids,
+        chain_joints=chain_joints,
+        torso_world_c=torso_world_c,
+        head_world_c=head_world_c,
+        torso_axes=torso_axes,
+        head_axes=head_axes,
+        h_local_c=h_local_c,
+        torso_h=torso_h,
+        head_r=head_r,
+        depth_t=depth_t,
+        to_world_fn=_to_world,
+        light_dir=light_dir,
+        w_c=w_c,
+        h_c=h_c,
+        scale=scale,
+        yaw_rad=yaw_rad,
+        lean_rad=lean_rad,
+        r_tip=r_tip,
+        pal_lum=pal_lum,
     )
 
     for lid in lids:
@@ -1756,6 +2248,46 @@ def _render_pose_m2(
             comp_normal[take_n] = nbufs[lid][take_n]
             comp_filled |= take_n
 
+    def _w2s_pt(wx: float, wy: float, z_layer: str) -> Dict[str, Any]:
+        return {
+            "x": round(max(0.0, min(float(w_c - 1), cx_c + wx)), 2),
+            "y": round(max(0.0, min(float(h_c - 1), by_c - wy)), 2),
+            "z_layer": z_layer,
+            "visible": True,
+        }
+
+    anchors_pts: Dict[str, Dict[str, Any]] = {
+        "torso_center": _w2s_pt(torso_world_c[0], torso_world_c[1], "torso_core"),
+        "head": _w2s_pt(head_world_c[0], head_world_c[1], "torso_core"),
+    }
+    for cname, (_ow, _ew, tw) in chain_joints.items():
+        anchors_pts[cname] = _w2s_pt(tw[0], tw[1], limb_layers[cname])
+
+    if "foot_l" not in anchors_pts:
+        for cand in ("hind_l", "fore_l", "pseudopod_l"):
+            if cand in anchors_pts:
+                anchors_pts["foot_l"] = dict(anchors_pts[cand])
+                break
+        if "foot_l" not in anchors_pts and chain_joints:
+            first_c = next(iter(chain_joints))
+            anchors_pts["foot_l"] = dict(anchors_pts[first_c])
+    if "foot_r" not in anchors_pts:
+        for cand in ("fore_r", "hind_r", "pseudopod_r"):
+            if cand in anchors_pts:
+                anchors_pts["foot_r"] = dict(anchors_pts[cand])
+                break
+        if "foot_r" not in anchors_pts and chain_joints:
+            last_c = list(chain_joints.keys())[-1]
+            anchors_pts["foot_r"] = dict(anchors_pts[last_c])
+
+    for aname, apt in att_anchors.items():
+        anchors_pts[aname] = dict(apt)
+
+    if "weapon_tip" not in anchors_pts and arch in ("humanoid", "heavy_boss"):
+        drv = _primary_driver_limb(rig)
+        if drv in anchors_pts:
+            anchors_pts["weapon_tip"] = dict(anchors_pts[drv])
+
     if ground_y is not None:
         dy_clamp = clamp_grid_to_ground_y(
             cbufs,
@@ -1771,6 +2303,17 @@ def _render_pose_m2(
                 cname: (tx, max(1, min(h_c - 2, ty + dy_clamp)))
                 for cname, (tx, ty) in limb_tips_canvas.items()
             }
+            for apt in anchors_pts.values():
+                apt["y"] = round(max(0.0, min(float(h_c - 1), float(apt["y"]) + dy_clamp)), 2)
+
+    comp_op = (cbufs["limbs_back"] >= 0) | (cbufs["torso_core"] >= 0) | (cbufs["limbs_front"] >= 0)
+    if comp_op.any():
+        ys_bb, xs_bb = np.nonzero(comp_op)
+        x0_bb, x1_bb = int(xs_bb.min()), int(xs_bb.max())
+        y0_bb, y1_bb = int(ys_bb.min()), int(ys_bb.max())
+        frame_bbox = [x0_bb, y0_bb, x1_bb - x0_bb + 1, y1_bb - y0_bb + 1]
+    else:
+        frame_bbox = [0, 0, 0, 0]
 
     return {
         "layer_colors": cbufs,
@@ -1780,6 +2323,8 @@ def _render_pose_m2(
         "composite_normal": comp_normal,
         "limb_layers": limb_layers,
         "limb_tips": limb_tips_canvas,
+        "anchors_points": anchors_pts,
+        "bbox": frame_bbox,
     }
 
 
@@ -2122,6 +2667,11 @@ def _draft_skin_master_animation(
 
     if rig.get("ground_y") is not None:
         ground_y = int(rig["ground_y"])
+        if ground_y < 0 or ground_y >= h_c:
+            raise Rig25DError(
+                f"invalid-spec-field: rig.ground_y={ground_y} out of bounds for skin_master height {h_c}",
+                code="invalid-spec-field",
+            )
     else:
         non_vfx_f0 = np.zeros((h_c, w_c), dtype=bool)
         for pid, pd in out_anat.parts.items():
@@ -2141,7 +2691,7 @@ def _draft_skin_master_animation(
         else []
     )
 
-    def _eval_skin_patch_max_y(patch_text: str, fid_cur: str) -> Optional[int]:
+    def _eval_skin_patch(patch_text: str, fid_cur: str) -> Tuple[Optional[Any], Optional[int]]:
         if out_lspec is not None and f0_m2 is not None:
             res = apply_m2_patch(f0_m2, patch_text, out_lspec, fid_cur, f0_state=f0_m2)
             non_vfx_m = np.zeros((h_c, w_c), dtype=bool)
@@ -2162,9 +2712,9 @@ def _draft_skin_master_animation(
             if eph_part_idxs:
                 non_vfx_m &= ~np.isin(res.state.part_grid, eph_part_idxs)
         else:
-            return None
+            return None, None
         ys_post = np.nonzero(non_vfx_m.any(axis=1))[0]
-        return int(ys_post.max()) if len(ys_post) else None
+        return res.state, (int(ys_post.max()) if len(ys_post) else None)
 
     def _subtree_mask_f0(pid: str) -> np.ndarray:
         m = part_masks_f0[pid].copy()
@@ -2299,6 +2849,17 @@ def _draft_skin_master_animation(
                         )
         return out_lines
 
+    f0_state = f0_m2 if out_lspec is not None else f0_m1
+    skin_frames: List[Any] = [
+        SimpleNamespace(
+            spec=SimpleNamespace(id="f0"),
+            grid=f0_state.grid if f0_state is not None else src_master_g,
+            m1_state=f0_m1 if out_lspec is None else None,
+            m2_state=f0_m2 if out_lspec is not None else None,
+            lineage=None,
+        )
+    ]
+
     for k in range(1, num_frames):
         fid = f"f{k}"
         raw_dx = int(round((float(poses[k]["root_offset"][0]) - ro0_x) * sx_scale))
@@ -2306,9 +2867,12 @@ def _draft_skin_master_animation(
         root_dx, root_dy = _clamp_delta(root_sub_mask, raw_dx, raw_dy)
 
         lines = _build_skin_frame_lines(k, fid, root_dx, root_dy)
+        final_state: Optional[Any] = None
+        needs_eval = True
         for _clamp_iter in range(3):
             patch_txt = "\n".join(lines).rstrip() + "\n"
-            post_max_y = _eval_skin_patch_max_y(patch_txt, fid)
+            final_state, post_max_y = _eval_skin_patch(patch_txt, fid)
+            needs_eval = False
             if post_max_y is None or post_max_y <= ground_y:
                 break
             excess = post_max_y - ground_y
@@ -2317,11 +2881,26 @@ def _draft_skin_master_animation(
                 break
             root_dy = next_root_dy
             lines = _build_skin_frame_lines(k, fid, root_dx, root_dy)
+            needs_eval = True
+
+        final_patch_txt = "\n".join(lines).rstrip() + "\n"
+        if needs_eval or final_state is None:
+            final_state, _ = _eval_skin_patch(final_patch_txt, fid)
 
         patch_name = f"{fid}.patch"
         patch_p = out_p / patch_name
-        patch_p.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+        patch_p.write_text(final_patch_txt, encoding="utf-8")
         patch_paths.append(patch_p)
+
+        skin_frames.append(
+            SimpleNamespace(
+                spec=SimpleNamespace(id=fid),
+                grid=final_state.grid if final_state is not None else src_master_g,
+                m1_state=final_state if out_lspec is None else None,
+                m2_state=final_state if out_lspec is not None else None,
+                lineage=None,
+            )
+        )
 
         is_key = k == num_frames - 1 or any(abs(float(poses[k]["t"]) - kt) <= 0.04 for kt in key_ts)
         f_evs = ["hit"] if (is_attack and k == strike_k) else []
@@ -2334,6 +2913,15 @@ def _draft_skin_master_animation(
             "events": f_evs,
         })
 
+    skin_spec_proxy = SimpleNamespace(anatomy_spec=out_anat, layers_spec=out_lspec)
+    anchors_doc = extract_anchors_from_frames(
+        skin_spec_proxy,
+        skin_frames,
+        ground_y=ground_y,
+        source_backend="python_25d",
+    )
+    anchors_p = save_anchors(out_p / "anchors.json", anchors_doc)
+
     spec_name = f"{arch}_{action}"
     need_root_motion = action in ("attack", "run", "jump", "death")
     anchor_mode = "none" if action in ("jump", "death") else "bottom"
@@ -2343,6 +2931,7 @@ def _draft_skin_master_animation(
         "anatomy": "anatomy.json",
         "choreography": "choreography.json",
         "motion_plan": "motion_plan.json",
+        "anchors": "anchors.json",
         "loop": is_loop,
         "direction": "forward",
         "anchor": anchor_mode,
@@ -2501,6 +3090,7 @@ def _draft_skin_master_animation(
         "visual_plan": str(vp_p),
         "choreography": str(choreo_p),
         "motion_plan": str(mp_p),
+        "anchors": str(anchors_p),
         "patches": [str(p) for p in patch_paths],
         "depth_swaps": [],
         "vfx_frames": [],
@@ -2596,6 +3186,7 @@ def draft_rig25d_animation(
     is_loop = action in CYCLIC_ACTIONS
     ground_y = _resolve_procedural_ground_y(rig)
     poses = sample_action_poses(rig, action, num_frames, loop=is_loop, easing="smoothstep")
+    pal_lum = srgb_to_lab(np.array(pal_rgb, dtype=np.uint8))[:, 0] if rig.get("attachments") else None
     rendered = [
         _render_pose_m2(
             rig,
@@ -2605,6 +3196,7 @@ def draft_rig25d_animation(
             ramps=ramps,
             has_head=has_head,
             ground_y=ground_y,
+            pal_lum=pal_lum,
         )
         for pose in poses
     ]
@@ -2932,6 +3524,16 @@ def draft_rig25d_animation(
             "events": f_evs,
         })
 
+    # Write anchors.json (`pixelsmith-anchors/1`) before spec.json
+    anchors_doc = build_anchors_doc(
+        source_backend="python_25d",
+        canvas_size=(w_c, h_c),
+        ground_y=ground_y,
+        frame_points={f"f{k}": rendered[k]["anchors_points"] for k in range(num_frames)},
+        frame_bboxes={f"f{k}": rendered[k]["bbox"] for k in range(num_frames)},
+    )
+    anchors_p = save_anchors(out_p / "anchors.json", anchors_doc)
+
     # Write spec.json
     spec_name = f"{arch}_{action}"
     need_root_motion = action in ("attack", "run", "jump", "death")
@@ -2947,6 +3549,7 @@ def draft_rig25d_animation(
         "layers": "layers.json",
         "choreography": "choreography.json",
         "motion_plan": "motion_plan.json",
+        "anchors": "anchors.json",
         "loop": is_loop,
         "direction": "forward",
         "anchor": anchor_mode,
@@ -2966,10 +3569,24 @@ def draft_rig25d_animation(
     spec_p = out_p / "spec.json"
     spec_p.write_text(json.dumps(spec_obj, indent=2) + "\n", encoding="utf-8")
 
-    # Write visual_plan.json
-    limb_chars = [CHARSET[i] for i in sorted(set(ramps["limb_fg"]) | set(ramps["limb_bg"]))]
-    torso_chars = [CHARSET[i] for i in sorted(set(ramps["torso"]))]
-    head_chars = [CHARSET[i] for i in sorted(set(ramps["head"]))]
+    # Write visual_plan.json (include any extra attachment color_indices on their mounted material bucket)
+    limb_idx_set = set(ramps["limb_fg"]) | set(ramps["limb_bg"])
+    torso_idx_set = set(ramps["torso"])
+    head_idx_set = set(ramps["head"])
+    for att in rig.get("attachments") or ():
+        att_cidxs = att.get("color_indices")
+        if not att_cidxs:
+            continue
+        target_part, _ = _resolve_attachment_mount(str(att["mount"]), rig["ik_chains"])
+        if target_part == "torso":
+            torso_idx_set.update(int(c) for c in att_cidxs)
+        elif target_part == "head":
+            head_idx_set.update(int(c) for c in att_cidxs)
+        else:
+            limb_idx_set.update(int(c) for c in att_cidxs)
+    limb_chars = [CHARSET[i] for i in sorted(limb_idx_set)]
+    torso_chars = [CHARSET[i] for i in sorted(torso_idx_set)]
+    head_chars = [CHARSET[i] for i in sorted(head_idx_set)]
     vfx_chars = [CHARSET[i] for i in sorted(set(ramps["vfx"]))]
     if arch == "slime_blob":
         materials_vp = {
@@ -3126,6 +3743,7 @@ def draft_rig25d_animation(
         "visual_plan": str(vp_p),
         "choreography": str(choreo_p),
         "motion_plan": str(mp_p),
+        "anchors": str(anchors_p),
         "patches": [str(p) for p in patch_paths],
         "depth_swaps": depth_swaps,
         "vfx_frames": vfx_frames,

@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -136,6 +136,7 @@ class AnimSpec:
     ground_policy: Optional[str] = None
     ground_y: Optional[int] = None
     anchors: Optional[str] = None
+    anchors_data: Optional[Dict[str, Any]] = None
     body_lock: Optional[dict] = None
 
     @property
@@ -164,6 +165,26 @@ class ResolvedFrame:
     m1_state: Optional[object] = None
     m2_state: Optional[object] = None
     lineage: Optional[object] = None
+
+
+def _resolve_contained_anchors_path(
+    base_dir: Path,
+    rel: str,
+    bound_root: Path,
+    w_root: Path,
+    *,
+    max_leading_up: int,
+) -> Path:
+    """Resolve `spec.anchors` strictly inside `bound_root` and `w_root`, reporting traversal as `path-escapes-trusted-root`."""
+    validate_rel_posix_syntax(rel, max_leading_up=64, err_cls=SpecError)
+    lexical = Path(os.path.normpath(str(base_dir / rel)))
+    lexical_res = lexical.resolve(strict=False)
+    if not lexical_res.is_relative_to(bound_root) or not lexical_res.is_relative_to(w_root):
+        raise SpecError(
+            f"path-escapes-trusted-root: anchors {rel!r} escapes trusted root",
+            code="path-escapes-trusted-root",
+        )
+    return resolve_contained_file(base_dir, rel, bound_root, w_root, max_leading_up=max_leading_up, err_cls=SpecError)
 
 
 def _resolve_flat_master(
@@ -465,6 +486,11 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
         spec.sprite_root = sprite_root
         if spec.choreography is not None:
             resolve_contained_file(res_dir_early, spec.choreography, sprite_root, w_root, max_leading_up=2, err_cls=SpecError)
+        if spec.anchors is not None:
+            from .anchors import load_anchors
+
+            anc_p = _resolve_contained_anchors_path(res_dir_early, spec.anchors, sprite_root, w_root, max_leading_up=2)
+            spec.anchors_data = load_anchors(anc_p)
         if spec.motion_plan is not None:
             from .motion_plan import load_motion_plan
 
@@ -487,7 +513,12 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 layers_spec=spec.layers_spec,
                 strict_rigid_veto=True,
             )
-    elif spec.choreography is not None or spec.motion_plan is not None or any(fs.override_patch is not None for fs in frames):
+    elif (
+        spec.choreography is not None
+        or spec.motion_plan is not None
+        or spec.anchors is not None
+        or any(fs.override_patch is not None for fs in frames)
+    ):
         from .motion_plan import load_motion_plan
 
         standalone_flat = False
@@ -503,12 +534,18 @@ def load_spec(path: str, workspace_root: Optional[str] = None, *, ignore_anatomy
                 w_root = p.resolve(strict=True).parent
                 standalone_flat = True
         _res_sp, res_dir_flat = verify_entry_contained(p, w_root, err_cls=SpecError)
+        spec.workspace_root = w_root
         master_p_flat = _resolve_flat_master(res_dir_flat, spec.master, w_root, standalone_flat)
         flat_root = master_p_flat.parent.resolve(strict=True)
         bound_root = flat_root if (not standalone_flat and res_dir_flat.is_relative_to(flat_root)) else res_dir_flat
         max_up = 0 if standalone_flat else 2
         if spec.choreography is not None:
             resolve_contained_file(res_dir_flat, spec.choreography, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)
+        if spec.anchors is not None:
+            from .anchors import load_anchors
+
+            anc_p = _resolve_contained_anchors_path(res_dir_flat, spec.anchors, bound_root, w_root, max_leading_up=max_up)
+            spec.anchors_data = load_anchors(anc_p)
         for fs in frames:
             if fs.override_patch is not None:
                 resolve_contained_file(res_dir_flat, fs.override_patch, bound_root, w_root, max_leading_up=max_up, err_cls=SpecError)

@@ -36,6 +36,7 @@ TEXT_SKILL_SUFFIXES = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml
 CORE_RUNTIME_MODULES = (
     "pixelsmith",
     "pixelsmith.anatomy",
+    "pixelsmith.anchors",
     "pixelsmith.anim",
     "pixelsmith.animlint",
     "pixelsmith.aseprite_io",
