@@ -32,6 +32,7 @@ from .brief import (
     GROUND_POLICIES,
     MOTION_BACKENDS,
     PIPELINE_MODES,
+    load_brief,
     new_brief,
     save_brief,
     set_value,
@@ -933,6 +934,46 @@ def _apply_question_value(
             wo["assumptions"].append(msg)
 
 
+def _sync_deliverable_stage0_to_brief(d: Dict[str, Any], b: Dict[str, Any]) -> None:
+    """Keep deliverable and brief Stage-0 fields (`pipeline_mode`, `motion_backend`, `ground_policy`, `ground_y`) in sync."""
+    eff_pm = d.get("pipeline_mode") or _recommend_pipeline_mode(d)
+    d["pipeline_mode"] = eff_pm
+    if eff_pm == "pure_2d":
+        eff_mb = "none"
+    else:
+        cur_mb = d.get("motion_backend")
+        eff_mb = cur_mb if cur_mb in ("auto", "blender", "python_25d") else "auto"
+    d["motion_backend"] = eff_mb
+
+    eff_cam = d.get("camera_view") or "side"
+    if d.get("ground_policy") in GROUND_POLICIES:
+        eff_gp = d["ground_policy"]
+    elif d["kind"] in _ANIMATED_ACTOR_KINDS:
+        eff_gp = "unconstrained" if eff_cam == "top-down" else "fixed_floor"
+    else:
+        eff_gp = "unconstrained"
+    d["ground_policy"] = eff_gp
+
+    b["pipeline_mode"] = eff_pm
+    b["motion_backend"] = eff_mb
+    b["ground_policy"] = eff_gp
+    b["ground_y"] = int(d["ground_y"]) if d.get("ground_y") is not None else None
+
+
+def _sync_materialized_briefs(wo: Dict[str, Any], base_dir: Path) -> None:
+    """Propagate updated Stage-0 deliverable fields into already-materialized `brief.json` files."""
+    for d in wo["deliverables"]:
+        bp_rel = d.get("brief_path")
+        if not bp_rel:
+            continue
+        brief_p = base_dir / bp_rel
+        if not brief_p.is_file():
+            continue
+        b = load_brief(str(brief_p))
+        _sync_deliverable_stage0_to_brief(d, b)
+        save_brief(b, str(brief_p))
+
+
 def _materialize_deliverables(
     wo: Dict[str, Any],
     base_dir: Path,
@@ -950,29 +991,7 @@ def _materialize_deliverables(
         b["animations"] = list(d["animations"]) if d["animations"] else None
         b["export_scale"] = int(d["export_scale"])
 
-        eff_pm = d.get("pipeline_mode") or _recommend_pipeline_mode(d)
-        d["pipeline_mode"] = eff_pm
-        if eff_pm == "pure_2d":
-            eff_mb = "none"
-        else:
-            cur_mb = d.get("motion_backend")
-            eff_mb = cur_mb if cur_mb in ("auto", "blender", "python_25d") else "auto"
-        d["motion_backend"] = eff_mb
-
-        eff_cam = d.get("camera_view") or "side"
-        if d.get("ground_policy") in GROUND_POLICIES:
-            eff_gp = d["ground_policy"]
-        elif d["kind"] in _ANIMATED_ACTOR_KINDS:
-            eff_gp = "unconstrained" if eff_cam == "top-down" else "fixed_floor"
-        else:
-            eff_gp = "unconstrained"
-        d["ground_policy"] = eff_gp
-
-        b["pipeline_mode"] = eff_pm
-        b["motion_backend"] = eff_mb
-        b["ground_policy"] = eff_gp
-        if d.get("ground_y") is not None:
-            b["ground_y"] = int(d["ground_y"])
+        _sync_deliverable_stage0_to_brief(d, b)
 
         ns = d.get("native_size") or ([320, 180] if d["kind"] == "scene_background" else [48, 48])
         d["native_size"] = [int(ns[0]), int(ns[1])]
@@ -1245,10 +1264,19 @@ def _lookup_answer(q: Dict[str, Any], answers: Dict[str, str]) -> Optional[str]:
     return None
 
 
-def _apply_direct_mode_overrides(wo: Dict[str, Any], answers: Dict[str, str]) -> None:
-    """Apply optional direct Stage-0 answers (`pipeline_mode`, `motion_backend`, `ground_policy`, `ground_y`)."""
+def _apply_direct_mode_overrides(
+    wo: Dict[str, Any],
+    answers: Dict[str, str],
+    *,
+    skip_keys: Sequence[str] = (),
+) -> bool:
+    """Apply optional direct Stage-0 answers (`pipeline_mode`, `motion_backend`, `ground_policy`, `ground_y`).
+
+    Returns True iff any deliverable Stage-0 field changed.
+    """
     if not answers:
-        return
+        return False
+    skip = set(skip_keys)
     norm = {str(k).strip().lower().replace("-", "_"): str(v).strip() for k, v in answers.items()}
     override_keys = (
         (("pipeline_mode", "mode", "pipeline"), "pipeline_mode"),
@@ -1259,6 +1287,8 @@ def _apply_direct_mode_overrides(wo: Dict[str, Any], answers: Dict[str, str]) ->
     resolved_vals: Dict[str, Any] = {}
     probe = new_brief()
     for aliases, canonical in override_keys:
+        if canonical in skip:
+            continue
         raw_val = None
         for al in aliases:
             if al in norm:
@@ -1270,32 +1300,64 @@ def _apply_direct_mode_overrides(wo: Dict[str, Any], answers: Dict[str, str]) ->
             set_value(probe, canonical, raw_val)
         except BriefError as exc:
             raise SpecError(f"invalid-spec-field: {exc}", code="invalid-spec-field") from exc
-        resolved_vals[canonical] = probe[canonical]
+        parsed = probe[canonical]
+        if canonical in ("pipeline_mode", "motion_backend", "ground_policy") and parsed is None:
+            raise SpecError(
+                f"invalid-spec-field: {canonical} cannot be unset via {raw_val!r}",
+                code="invalid-spec-field",
+            )
+        resolved_vals[canonical] = parsed
 
     if not resolved_vals:
-        return
+        return False
 
+    has_animated_actors = any(_is_animated_actor(d) for d in wo["deliverables"])
     has_actors = any(d["kind"] in _ANIMATED_ACTOR_KINDS for d in wo["deliverables"])
+    changed = False
     for d in wo["deliverables"]:
-        is_actor_scope = (d["kind"] in _ANIMATED_ACTOR_KINDS) if has_actors else (d["kind"] not in _ALWAYS_PURE_2D_KINDS)
-        if not is_actor_scope and has_actors:
-            continue
-        if "pipeline_mode" in resolved_vals and resolved_vals["pipeline_mode"] is not None:
-            pm = resolved_vals["pipeline_mode"]
-            if d["kind"] not in _ALWAYS_PURE_2D_KINDS:
-                d["pipeline_mode"] = pm
-                if "motion_backend" not in resolved_vals:
-                    if pm == "pure_2d":
-                        d["motion_backend"] = "none"
-                    elif d.get("motion_backend") not in ("auto", "blender", "python_25d"):
-                        d["motion_backend"] = "auto"
-        if "motion_backend" in resolved_vals and resolved_vals["motion_backend"] is not None:
-            if d["kind"] not in _ALWAYS_PURE_2D_KINDS:
+        before = (
+            d.get("pipeline_mode"),
+            d.get("motion_backend"),
+            d.get("ground_policy"),
+            d.get("ground_y"),
+        )
+        in_mode_scope = (
+            _is_animated_actor(d) if has_animated_actors else (d["kind"] not in _ALWAYS_PURE_2D_KINDS)
+        )
+        in_ground_scope = (d["kind"] in _ANIMATED_ACTOR_KINDS) if has_actors else True
+
+        if in_mode_scope:
+            if "pipeline_mode" in resolved_vals:
+                d["pipeline_mode"] = resolved_vals["pipeline_mode"]
+            if "motion_backend" in resolved_vals:
                 d["motion_backend"] = resolved_vals["motion_backend"]
-        if "ground_policy" in resolved_vals and resolved_vals["ground_policy"] is not None:
-            d["ground_policy"] = resolved_vals["ground_policy"]
-        if "ground_y" in resolved_vals:
-            d["ground_y"] = resolved_vals["ground_y"]
+            if d.get("pipeline_mode") == "pure_2d":
+                d["motion_backend"] = "none"
+            elif d.get("pipeline_mode") == "hybrid_3d_2d":
+                if d.get("motion_backend") not in ("auto", "blender", "python_25d"):
+                    d["motion_backend"] = "auto"
+
+        if in_ground_scope:
+            if "ground_policy" in resolved_vals:
+                d["ground_policy"] = resolved_vals["ground_policy"]
+            if "ground_y" in resolved_vals:
+                d["ground_y"] = resolved_vals["ground_y"]
+
+        after = (
+            d.get("pipeline_mode"),
+            d.get("motion_backend"),
+            d.get("ground_policy"),
+            d.get("ground_y"),
+        )
+        if after != before:
+            changed = True
+
+    if "pipeline_mode" in resolved_vals and changed:
+        for q in wo["questions"]:
+            if q.get("key") == "pipeline_mode" and q.get("answered"):
+                q["answer"] = str(resolved_vals["pipeline_mode"])
+
+    return changed
 
 
 def resolve_work_order(
@@ -1322,16 +1384,19 @@ def resolve_work_order(
             code="unresolved-questions",
         )
 
+    answered_question_keys: Set[str] = set()
     for q in wo["questions"]:
         if q.get("answered"):
             continue
         provided = _lookup_answer(q, ans_map)
         if provided is not None:
             _apply_question_value(wo, q, provided, is_default=False)
+            answered_question_keys.add(q["key"])
         elif accept_defaults:
             _apply_question_value(wo, q, q["recommended_default"], is_default=True)
+            answered_question_keys.add(q["key"])
 
-    _apply_direct_mode_overrides(wo, ans_map)
+    overrides_applied = _apply_direct_mode_overrides(wo, ans_map, skip_keys=answered_question_keys)
 
     still_open = [q["id"] for q in wo["questions"] if not q.get("answered")]
     if still_open:
@@ -1349,6 +1414,8 @@ def resolve_work_order(
     )
     if not already_materialized:
         _materialize_deliverables(wo, wo_path.parent)
+    elif overrides_applied:
+        _sync_materialized_briefs(wo, wo_path.parent)
     return _save_work_order(wo, wo_path)
 
 

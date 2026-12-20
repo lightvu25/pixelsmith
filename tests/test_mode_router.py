@@ -374,6 +374,37 @@ def test_cli_anim_new_accepts_pipeline_mode_ground_policy_and_ground_y(tmp_path:
     assert loaded_b.ground_policy == "fixed_floor"
     assert loaded_b.ground_y == 56
 
+    # Explicit CLI --ground-y 0 beats brief's ground_y=56 (and --pipeline-mode beats brief's hybrid_3d_2d)
+    out_override = tmp_path / "anim_override_zero"
+    assert (
+        main([
+            "anim",
+            "new",
+            "hero_ov_zero",
+            "--template",
+            "idle",
+            "--style",
+            "limited",
+            "--brief",
+            str(bf),
+            "--pipeline-mode",
+            "pure_2d",
+            "--ground-policy",
+            "unconstrained",
+            "--ground-y",
+            "0",
+            "--master",
+            str(SLIME / "master.pgrid"),
+            "--out",
+            str(out_override),
+        ])
+        == 0
+    )
+    loaded_ov = load_spec(str(out_override / "spec.json"))
+    assert loaded_ov.pipeline_mode == "pure_2d"
+    assert loaded_ov.ground_policy == "unconstrained"
+    assert loaded_ov.ground_y == 0
+
 
 def test_work_order_validates_mode_and_ground_fields(tmp_path: Path):
     wo = compile_prompt_to_work_order(
@@ -395,3 +426,112 @@ def test_work_order_validates_mode_and_ground_fields(tmp_path: Path):
         bad["deliverables"][0][field] = bad_val
         with pytest.raises(SpecError):
             validate_work_order(bad)
+
+
+def test_mixed_animated_and_static_character_keeps_static_pure_2d(tmp_path: Path):
+    wo_p = tmp_path / "mixed_wo.json"
+    wo = compile_prompt_to_work_order(
+        "Create a 64x64 swordsman with idle and attack; also create a 64x64 static wizard character",
+        out_path=wo_p,
+        non_interactive=False,
+    )
+    assert len(wo["deliverables"]) == 2
+    anim_d = next(d for d in wo["deliverables"] if d["animations"])
+    static_d = next(d for d in wo["deliverables"] if not d["animations"])
+    assert anim_d["kind"] == "character_sprite"
+    assert static_d["kind"] == "character_sprite"
+    assert static_d["pipeline_mode"] == "pure_2d"
+    assert static_d["motion_backend"] == "none"
+
+    resolved = resolve_work_order(
+        wo_p,
+        answers={"pipeline_mode": "hybrid_3d_2d", "motion_backend": "blender"},
+        accept_defaults=True,
+    )
+    r_anim = next(d for d in resolved["deliverables"] if d["id"] == anim_d["id"])
+    r_static = next(d for d in resolved["deliverables"] if d["id"] == static_d["id"])
+
+    assert r_anim["pipeline_mode"] == "hybrid_3d_2d"
+    assert r_anim["motion_backend"] == "blender"
+    assert r_static["pipeline_mode"] == "pure_2d"
+    assert r_static["motion_backend"] == "none"
+
+    b_anim = briefmod.load_brief(str(tmp_path / r_anim["brief_path"]))
+    b_static = briefmod.load_brief(str(tmp_path / r_static["brief_path"]))
+    assert b_anim["pipeline_mode"] == "hybrid_3d_2d"
+    assert b_anim["motion_backend"] == "blender"
+    assert b_static["pipeline_mode"] == "pure_2d"
+    assert b_static["motion_backend"] == "none"
+
+
+def test_resolve_already_materialized_work_order_syncs_brief_json(tmp_path: Path):
+    wo_p = tmp_path / "sync_wo" / "work_order.json"
+    compile_prompt_to_work_order(
+        "Create a 64x64 swordsman with idle and run",
+        out_path=wo_p,
+        non_interactive=True,
+    )
+    wo_before = json.loads(wo_p.read_text(encoding="utf-8"))
+    d0 = wo_before["deliverables"][0]
+    assert d0["materialized"] is True
+    assert d0["pipeline_mode"] == "hybrid_3d_2d"
+    assert d0["motion_backend"] == "auto"
+    assert d0["ground_y"] is None
+
+    # Re-resolve already-materialized work order with direct Stage-0 overrides
+    wo_after = resolve_work_order(
+        wo_p,
+        answers={"motion_backend": "python_25d", "ground_y": "48"},
+    )
+    d_after = wo_after["deliverables"][0]
+    assert d_after["motion_backend"] == "python_25d"
+    assert d_after["ground_y"] == 48
+
+    reloaded_b = briefmod.load_brief(str(wo_p.parent / d_after["brief_path"]))
+    assert reloaded_b["motion_backend"] == "python_25d"
+    assert reloaded_b["ground_y"] == 48
+
+    # Switching an already-materialized work order to pure_2d updates brief.json coherently
+    wo_pure = resolve_work_order(
+        wo_p,
+        answers={"pipeline_mode": "pure_2d", "ground_y": "null"},
+    )
+    d_pure = wo_pure["deliverables"][0]
+    assert d_pure["pipeline_mode"] == "pure_2d"
+    assert d_pure["motion_backend"] == "none"
+    assert d_pure["ground_y"] is None
+
+    reloaded_pure = briefmod.load_brief(str(wo_p.parent / d_pure["brief_path"]))
+    assert reloaded_pure["pipeline_mode"] == "pure_2d"
+    assert reloaded_pure["motion_backend"] == "none"
+    assert reloaded_pure["ground_y"] is None
+
+
+def test_direct_mode_override_sentinels_rejected_and_pure_2d_coherent_before_materialization(tmp_path: Path):
+    # 1. Partial work order (still needs_clarification): pure_2d keeps motion_backend == "none" coherently
+    wo_partial_p = tmp_path / "partial" / "work_order.json"
+    compile_prompt_to_work_order(
+        "Create a 64x64 swordsman with idle and attack",
+        out_path=wo_partial_p,
+        non_interactive=False,
+    )
+    wo_partial = resolve_work_order(
+        wo_partial_p,
+        answers={"pipeline_mode": "pure_2d", "motion_backend": "blender"},
+        accept_defaults=False,
+    )
+    assert wo_partial["status"] == "needs_clarification"
+    assert wo_partial["deliverables"][0]["pipeline_mode"] == "pure_2d"
+    assert wo_partial["deliverables"][0]["motion_backend"] == "none"
+
+    # 2. Direct override sentinel values ("null", "unset", "-") for enum Stage-0 fields raise SpecError
+    wo_ready_p = tmp_path / "ready_sentinel" / "work_order.json"
+    compile_prompt_to_work_order(
+        "Create a 64x64 swordsman with idle",
+        out_path=wo_ready_p,
+        non_interactive=True,
+    )
+    for key in ("pipeline_mode", "motion_backend", "ground_policy"):
+        for sentinel in ("null", "unset", "-"):
+            with pytest.raises(SpecError):
+                resolve_work_order(wo_ready_p, answers={key: sentinel})
