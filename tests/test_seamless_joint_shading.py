@@ -1155,3 +1155,298 @@ def test_blender_continuous_limb_outward_winding_and_signed_volume():
             assert m["side_inward"] == 0, f"straight tube had inward side polygons: {m}"
         else:
             assert m["side_inward"] == 0, f"{name} tube had inward side polygons: {m}"
+
+
+def _measure_part_normal_cliffs_at_deg(
+    c_grid: np.ndarray,
+    p_grid: np.ndarray,
+    n_grid: np.ndarray,
+    part_idx: int,
+    deg: float,
+) -> int:
+    op = (c_grid >= 0) & (p_grid == part_idx)
+    cos_t = math.cos(math.radians(deg))
+    total = 0
+    same_h = op[:, :-1] & op[:, 1:]
+    if same_h.any():
+        dots_h = np.sum(n_grid[:, :-1] * n_grid[:, 1:], axis=-1)
+        total += int((same_h & (dots_h < cos_t)).sum())
+    same_v = op[:-1, :] & op[1:, :]
+    if same_v.any():
+        dots_v = np.sum(n_grid[:-1, :] * n_grid[1:, :], axis=-1)
+        total += int((same_v & (dots_v < cos_t)).sum())
+    return total
+
+
+def _camera_34_opengl_to_world(n_gl: np.ndarray, *, yaw_deg: float = 22.0, elev_deg: float = 12.0) -> np.ndarray:
+    yaw = math.radians(yaw_deg)
+    elev = math.radians(elev_deg)
+    right = np.array([math.cos(yaw), math.sin(yaw), 0.0], dtype=np.float32)
+    up = np.array([-math.sin(elev) * math.sin(yaw), math.sin(elev) * math.cos(yaw), math.cos(elev)], dtype=np.float32)
+    toward_cam = np.array(
+        [math.cos(elev) * math.sin(yaw), -math.cos(elev) * math.cos(yaw), math.sin(elev)],
+        dtype=np.float32,
+    )
+    return n_gl[..., 0:1] * right + n_gl[..., 1:2] * up + n_gl[..., 2:3] * toward_cam
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_blender_ingest_respects_joint_shading_on_blend_and_glb(tmp_path: Path):
+    import subprocess
+
+    ws = tmp_path / "ws_ingest_js"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    blend_path = ws / "sphere_box.blend"
+    glb_path = ws / "sphere_box.glb"
+    make_script = ws / "make_scene.py"
+    make_script.write_text(
+        "import bpy, sys\n"
+        "args = sys.argv[sys.argv.index('--') + 1:]\n"
+        "out_blend, out_glb = args[0], args[1]\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.9, location=(-1.25, 0.0, 1.0))\n"
+        "sph = bpy.context.active_object\n"
+        "sph.name = 'OrganicTube'\n"
+        "for p in sph.data.polygons:\n"
+        "    p.use_smooth = False\n"
+        "bpy.ops.mesh.primitive_cube_add(size=1.4, location=(1.25, 0.0, 1.0))\n"
+        "box = bpy.context.active_object\n"
+        "box.name = 'SharpBox'\n"
+        "for p in box.data.polygons:\n"
+        "    p.use_smooth = False\n"
+        "bpy.ops.wm.save_as_mainfile(filepath=out_blend)\n"
+        "bpy.ops.export_scene.gltf(filepath=out_glb, export_format='GLB', export_normals=True)\n",
+        encoding="utf-8",
+    )
+
+    bl_info = bb.detect_blender()
+    mk = subprocess.run(
+        bb.build_blender_argv(bl_info["path"], make_script, [str(blend_path), str(glb_path)]),
+        shell=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+    assert mk.returncode == 0, f"failed to build ingest fixtures: {mk.stderr}"
+    assert blend_path.is_file() and glb_path.is_file()
+
+    def _run_ingest(model_p: Path, tag: str, joint_shading: str | None = None):
+        od = ws / tag
+        kwargs = {
+            "out_dir": od,
+            "size": (128, 64),
+            "palette": "sweetie16",
+            "frames": 1,
+            "camera_view": "3/4",
+            "outline": "lineless",
+            "normal_maps": True,
+            "normal_y_convention": "opengl",
+            "workspace_root": ws,
+        }
+        if joint_shading is not None:
+            kwargs["joint_shading"] = joint_shading
+        rep = bb.ingest_blender_asset(model_p, **kwargs)
+        sp = load_spec(rep["spec"], workspace_root=str(ws))
+        fr = resolve_frames(sp)
+        cache = json.loads(Path(rep["normal_cache"]).read_text(encoding="utf-8"))
+        for rf in fr:
+            d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+            n_rgba = np.asarray(Image.open(od / cache["frames"][rf.spec.id]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+            assert verify_normal_map_parity(d_rgba, n_rgba, label=f"{tag}_{rf.spec.id}") == []
+
+        f0 = fr[0]
+        n0_rgba = np.asarray(Image.open(od / cache["frames"]["f0"]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        n0_gl = _decode_normal_rgba_array(n0_rgba, y_convention="opengl")
+        c0 = f0.grid.data
+        p0 = f0.m2_state.stack.comp_part
+        anat = sp.anatomy_spec
+        assert anat is not None
+        assert "organictube" in anat.part_to_idx and "sharpbox" in anat.part_to_idx, (
+            f"{tag}: unexpected part names {anat.part_names}"
+        )
+        sph_idx = anat.part_to_idx["organictube"]
+        box_idx = anat.part_to_idx["sharpbox"]
+        # A 12x8 UV sphere has max dihedral angle 29.45 deg (max 4-neighbor pixel delta ~36.94 deg),
+        # so gt45 is 0 mathematically on both modes; gt15/gt20/gt25 and flat-plateau count
+        # distinguish true 3D vertex-normal smoothing from 2D post-pass blurring alone.
+        sph_op = (c0 >= 0) & (p0 == sph_idx)
+        sph_zero = 0
+        sh_s = sph_op[:, :-1] & sph_op[:, 1:]
+        if sh_s.any():
+            sph_zero += int((sh_s & (np.sum(n0_gl[:, :-1] * n0_gl[:, 1:], axis=-1) > math.cos(math.radians(0.5)))).sum())
+        sv_s = sph_op[:-1, :] & sph_op[1:, :]
+        if sv_s.any():
+            sph_zero += int((sv_s & (np.sum(n0_gl[:-1, :] * n0_gl[1:, :], axis=-1) > math.cos(math.radians(0.5)))).sum())
+        sph_gt15 = _measure_part_normal_cliffs_at_deg(c0, p0, n0_gl, sph_idx, 15.0)
+        sph_gt20 = _measure_part_normal_cliffs_at_deg(c0, p0, n0_gl, sph_idx, 20.0)
+        sph_gt25 = _measure_part_normal_cliffs_at_deg(c0, p0, n0_gl, sph_idx, 25.0)
+        sph_gt45 = _measure_part_normal_cliffs(
+            np.where(p0 == sph_idx, c0, -1),
+            p0,
+            n0_gl,
+            {sph_idx},
+        )["intra_part_n_cliff_gt45"]
+
+        box_mask = (c0 >= 0) & (p0 == box_idx)
+        assert int(box_mask.sum()) >= 120, f"{tag}: SharpBox too small ({int(box_mask.sum())}px)"
+        box_world_n = _camera_34_opengl_to_world(n0_gl[box_mask])
+        box_max_axis = np.max(np.abs(box_world_n), axis=-1)
+        box_cliffs = _measure_part_normal_cliffs(
+            np.where(p0 == box_idx, c0, -1),
+            p0,
+            n0_gl,
+            {box_idx},
+        )["intra_part_n_cliff_gt45"]
+        return {
+            "n0_rgba": n0_rgba,
+            "sph_zero": sph_zero,
+            "sph_gt15": sph_gt15,
+            "sph_gt20": sph_gt20,
+            "sph_gt25": sph_gt25,
+            "sph_gt45": sph_gt45,
+            "box_cliffs": box_cliffs,
+            "box_min_axis": float(np.min(box_max_axis)),
+            "box_world_n": box_world_n,
+        }
+
+    for fmt, model_p in (("blend", blend_path), ("glb", glb_path)):
+        res_def = _run_ingest(model_p, f"{fmt}_default", joint_shading=None)
+        res_s = _run_ingest(model_p, f"{fmt}_seamless", joint_shading="seamless")
+        res_a = _run_ingest(model_p, f"{fmt}_articulated", joint_shading="articulated")
+
+        # Omitted arg defaults to "seamless"
+        assert np.array_equal(res_def["n0_rgba"], res_s["n0_rgba"]), f"{fmt}: default != seamless normals"
+
+        # Seamless substantially reduces OrganicTube normal faceting vs articulated
+        # AND removes flat polygonal facet plateaus (proving 3D normal smoothing ran, not just 2D blur).
+        assert res_a["sph_gt20"] > 0 and res_a["sph_gt25"] > 0, (
+            f"{fmt}: expected flat-shaded OrganicTube facet steps under articulated "
+            f"(gt20={res_a['sph_gt20']}, gt25={res_a['sph_gt25']})"
+        )
+        assert res_s["sph_gt45"] == 0, f"{fmt}: unexpected >45 deg normal cliff on smooth sphere ({res_s['sph_gt45']})"
+        assert res_s["sph_gt20"] < 0.45 * res_a["sph_gt20"], (
+            f"{fmt}: seamless gt20={res_s['sph_gt20']} >= 0.45 * articulated {res_a['sph_gt20']}"
+        )
+        assert res_s["sph_gt25"] < 0.45 * res_a["sph_gt25"], (
+            f"{fmt}: seamless gt25={res_s['sph_gt25']} >= 0.45 * articulated {res_a['sph_gt25']}"
+        )
+        assert res_s["sph_gt15"] <= 20, (
+            f"{fmt}: OrganicTube still faceted under seamless (gt15={res_s['sph_gt15']}, zero={res_s['sph_zero']})"
+        )
+        assert res_s["sph_zero"] < 200, (
+            f"{fmt}: OrganicTube retained flat facet plateaus under seamless (zero={res_s['sph_zero']})"
+        )
+
+        # SharpBox preserves crisp 90 deg flat face normals aligned to world axes
+        assert res_s["box_min_axis"] >= 0.96, (
+            f"{fmt}: SharpBox face normals blurred off axis (min max|n|={res_s['box_min_axis']:.4f})"
+        )
+        assert res_s["box_cliffs"] >= 10, (
+            f"{fmt}: SharpBox lost crisp 90 deg corner cliffs ({res_s['box_cliffs']})"
+        )
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_blender_ingest_smoothing_shape_keys_guard_and_shared_mesh_dedup():
+    import subprocess
+
+    bl_info = bb.detect_blender()
+    script_dir = str(Path(__file__).resolve().parents[1] / "src" / "pixelsmith" / "blender_scripts")
+    probe = (
+        "import json, sys, bmesh, bpy\n"
+        f"sys.path.insert(0, {script_dir!r})\n"
+        "import render_pixel_rig as rpr\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "scene = bpy.context.scene\n"
+        "# 1. Shape-key mesh with unwelded duplicate verts must NOT be welded\n"
+        "bpy.ops.mesh.primitive_uv_sphere_add(segments=8, ring_count=6, radius=1.0)\n"
+        "sk_obj = bpy.context.active_object\n"
+        "sk_me = sk_obj.data\n"
+        "bm = bmesh.new()\n"
+        "bm.from_mesh(sk_me)\n"
+        "bmesh.ops.split_edges(bm, edges=list(bm.edges))\n"
+        "bm.to_mesh(sk_me)\n"
+        "bm.free()\n"
+        "sk_obj.shape_key_add(name='Basis')\n"
+        "sk_def = sk_obj.shape_key_add(name='Blink')\n"
+        "sk_def.data[0].co.z += 0.2\n"
+        "verts_before = len(sk_me.vertices)\n"
+        "kb_before = [len(kb.data) for kb in sk_me.shape_keys.key_blocks]\n"
+        "rd_orig = bmesh.ops.remove_doubles\n"
+        "rd_calls = {'sk': 0, 'sh': 0}\n"
+        "def _spy_sk(*a, **kw):\n"
+        "    rd_calls['sk'] += 1\n"
+        "    return rd_orig(*a, **kw)\n"
+        "def _spy_sh(*a, **kw):\n"
+        "    rd_calls['sh'] += 1\n"
+        "    return rd_orig(*a, **kw)\n"
+        "bmesh.ops.remove_doubles = _spy_sk\n"
+        "rpr._apply_ingest_seamless_smoothing([sk_obj], 55.0)\n"
+        "verts_after = len(sk_me.vertices)\n"
+        "kb_after = [len(kb.data) for kb in sk_me.shape_keys.key_blocks]\n"
+        "blink_dz = round(float(sk_me.shape_keys.key_blocks['Blink'].data[0].co.z - sk_me.shape_keys.key_blocks['Basis'].data[0].co.z), 4)\n"
+        "# 2. Shared mesh datablock with split verts & custom_normal processed exactly once\n"
+        "bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=1.0)\n"
+        "sh_a = bpy.context.active_object\n"
+        "sh_me = sh_a.data\n"
+        "sh_b = bpy.data.objects.new('SharedB', sh_me)\n"
+        "scene.collection.objects.link(sh_b)\n"
+        "bm2 = bmesh.new()\n"
+        "bm2.from_mesh(sh_me)\n"
+        "bmesh.ops.split_edges(bm2, edges=list(bm2.edges))\n"
+        "bm2.to_mesh(sh_me)\n"
+        "bm2.free()\n"
+        "sh_me.normals_split_custom_set([(0.0, 0.0, 1.0)] * len(sh_me.loops))\n"
+        "sh_verts_split = len(sh_me.vertices)\n"
+        "has_cn_before = 'custom_normal' in sh_me.attributes\n"
+        "has_cn_prop_before = bool(sh_me.has_custom_normals)\n"
+        "bmesh.ops.remove_doubles = _spy_sh\n"
+        "rpr._apply_ingest_seamless_smoothing([sh_a, sh_b], 55.0)\n"
+        "bmesh.ops.remove_doubles = rd_orig\n"
+        "has_cn_after = 'custom_normal' in sh_me.attributes\n"
+        "has_cn_prop_after = bool(sh_me.has_custom_normals)\n"
+        "sh_verts_after = len(sh_me.vertices)\n"
+        "out = {\n"
+        "    'sk_verts_before': verts_before,\n"
+        "    'sk_verts_after': verts_after,\n"
+        "    'kb_before': kb_before,\n"
+        "    'kb_after': kb_after,\n"
+        "    'blink_dz': blink_dz,\n"
+        "    'has_cn_before': has_cn_before,\n"
+        "    'has_cn_after': has_cn_after,\n"
+        "    'has_cn_prop_before': has_cn_prop_before,\n"
+        "    'has_cn_prop_after': has_cn_prop_after,\n"
+        "    'sh_verts_split': sh_verts_split,\n"
+        "    'sh_verts_after': sh_verts_after,\n"
+        "    'rd_calls': rd_calls,\n"
+        "}\n"
+        "print('GUARD_JSON:' + json.dumps(out))\n"
+    )
+    argv = [
+        str(bl_info["path"]),
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--python-exit-code",
+        "1",
+        "--python-expr",
+        probe,
+    ]
+    res = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, f"Blender guard probe failed: {res.stderr}\n{res.stdout}"
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("GUARD_JSON:"))
+    data = json.loads(line.split("GUARD_JSON:", 1)[1])
+
+    assert data["rd_calls"] == {"sk": 0, "sh": 1}
+    assert data["sk_verts_after"] == data["sk_verts_before"]
+    assert data["kb_after"] == data["kb_before"]
+    assert abs(data["blink_dz"] - 0.2) < 1e-3
+    assert data["has_cn_before"] is True
+    assert data["has_cn_after"] is False
+    assert data["has_cn_prop_before"] is True
+    assert data["has_cn_prop_after"] is False
+    assert data["sh_verts_after"] < data["sh_verts_split"]

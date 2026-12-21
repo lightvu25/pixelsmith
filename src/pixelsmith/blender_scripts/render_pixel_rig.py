@@ -1439,6 +1439,42 @@ def _extract_ingest_anchors(
     return pts
 
 
+def _apply_ingest_seamless_smoothing(mesh_objs: Sequence[Any], angle_deg: float = 55.0) -> None:
+    """Clear custom normals, safely weld split vertices, and smooth edges below `angle_deg`.
+
+    Deduplicates shared `Mesh` datablocks by `id(obj.data)` and skips `remove_doubles` when
+    `me.shape_keys is not None` so morph targets are preserved intact.
+    """
+    angle_rad = math.radians(angle_deg)
+    seen_mesh_ids = set()
+    for obj in mesh_objs:
+        if obj.type != "MESH" or obj.data is None:
+            continue
+        me = obj.data
+        mid = id(me)
+        if mid in seen_mesh_ids:
+            continue
+        seen_mesh_ids.add(mid)
+
+        if "custom_normal" in me.attributes:
+            me.attributes.remove(me.attributes["custom_normal"])
+
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        if me.shape_keys is None:
+            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+        for f in bm.faces:
+            f.smooth = True
+        for e in bm.edges:
+            if len(e.link_faces) == 2:
+                e.smooth = e.calc_face_angle(0.0) < angle_rad
+            else:
+                e.smooth = False
+        bm.to_mesh(me)
+        bm.free()
+        me.update()
+
+
 def _run_ingest_mode(job: Dict[str, Any]) -> None:
     model_path = str(job["model_path"])
     ext = Path(model_path).suffix.lower()
@@ -1458,6 +1494,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
     ground_y = int(job["ground_y"])
     n_frames = max(1, int(job["frames"]))
     camera_view = str(job.get("camera_view", "side"))
+    joint_shading = str(job.get("joint_shading") or "seamless")
     requested_action = job.get("action")
     palette_rgb = job.get("palette_rgb") or [[40, 44, 60], [90, 130, 120], [160, 200, 150], [240, 240, 230]]
 
@@ -1567,6 +1604,9 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         scene.collection.objects.link(fill_obj)
         fill_obj.rotation_euler = (math.radians(60.0), math.radians(25.0), math.radians(140.0))
 
+    if joint_shading == "seamless":
+        _apply_ingest_seamless_smoothing(mesh_objs, 55.0)
+
     # Build a crisp fallback diffuse material sorted monotonically dark -> light by perceptual luminance
     fallback_ramp = _build_luminance_ramp(palette_rgb, stops=4)
     fallback_diff_mat = _make_diffuse_material(
@@ -1576,6 +1616,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         surface_detail=True,
         cel_bands=4,
         detail_scale=1.0,
+        joint_shading=joint_shading,
     )
     all_missing_mat = True
     for obj in mesh_objs:
@@ -1685,6 +1726,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
                 "engine": str(scene.render.engine),
                 "part_id_legend": part_id_legend,
                 "action": resolved_action_name,
+                "joint_shading": joint_shading,
             },
             indent=2,
         )

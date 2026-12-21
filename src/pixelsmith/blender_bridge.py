@@ -2818,6 +2818,7 @@ def ingest_blender_asset(
         "ground_y": eff_ground_y,
         "frames": n_frames,
         "camera_view": camera_view,
+        "joint_shading": joint_shading,
         "palette_rgb": [[int(c[0]), int(c[1]), int(c[2])] for c in pal_rgb],
     }
     diff_frames, norm_frames, pid_frames, raw_anchors, meta = _run_blender_worker_and_read_passes(
