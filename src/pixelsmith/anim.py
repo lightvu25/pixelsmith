@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from . import __version__
 from .anatomy import (
+    PART_NONE,
     AnatomyError,
     AnatomySpec,
     LockError,
@@ -42,7 +43,7 @@ from .anatomy import (
     verify_anatomy_lock,
     verify_entry_contained,
 )
-from .grid import Grid, GridError, load_grid
+from .grid import TRANSPARENT, Grid, GridError, load_grid
 from .layers import (
     apply_m2_patch,
     inherit_m2_state,
@@ -954,29 +955,97 @@ def write_sheet(frames: List[ResolvedFrame], path, columns: Optional[int]) -> Tu
     return sheet.width, sheet.height, cols
 
 
-def _resolve_frame_normal_bytes(
-    spec: AnimSpec,
-    frames: List[ResolvedFrame],
-    *,
-    columns: Optional[int],
-    y_convention: str,
-) -> Tuple[List[bytes], bytes]:
-    """Generate per-frame normal PNG bytes (hitting rig25d SHA-256 analytic cache when valid) and packed sheet PNG bytes."""
-    import hashlib
-    from .anatomy import is_symlink_or_junction
-    from .normal_map import (
-        normalize_y_convention,
-        pack_normal_sheet,
-        resolve_frame_normal_masks,
-        synthesize_normal_map_2d,
-        verify_normal_map_parity,
-    )
+def _is_m2_vfx_layer(ld: Any, lspec: Any) -> bool:
+    """Return True if visible M2 layer `ld` is an ephemeral VFX layer (excluding `detail_overlay`)."""
+    from .ground import is_detail_overlay_layer
 
-    conv = normalize_y_convention(y_convention)
-    spec_dir_res = spec.dir.resolve(strict=False)
-    cache_frames: Dict[str, Any] = {}
+    if is_detail_overlay_layer(ld.id):
+        return False
+    if ld.id in ("vfx_back", "vfx_front"):
+        return True
+    anat = lspec.anatomy_spec
+    segs = [s for s in lspec.segments.values() if s.layer == ld.id]
+    if segs and all(s.ephemeral_vfx or anat.parts[s.part].ephemeral_vfx for s in segs):
+        return True
+    low = str(ld.id).lower()
+    return ("vfx" in low) or ("smear" in low)
+
+
+def _classify_m2_layers(
+    lspec: Any,
+) -> Tuple[List[Any], List[Any], Optional[Any], List[Any], List[Any]]:
+    """Classify visible M2 layers in ascending `z` into `(vfx_back, body, detail_overlay, vfx_front, mid_non_body)`."""
+    from .ground import is_detail_overlay_layer
+
+    vis_asc = [ld for ld in lspec.layers if ld.visible]
+    body_layers: List[Any] = []
+    detail_ld: Optional[Any] = None
+    vfx_layers: List[Any] = []
+    for ld in vis_asc:
+        if is_detail_overlay_layer(ld.id):
+            detail_ld = ld
+        elif _is_m2_vfx_layer(ld, lspec):
+            vfx_layers.append(ld)
+        else:
+            body_layers.append(ld)
+
+    if body_layers:
+        min_body_z = min(ld.z for ld in body_layers)
+        max_body_z = max(ld.z for ld in body_layers)
+        vfx_back_layers = [ld for ld in vfx_layers if ld.z < min_body_z]
+        vfx_front_layers = [ld for ld in vfx_layers if ld.z > max_body_z]
+        mid_non_body = [ld for ld in vfx_layers if min_body_z < ld.z < max_body_z]
+        if detail_ld is not None and min_body_z < detail_ld.z < max_body_z:
+            mid_non_body.append(detail_ld)
+            mid_non_body.sort(key=lambda l: l.z)
+    else:
+        vfx_back_layers = []
+        vfx_front_layers = list(vfx_layers)
+        mid_non_body = []
+    return vfx_back_layers, body_layers, detail_ld, vfx_front_layers, mid_non_body
+
+
+def compute_m2_body_composite(
+    spec: AnimSpec,
+    rf: ResolvedFrame,
+) -> Tuple[np.ndarray, Optional[np.ndarray]]:
+    """Return `(body_color_int16, body_part_int16)` composited strictly from non-VFX body layers
+    (excluding `ephemeral_vfx` layers and `detail_overlay`).
+    """
+    m2 = getattr(rf, "m2_state", None)
+    lspec = getattr(spec, "layers_spec", None)
+    h, w = rf.grid.height, rf.grid.width
+    if m2 is not None and lspec is not None:
+        _vb, body_layers, _det, _vf, _mid = _classify_m2_layers(lspec)
+        body_c = np.full((h, w), TRANSPARENT, dtype=np.int16)
+        body_p = np.full((h, w), PART_NONE, dtype=np.int16)
+        for ld in body_layers:
+            c_arr = m2.layer_colors[ld.id]
+            p_arr = m2.layer_parts[ld.id]
+            op = c_arr >= 0
+            if op.any():
+                body_c[op] = c_arr[op]
+                body_p[op] = p_arr[op]
+        return body_c, body_p
+
+    from .vfx_ops import extract_non_vfx_grid
+
+    nv = extract_non_vfx_grid(rf, spec)
+    m1 = getattr(rf, "m1_state", None)
+    if m1 is not None:
+        bp = np.where(nv.data >= 0, m1.part_grid, PART_NONE).astype(np.int16)
+        return nv.data.copy(), bp
+    return nv.data.copy(), None
+
+
+def _load_normal_cache_frames(spec: AnimSpec, conv: str) -> Dict[str, Any]:
+    """Load validated `normals/normal_cache.json` frames map if contained and convention matches."""
     cache_path = spec.dir / "normals" / "normal_cache.json"
-    if cache_path.is_file() and not is_symlink_or_junction(cache_path) and not is_symlink_or_junction(cache_path.parent):
+    if (
+        cache_path.is_file()
+        and not is_symlink_or_junction(cache_path)
+        and not is_symlink_or_junction(cache_path.parent)
+    ):
         try:
             cache_obj = json.loads(cache_path.read_text(encoding="utf-8"))
             if (
@@ -985,59 +1054,319 @@ def _resolve_frame_normal_bytes(
                 and str(cache_obj.get("y_convention", "")).lower() == conv
                 and isinstance(cache_obj.get("frames"), dict)
             ):
-                cache_frames = cache_obj["frames"]
+                return cache_obj["frames"]
         except (OSError, json.JSONDecodeError):
-            cache_frames = {}
+            return {}
+    return {}
+
+
+def _load_contained_normal_png(
+    spec: AnimSpec,
+    spec_dir_res: Path,
+    rel_png: Any,
+    expected_diffuse_rgba: np.ndarray,
+    label: str,
+) -> Optional[Tuple[bytes, np.ndarray]]:
+    """Containment-checked, symlink-free normal PNG load with fail-closed alpha/Z/transparent parity."""
+    from . import normal_map as _nm
+
+    if not isinstance(rel_png, str):
+        return None
+    try:
+        cand_p = resolve_contained_file(
+            spec.dir,
+            rel_png,
+            spec_dir_res,
+            spec_dir_res,
+            max_leading_up=0,
+            err_cls=SpecError,
+        )
+    except SpecError:
+        return None
+    if not cand_p.is_file():
+        return None
+    try:
+        raw_nb = cand_p.read_bytes()
+        with Image.open(io.BytesIO(raw_nb)) as nim:
+            n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
+        par_findings = _nm.verify_normal_map_parity(expected_diffuse_rgba, n_rgba, label=label)
+        if not par_findings:
+            return raw_nb, n_rgba
+    except Exception:
+        return None
+    return None
+
+
+def _resolve_single_frame_normal(
+    spec: AnimSpec,
+    rf: ResolvedFrame,
+    *,
+    conv: str,
+    cache_frames: Dict[str, Any],
+    spec_dir_res: Path,
+    body_only: bool = False,
+) -> Tuple[bytes, np.ndarray]:
+    """Resolve one frame's `(png_bytes, rgba_uint8)` using Pass-1/Pass-2 body-keyed cache reconciliation or 2D EDT."""
+    import hashlib
+    from . import normal_map as _nm
+    from .ground import is_detail_overlay_layer
+
+    fid = rf.spec.id
+    c_entry = cache_frames.get(fid)
+    m2 = getattr(rf, "m2_state", None)
+    lspec = getattr(spec, "layers_spec", None)
+
+    if body_only:
+        body_c, body_p = compute_m2_body_composite(spec, rf)
+        h, w = body_c.shape
+        body_op = body_c >= 0
+        detail_ld: Optional[Any] = None
+        det_c: Optional[np.ndarray] = None
+        det_p: Optional[np.ndarray] = None
+        det_op = np.zeros((h, w), dtype=bool)
+        detail_below_body = False
+        detail_mid_body = False
+        if m2 is not None and lspec is not None:
+            _vb, body_layers, detail_ld, _vf, _mid = _classify_m2_layers(lspec)
+            if detail_ld is not None:
+                det_c = m2.layer_colors[detail_ld.id]
+                det_p = m2.layer_parts.get(detail_ld.id)
+                det_op = det_c >= 0
+                if body_layers:
+                    min_bz = min(ld.z for ld in body_layers)
+                    max_bz = max(ld.z for ld in body_layers)
+                    detail_below_body = detail_ld.z < min_bz
+                    detail_mid_body = min_bz < detail_ld.z < max_bz
+
+        has_det = bool(det_c is not None and det_op.any())
+        if has_det and det_c is not None:
+            body_plus_det_c = np.where(body_op, body_c, det_c) if detail_below_body else np.where(det_op, det_c, body_c)
+        else:
+            body_plus_det_c = body_c
+
+        loaded_body: Optional[Tuple[bytes, np.ndarray]] = None
+        if m2 is not None and lspec is not None and isinstance(c_entry, dict) and not (has_det and detail_mid_body):
+            body_sha = hashlib.sha256(np.ascontiguousarray(body_c, dtype=np.int16).tobytes()).hexdigest()
+            body_diff_rgba = np.asarray(Grid(body_c, rf.grid.palette).to_image(1).convert("RGBA"), dtype=np.uint8)
+            if c_entry.get("body_sha256") == body_sha and isinstance(c_entry.get("body_normal_png"), str):
+                loaded_body = _load_contained_normal_png(
+                    spec, spec_dir_res, c_entry["body_normal_png"], body_diff_rgba, f"{fid}_body_normal"
+                )
+            elif (
+                "body_sha256" not in c_entry
+                and c_entry.get("sha256") == body_sha
+                and isinstance(c_entry.get("normal_png"), str)
+            ):
+                loaded_body = _load_contained_normal_png(
+                    spec, spec_dir_res, c_entry["normal_png"], body_diff_rgba, f"{fid}_body_normal"
+                )
+
+        if loaded_body is not None:
+            raw_body_nb, body_norm_rgba = loaded_body
+            if not has_det:
+                return raw_body_nb, body_norm_rgba
+            assert det_c is not None
+            comp_norm = np.empty((h, w, 4), dtype=np.uint8)
+            comp_norm[...] = _nm.TRANSPARENT_NORMAL_RGBA
+            det_norm = _nm.synthesize_normal_map_2d(
+                Grid(det_c, rf.grid.palette),
+                part_grid=det_p,
+                vfx_mask=None,
+                y_convention=conv,
+            )
+            if detail_below_body:
+                comp_norm[det_op] = det_norm[det_op]
+                if body_op.any():
+                    comp_norm[body_op] = body_norm_rgba[body_op]
+            else:
+                if body_op.any():
+                    comp_norm[body_op] = body_norm_rgba[body_op]
+                comp_norm[det_op] = det_norm[det_op]
+            bpd_rgba = np.asarray(Grid(body_plus_det_c, rf.grid.palette).to_image(1).convert("RGBA"), dtype=np.uint8)
+            if not _nm.verify_normal_map_parity(bpd_rgba, comp_norm, label=f"{fid}_body_normal"):
+                return png_bytes(Image.fromarray(comp_norm, mode="RGBA")), comp_norm
+
+        # Fallback: 2D EDT synthesis on body (+ detail_overlay if non-empty)
+        comp_norm = np.empty((h, w, 4), dtype=np.uint8)
+        comp_norm[...] = _nm.TRANSPARENT_NORMAL_RGBA
+        body_norm_2d: Optional[np.ndarray] = None
+        if body_op.any():
+            body_norm_2d = _nm.synthesize_normal_map_2d(
+                Grid(body_c, rf.grid.palette),
+                part_grid=body_p,
+                vfx_mask=None,
+                y_convention=conv,
+            )
+        if has_det and det_c is not None:
+            det_norm = _nm.synthesize_normal_map_2d(
+                Grid(det_c, rf.grid.palette),
+                part_grid=det_p,
+                vfx_mask=None,
+                y_convention=conv,
+            )
+            if detail_below_body:
+                comp_norm[det_op] = det_norm[det_op]
+                if body_norm_2d is not None:
+                    comp_norm[body_op] = body_norm_2d[body_op]
+            else:
+                if body_norm_2d is not None:
+                    comp_norm[body_op] = body_norm_2d[body_op]
+                comp_norm[det_op] = det_norm[det_op]
+        elif body_norm_2d is not None:
+            comp_norm = body_norm_2d
+        return png_bytes(Image.fromarray(comp_norm, mode="RGBA")), comp_norm
+
+    # Full-frame normal resolution
+    # 1. Fast path: exact composite SHA-256 hit (100% legacy compatible)
+    frame_sha = hashlib.sha256(np.ascontiguousarray(rf.grid.data, dtype=np.int16).tobytes()).hexdigest()
+    d_rgba_full: Optional[np.ndarray] = None
+    if (
+        isinstance(c_entry, dict)
+        and c_entry.get("sha256") == frame_sha
+        and isinstance(c_entry.get("normal_png"), str)
+    ):
+        d_rgba_full = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        loaded_full = _load_contained_normal_png(
+            spec, spec_dir_res, c_entry["normal_png"], d_rgba_full, f"{fid}_normal"
+        )
+        if loaded_full is not None:
+            return loaded_full
+
+    # 2. Body-keyed Pass-1/Pass-2 reconciliation path (M2 with cached body_sha256 & body_normal_png)
+    if (
+        m2 is not None
+        and lspec is not None
+        and isinstance(c_entry, dict)
+        and isinstance(c_entry.get("body_sha256"), str)
+        and isinstance(c_entry.get("body_normal_png"), str)
+    ):
+        vfx_back_layers, body_layers, detail_ld, vfx_front_layers, mid_non_body = _classify_m2_layers(lspec)
+        if body_layers and not mid_non_body:
+            body_c, _body_p = compute_m2_body_composite(spec, rf)
+            body_sha = hashlib.sha256(np.ascontiguousarray(body_c, dtype=np.int16).tobytes()).hexdigest()
+            if body_sha == c_entry["body_sha256"]:
+                body_diff_rgba = np.asarray(Grid(body_c, rf.grid.palette).to_image(1).convert("RGBA"), dtype=np.uint8)
+                loaded_body = _load_contained_normal_png(
+                    spec, spec_dir_res, c_entry["body_normal_png"], body_diff_rgba, f"{fid}_body_normal"
+                )
+                if loaded_body is not None:
+                    _raw_body_nb, body_norm_rgba = loaded_body
+                    h, w = body_c.shape
+                    comp_norm = np.empty((h, w, 4), dtype=np.uint8)
+                    comp_norm[...] = _nm.TRANSPARENT_NORMAL_RGBA
+
+                    min_body_z = min(ld.z for ld in body_layers)
+                    max_body_z = max(ld.z for ld in body_layers)
+                    below_layers = list(vfx_back_layers)
+                    above_layers = list(vfx_front_layers)
+                    if detail_ld is not None:
+                        if detail_ld.z < min_body_z:
+                            below_layers.append(detail_ld)
+                            below_layers.sort(key=lambda l: l.z)
+                        elif detail_ld.z > max_body_z:
+                            above_layers.append(detail_ld)
+                            above_layers.sort(key=lambda l: l.z)
+
+                    def _stamp_overlay_layer(ld: Any) -> None:
+                        c_l = m2.layer_colors[ld.id]
+                        op_l = c_l >= 0
+                        if not op_l.any():
+                            return
+                        if is_detail_overlay_layer(ld.id):
+                            det_norm = _nm.synthesize_normal_map_2d(
+                                Grid(c_l, rf.grid.palette),
+                                part_grid=m2.layer_parts.get(ld.id),
+                                vfx_mask=None,
+                                y_convention=conv,
+                            )
+                            comp_norm[op_l] = det_norm[op_l]
+                        else:
+                            comp_norm[op_l] = _nm.FLAT_NORMAL_RGBA
+
+                    for ld in below_layers:
+                        _stamp_overlay_layer(ld)
+                    body_op = body_c >= 0
+                    if body_op.any():
+                        comp_norm[body_op] = body_norm_rgba[body_op]
+                    for ld in above_layers:
+                        _stamp_overlay_layer(ld)
+
+                    if d_rgba_full is None:
+                        d_rgba_full = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+                    if not _nm.verify_normal_map_parity(d_rgba_full, comp_norm, label=f"{fid}_normal"):
+                        return png_bytes(Image.fromarray(comp_norm, mode="RGBA")), comp_norm
+
+    # 3. Fallback: 2D EDT synthesis with Condition C2a top-layer detail_overlay masking
+    part_g, vfx_m = _nm.resolve_frame_normal_masks(spec, rf)
+    n_rgba = _nm.synthesize_normal_map_2d(
+        rf.grid,
+        part_grid=part_g,
+        vfx_mask=vfx_m,
+        y_convention=conv,
+    )
+    return png_bytes(Image.fromarray(n_rgba, mode="RGBA")), n_rgba
+
+
+def _resolve_frame_normal_bytes(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    *,
+    columns: Optional[int] = None,
+    y_convention: str = "opengl",
+) -> Tuple[List[bytes], bytes]:
+    """Generate per-frame normal PNG bytes (hitting Pass-1 SHA-256 or body-keyed cache when valid) and packed sheet PNG bytes."""
+    from .normal_map import normalize_y_convention, pack_normal_sheet
+
+    conv = normalize_y_convention(y_convention)
+    spec_dir_res = spec.dir.resolve(strict=False)
+    cache_frames = _load_normal_cache_frames(spec, conv)
 
     frame_norm_bytes: List[bytes] = []
     frame_norm_arrays: List[np.ndarray] = []
     for rf in frames:
-        fid = rf.spec.id
-        data = rf.grid.data
-        frame_sha = hashlib.sha256(np.ascontiguousarray(data, dtype=np.int16).tobytes()).hexdigest()
+        nb, n_rgba = _resolve_single_frame_normal(
+            spec,
+            rf,
+            conv=conv,
+            cache_frames=cache_frames,
+            spec_dir_res=spec_dir_res,
+            body_only=False,
+        )
+        frame_norm_bytes.append(nb)
+        frame_norm_arrays.append(n_rgba)
 
-        used_cache = False
-        c_entry = cache_frames.get(fid)
-        if (
-            isinstance(c_entry, dict)
-            and c_entry.get("sha256") == frame_sha
-            and isinstance(c_entry.get("normal_png"), str)
-        ):
-            try:
-                cand_p = resolve_contained_file(
-                    spec.dir,
-                    c_entry["normal_png"],
-                    spec_dir_res,
-                    spec_dir_res,
-                    max_leading_up=0,
-                    err_cls=SpecError,
-                )
-            except SpecError:
-                cand_p = None
-            if cand_p is not None and cand_p.is_file():
-                try:
-                    raw_nb = cand_p.read_bytes()
-                    with Image.open(io.BytesIO(raw_nb)) as nim:
-                        n_rgba = np.array(nim.convert("RGBA"), dtype=np.uint8)
-                    d_rgba = np.array(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
-                    par_findings = verify_normal_map_parity(d_rgba, n_rgba, label=f"{fid}_normal")
-                    if not par_findings:
-                        frame_norm_bytes.append(raw_nb)
-                        frame_norm_arrays.append(n_rgba)
-                        used_cache = True
-                except Exception:
-                    used_cache = False
+    cols = columns or len(frames)
+    sheet_png_bytes, _sheet_dims = pack_normal_sheet(frame_norm_arrays, columns=cols)
+    return frame_norm_bytes, sheet_png_bytes
 
-        if not used_cache:
-            part_g, vfx_m = resolve_frame_normal_masks(spec, rf)
-            n_rgba = synthesize_normal_map_2d(
-                rf.grid,
-                part_grid=part_g,
-                vfx_mask=vfx_m,
-                y_convention=conv,
-            )
-            frame_norm_bytes.append(png_bytes(Image.fromarray(n_rgba, mode="RGBA")))
-            frame_norm_arrays.append(n_rgba)
+
+def _resolve_body_only_normal_bytes(
+    spec: AnimSpec,
+    frames: List[ResolvedFrame],
+    *,
+    columns: Optional[int] = None,
+    y_convention: str = "opengl",
+) -> Tuple[List[bytes], bytes]:
+    """Generate per-frame body-only normal PNG bytes (body + detail_overlay only, VFX transparent) and packed sheet PNG bytes."""
+    from .normal_map import normalize_y_convention, pack_normal_sheet
+
+    conv = normalize_y_convention(y_convention)
+    spec_dir_res = spec.dir.resolve(strict=False)
+    cache_frames = _load_normal_cache_frames(spec, conv)
+
+    frame_norm_bytes: List[bytes] = []
+    frame_norm_arrays: List[np.ndarray] = []
+    for rf in frames:
+        nb, n_rgba = _resolve_single_frame_normal(
+            spec,
+            rf,
+            conv=conv,
+            cache_frames=cache_frames,
+            spec_dir_res=spec_dir_res,
+            body_only=True,
+        )
+        frame_norm_bytes.append(nb)
+        frame_norm_arrays.append(n_rgba)
 
     cols = columns or len(frames)
     sheet_png_bytes, _sheet_dims = pack_normal_sheet(frame_norm_arrays, columns=cols)

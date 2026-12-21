@@ -307,7 +307,12 @@ def synthesize_normal_map_2d(
 
 
 def resolve_frame_normal_masks(spec: Any, rf: Any) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-    """Return `(part_grid, vfx_mask)` for a `ResolvedFrame` covering part/segment `ephemeral_vfx` and `LINEAGE_VFX_SMEAR`."""
+    """Return `(part_grid, vfx_mask)` for a `ResolvedFrame` covering part/segment `ephemeral_vfx` and `LINEAGE_VFX_SMEAR`.
+
+    Excludes `detail_overlay` strictly by top visible layer (`top_layer_idx != det_lidx`)
+    so unoccluded `detail_overlay` receives 2D EDT surface relief while `vfx_front` pixels
+    overlapping `detail_overlay` retain flat `(128, 128, 255, 255)` VFX normals.
+    """
     from .vfx_ops import ephemeral_vfx_mask
 
     part_g: Optional[np.ndarray] = None
@@ -316,6 +321,11 @@ def resolve_frame_normal_masks(spec: Any, rf: Any) -> Tuple[Optional[np.ndarray]
     elif getattr(rf, "m1_state", None) is not None:
         part_g = rf.m1_state.part_grid
     vfx_m = ephemeral_vfx_mask(rf, spec)
+    if getattr(rf, "m2_state", None) is not None and getattr(spec, "layers_spec", None) is not None:
+        lspec = spec.layers_spec
+        if "detail_overlay" in lspec.layers_by_id:
+            det_lidx = [i for i, ld in enumerate(lspec.layers) if ld.id == "detail_overlay"][0]
+            vfx_m = vfx_m & (rf.m2_state.stack.top_layer_idx != det_lidx)
     return part_g, (vfx_m if vfx_m.any() else None)
 
 

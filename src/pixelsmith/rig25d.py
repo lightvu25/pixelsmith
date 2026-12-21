@@ -3722,7 +3722,7 @@ def draft_rig25d_animation(
 
     normal_cache_p: Optional[Path] = None
     if normal_maps:
-        from .anim import load_spec, resolve_frames
+        from .anim import compute_m2_body_composite, load_spec, resolve_frames
 
         spec_loaded = load_spec(str(spec_p), workspace_root=str(w_root))
         resolved_frames = resolve_frames(spec_loaded)
@@ -3732,7 +3732,8 @@ def draft_rig25d_animation(
         for k, rf in enumerate(resolved_frames):
             fid = rf.spec.id
             op = rf.grid.data >= 0
-            n_xyz = rendered[k]["composite_normal"].copy()
+            n_xyz_body = rendered[k]["composite_normal"]
+            n_xyz = n_xyz_body.copy()
             # Ephemeral VFX pixels always face viewer (0, 0, 1)
             if rf.m2_state is not None and "vfx" in rf.m2_state.layer_colors:
                 vm = rf.m2_state.layer_colors["vfx"] >= 0
@@ -3744,7 +3745,21 @@ def draft_rig25d_animation(
             rel_norm = f"normals/{fid}_normal.png"
             Image.fromarray(norm_rgba, mode="RGBA").save(out_p / rel_norm, format="PNG")
             frame_sha = hashlib.sha256(np.ascontiguousarray(rf.grid.data, dtype=np.int16).tobytes()).hexdigest()
-            cache_frames[fid] = {"sha256": frame_sha, "normal_png": rel_norm}
+
+            body_grid_data, _ = compute_m2_body_composite(spec_loaded, rf)
+            body_sha256 = hashlib.sha256(
+                np.ascontiguousarray(body_grid_data, dtype=np.int16).tobytes()
+            ).hexdigest()
+            body_norm_rgba = encode_normal_rgba(n_xyz_body, body_grid_data >= 0, y_convention=norm_conv)
+            rel_body_norm = f"normals/{fid}_body_normal.png"
+            Image.fromarray(body_norm_rgba, mode="RGBA").save(out_p / rel_body_norm, format="PNG")
+
+            cache_frames[fid] = {
+                "sha256": frame_sha,
+                "normal_png": rel_norm,
+                "body_sha256": body_sha256,
+                "body_normal_png": rel_body_norm,
+            }
         normal_cache_p = norm_dir / "normal_cache.json"
         normal_cache_p.write_text(
             json.dumps(
