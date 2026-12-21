@@ -1061,3 +1061,97 @@ def test_blender_draft_rig_extreme_fold_and_rigid_attachment_stay_clean(tmp_path
     assert int(blade_m.sum()) >= 12, f"bright blade pixels missing: {int(blade_m.sum())}"
     assert int(arm_m.sum()) >= 10, f"arm pixels missing on hand_r: {int(arm_m.sum())}"
     assert float(pal_lum[brightest_idx]) - float(pal_lum[c0[arm_m]].mean()) >= 15.0
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_blender_continuous_limb_outward_winding_and_signed_volume():
+    import subprocess
+    import sys
+
+    bl_info = bb.detect_blender()
+    script_dir = str(Path(__file__).resolve().parents[1] / "src" / "pixelsmith" / "blender_scripts")
+    probe = (
+        "import json, math, sys\n"
+        f"sys.path.insert(0, {script_dir!r})\n"
+        "import bpy\n"
+        "from mathutils import Vector\n"
+        "import render_pixel_rig as rpr\n"
+        "bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "scene = bpy.context.scene\n"
+        "cases = [\n"
+        "    ('straight', (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)),\n"
+        "    ('bend90', (0.0, 0.0, 2.0), (0.0, 0.0, 1.0), (1.0, 0.0, 1.0)),\n"
+        "    ('fold175', (0.0, 0.0, 2.0), (0.0, 0.0, 0.0), (0.174, 0.0, 1.985)),\n"
+        "]\n"
+        "out = {}\n"
+        "segs = 12\n"
+        "for name, po, pe, pt in cases:\n"
+        "    obj = rpr._build_continuous_limb_mesh(scene, f'limb_{name}', segs=segs)\n"
+        "    p_o, p_e, p_t = Vector(po), Vector(pe), Vector(pt)\n"
+        "    rpr._update_continuous_limb_mesh_vertices(obj, p_o, p_e, p_t, 0.22, 0.18, 0.15)\n"
+        "    mesh = obj.data\n"
+        "    verts = mesh.vertices\n"
+        "    vol = 0.0\n"
+        "    for poly in mesh.polygons:\n"
+        "        vs = [verts[i].co for i in poly.vertices]\n"
+        "        for k in range(1, len(vs) - 1):\n"
+        "            vol += vs[0].dot(vs[k].cross(vs[k + 1])) / 6.0\n"
+        "    n_rings = len(rpr._CONTINUOUS_LIMB_RING_VS)\n"
+        "    ring_cs = [sum((verts[1 + ri * segs + j].co for j in range(segs)), Vector()) / float(segs) for ri in range(n_rings)]\n"
+        "    t1 = (p_e - p_o).normalized()\n"
+        "    t2 = (p_t - p_e).normalized()\n"
+        "    side_inward = 0\n"
+        "    side_total = 0\n"
+        "    cap0_dots = []\n"
+        "    cap1_dots = []\n"
+        "    for poly in mesh.polygons:\n"
+        "        c = poly.center\n"
+        "        n = poly.normal\n"
+        "        if len(poly.vertices) == 4:\n"
+        "            ri = (min(poly.vertices) - 1) // segs\n"
+        "            a, b = ring_cs[ri], ring_cs[ri + 1]\n"
+        "            ab = b - a\n"
+        "            u = max(0.0, min(1.0, (c - a).dot(ab) / max(1e-8, ab.length_squared)))\n"
+        "            best_r = c - (a + ab * u)\n"
+        "            if best_r.length > 1e-5:\n"
+        "                side_total += 1\n"
+        "                if n.dot(best_r) <= 0.0:\n"
+        "                    side_inward += 1\n"
+        "        elif 0 in poly.vertices:\n"
+        "            cap0_dots.append(float(n.dot(-t1)))\n"
+        "        else:\n"
+        "            cap1_dots.append(float(n.dot(t2)))\n"
+        "    out[name] = {\n"
+        "        'vol': round(float(vol), 6),\n"
+        "        'side_total': side_total,\n"
+        "        'side_inward': side_inward,\n"
+        "        'cap0_min_dot': round(min(cap0_dots), 4),\n"
+        "        'cap1_min_dot': round(min(cap1_dots), 4),\n"
+        "    }\n"
+        "print('WINDING_JSON:' + json.dumps(out))\n"
+    )
+    argv = [
+        str(bl_info["path"]),
+        "--background",
+        "--factory-startup",
+        "--disable-autoexec",
+        "--python-exit-code",
+        "1",
+        "--python-expr",
+        probe,
+    ]
+    res = subprocess.run(argv, shell=False, capture_output=True, text=True, timeout=60)
+    assert res.returncode == 0, f"Blender probe failed: {res.stderr}"
+    line = next(ln for ln in res.stdout.splitlines() if ln.startswith("WINDING_JSON:"))
+    data = json.loads(line.split("WINDING_JSON:", 1)[1])
+
+    for name in ("straight", "bend90", "fold175"):
+        m = data[name]
+        assert m["vol"] > 0.0, f"{name} inverted signed volume: {m}"
+        assert m["side_total"] >= 80
+        assert m["cap0_min_dot"] > 0.5, f"{name} origin cap points inward: {m}"
+        assert m["cap1_min_dot"] > 0.5, f"{name} tip cap points inward: {m}"
+        if name == "straight":
+            assert m["side_inward"] == 0, f"straight tube had inward side polygons: {m}"
+        else:
+            assert m["side_inward"] == 0, f"{name} tube had inward side polygons: {m}"

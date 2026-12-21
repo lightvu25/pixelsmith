@@ -810,7 +810,8 @@ def _update_continuous_limb_mesh_vertices(
     y_axis = Vector((0.0, 1.0, 0.0))
     ref = y_axis if abs(t1.dot(y_axis)) < 0.9 else Vector((1.0, 0.0, 0.0))
     n1 = (ref - t1 * t1.dot(ref)).normalized()
-    b1 = t1.cross(n1).normalized()
+    # Keep (n1, b1, -t1) right-handed (det = +1) to match _build_continuous_limb_mesh's (X, Y, +Z) winding.
+    b1 = n1.cross(t1).normalized()
 
     dot12 = max(-1.0, min(1.0, t1.dot(t2)))
     bend_ang = math.acos(dot12)
@@ -837,31 +838,54 @@ def _update_continuous_limb_mesh_vertices(
     n2 = (q_full @ n1).normalized()
     b2 = (q_full @ b1).normalized()
 
-    off1 = min(0.20 * l1, 0.45 * r_mid)
-    off2 = min(0.20 * l2, 0.45 * r_mid)
+    # Place bend shoulder rings strictly clear of Ring 5's inner corner along -t1 / +t2
+    # so elbow rings never cross or invert even on 90..180 deg bends.
+    sin_h = math.sin(0.5 * bend_ang)
+    off1 = min(0.32 * l1, r_mid * sin_h * miter + 0.08 * r_mid)
+    off2 = min(0.32 * l2, r_mid * sin_h * miter + 0.08 * r_mid)
+    if sin_h > 1e-4:
+        max_safe_miter = max(0.05, min(off1, off2) * 0.92 / max(1e-5, r_mid * sin_h))
+        miter = min(miter, max_safe_miter)
+
+    t_mid = (q_half @ t1).normalized()
+    bend_in = (axis.cross(t_mid).normalized() if bend_ang > 1e-4 else Vector((0.0, 0.0, 0.0)))
+
+    s3 = min(0.72, max(0.45, 1.0 - off1 / max(1e-5, l1) - 0.06))
+    s2 = min(0.35, 0.5 * s3)
+    s7 = max(0.38, min(0.55, off2 / max(1e-5, l2) + 0.06))
+    s8 = max(0.78, min(0.92, s7 + 0.5 * (1.0 - s7)))
+    r2 = (1.0 - s2) * r_up + s2 * r_mid
+    r3 = (1.0 - s3) * r_up + s3 * r_mid
+    r7 = (1.0 - s7) * r_mid + s7 * r_tip
+    r8 = (1.0 - s8) * r_mid + s8 * r_tip
+
     do_flare = bool(is_foot) and arch != "slime_blob"
     ring_specs = (
-        (p_o - t1 * (0.40 * r_up), n1, b1, 0.70 * r_up, 0.70 * r_up, 0.0),
-        (p_o, n1, b1, r_up, r_up, 0.0),
-        (p_o + 0.35 * (p_e - p_o), n1, b1, 0.65 * r_up + 0.35 * r_mid, 0.65 * r_up + 0.35 * r_mid, 0.0),
-        (p_o + 0.72 * (p_e - p_o), n1, b1, 0.28 * r_up + 0.72 * r_mid, 0.28 * r_up + 0.72 * r_mid, 0.0),
-        (p_e - t1 * off1, n1, b1, r_mid * 1.02, r_mid * 1.02, 0.0),
-        (p_e, n_mid, b_mid, r_mid * miter, r_mid * 1.02, 0.0),
-        (p_e + t2 * off2, n2, b2, r_mid * 1.02, r_mid * 1.02, 0.0),
-        (p_e + 0.38 * (p_t - p_e), n2, b2, 0.62 * r_mid + 0.38 * r_tip, 0.62 * r_mid + 0.38 * r_tip, 0.0),
-        (p_e + 0.78 * (p_t - p_e), n2, b2, 0.22 * r_mid + 0.78 * r_tip, 0.22 * r_mid + 0.78 * r_tip, 0.0),
-        (p_t, n2, b2, r_tip * (1.12 if do_flare else 1.0), r_tip, 0.28 * r_tip if do_flare else 0.0),
-        (p_t + t2 * (0.38 * r_tip), n2, b2, 0.70 * r_tip, 0.70 * r_tip, 0.14 * r_tip if do_flare else 0.0),
+        (p_o - t1 * (0.40 * r_up), n1, b1, 0.70 * r_up, 0.70 * r_up, 0.0, False),
+        (p_o, n1, b1, r_up, r_up, 0.0, False),
+        (p_o + s2 * (p_e - p_o), n1, b1, r2, r2, 0.0, False),
+        (p_o + s3 * (p_e - p_o), n1, b1, r3, r3, 0.0, False),
+        (p_e - t1 * off1, n1, b1, r_mid * 1.02, r_mid * 1.02, 0.0, False),
+        (p_e, n_mid, b_mid, r_mid * 1.02, r_mid * 1.02, 0.0, True),
+        (p_e + t2 * off2, n2, b2, r_mid * 1.02, r_mid * 1.02, 0.0, False),
+        (p_e + s7 * (p_t - p_e), n2, b2, r7, r7, 0.0, False),
+        (p_e + s8 * (p_t - p_e), n2, b2, r8, r8, 0.0, False),
+        (p_t, n2, b2, r_tip * (1.12 if do_flare else 1.0), r_tip, 0.28 * r_tip if do_flare else 0.0, False),
+        (p_t + t2 * (0.38 * r_tip), n2, b2, 0.70 * r_tip, 0.70 * r_tip, 0.14 * r_tip if do_flare else 0.0, False),
     )
 
     verts = mesh_obj.data.vertices
     verts[0].co = p_o - t1 * (0.72 * r_up)
     idx = 1
     cos_sin = [(math.cos(2.0 * math.pi * j / segs), math.sin(2.0 * math.pi * j / segs)) for j in range(segs)]
-    for ctr, rn, rb, rr_n, rr_b, fx in ring_specs:
+    for ctr, rn, rb, rr_n, rr_b, fx, apply_miter in ring_specs:
         off_x = Vector((fx, 0.0, 0.0)) if fx else Vector((0.0, 0.0, 0.0))
         for ca, sa in cos_sin:
-            verts[idx].co = ctr + off_x + rn * (ca * rr_n) + rb * (sa * rr_b)
+            radial = rn * (ca * rr_n) + rb * (sa * rr_b)
+            if apply_miter and bend_ang > 1e-4:
+                # Stretch strictly along the bend-plane axis (never inflating depth Y).
+                radial = radial + bend_in * (radial.dot(bend_in) * (miter - 1.0))
+            verts[idx].co = ctr + off_x + radial
             idx += 1
     verts[idx].co = p_t + t2 * (0.70 * r_tip) + (Vector((0.08 * r_tip, 0.0, 0.0)) if do_flare else Vector((0.0, 0.0, 0.0)))
     mesh_obj.data.update()
@@ -1016,7 +1040,7 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
     camera_view = str(job.get("camera_view", "side"))
     arch = str(job["archetype"])
     style_3d = dict(job.get("style_3d") or {})
-    joint_shading = str(job.get("joint_shading", "seamless"))
+    joint_shading = str(job.get("joint_shading") or "seamless")
     is_seamless = joint_shading != "articulated"
     surface_detail = bool(style_3d.get("surface_detail", True)) and not bool(style_3d.get("cel_only", False))
     raw_cel_bands = style_3d.get("cel_bands")
@@ -1078,7 +1102,8 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
     limb_objs: Dict[str, Tuple[Any, float, Any, float]] = {}
     for cname, linfo in f0["limbs"].items():
         if is_seamless:
-            limb_obj = _build_continuous_limb_mesh(scene, f"part_{cname}", segs=10)
+            # Cardinal-aligned 12-gon puts vertices directly along +-n/+-b for symmetric camera-facing normals.
+            limb_obj = _build_continuous_limb_mesh(scene, f"part_{cname}", segs=12)
             seamless_limb_objs[cname] = limb_obj
             mesh_records.append((limb_obj, cname, diffuse_mats[cname]))
         else:
@@ -1116,6 +1141,7 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
             mesh_records.append((lo_obj, cname, diffuse_mats[cname]))
 
     att_objs: Dict[str, Any] = {}
+    att_obj_mats: Dict[str, Any] = {}
     for att in attachments:
         aid = str(att["id"])
         parent_part = str(att["target_part"])
@@ -1134,6 +1160,23 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
                 joint_shading=joint_shading,
                 use_uv_coords=False,
             )
+        elif is_seamless and parent_part in part_ramps and parent_part not in ("torso", "head"):
+            # Attachment meshes carry no UV layer, so build an Object-coord variant instead of reusing a limb UV mat.
+            if parent_part not in att_obj_mats:
+                bias = -0.05 if parent_part.endswith("_l") else 0.0
+                att_obj_mats[parent_part] = _make_diffuse_material(
+                    f"att_inherit_{parent_part}",
+                    part_ramps[parent_part],
+                    light_dir_b,
+                    surface_detail=surface_detail,
+                    cel_bands=cel_bands,
+                    detail_scale=detail_scale,
+                    shade_bias=bias,
+                    detail_preset=detail_preset,
+                    joint_shading=joint_shading,
+                    use_uv_coords=False,
+                )
+            att_mat = att_obj_mats[parent_part]
         else:
             att_mat = diffuse_mats.get(parent_part, diffuse_mats["torso"])
         mesh_records.append((att_obj, parent_part, att_mat))
