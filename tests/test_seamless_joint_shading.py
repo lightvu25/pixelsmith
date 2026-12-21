@@ -462,3 +462,325 @@ def test_render3d_ingest_cli_and_bridge_joint_shading_precedence(tmp_path: Path,
     monkeypatch.setattr(bb, "detect_blender", lambda explicit_path=None: {"supported": True, "available": True, "path": "blender", "version": "4.2.0"})
     draft_rig25d_animation(rp, action="idle", out_dir=ws / "out_fwd", frames=4, backend="blender")
     assert captured.get("joint_shading") == "articulated"
+
+
+def _encode_unit_normal_rgba(vec: np.ndarray, *, y_convention: str = "opengl") -> np.ndarray:
+    v = np.asarray(vec, dtype=np.float32)
+    v = v / np.linalg.norm(v, axis=-1, keepdims=True)
+    gy = -v[..., 1] if y_convention == "directx" else v[..., 1]
+    r = np.rint(np.clip(v[..., 0] * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8)
+    g = np.rint(np.clip(gy * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8)
+    b = np.maximum(np.uint8(128), np.rint(np.clip(v[..., 2] * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8))
+    a = np.full(v.shape[:-1], 255, dtype=np.uint8)
+    return np.stack([r, g, b, a], axis=-1)
+
+
+def _decode_normal_rgba_array(rgba: np.ndarray, *, y_convention: str = "opengl") -> np.ndarray:
+    nx = (rgba[..., 0].astype(np.float32) / 255.0) * 2.0 - 1.0
+    ny = (rgba[..., 1].astype(np.float32) / 255.0) * 2.0 - 1.0
+    if y_convention == "directx":
+        ny = -ny
+    nz = (rgba[..., 2].astype(np.float32) / 255.0) * 2.0 - 1.0
+    vec = np.stack([nx, ny, nz], axis=-1)
+    mag = np.linalg.norm(vec, axis=-1, keepdims=True)
+    return vec / np.where(mag > 1e-6, mag, 1.0)
+
+
+def _angle_deg(v1: np.ndarray, v2: np.ndarray) -> float:
+    dot = float(np.clip(np.dot(v1, v2), -1.0, 1.0))
+    return math.degrees(math.acos(dot))
+
+
+def test_bridge_continuity_pass_smooths_same_material_joint_normals_opengl_and_directx():
+    palette = [
+        parse_hex("#788090"),  # 0: mid slate
+        parse_hex("#646c7c"),  # 1: slightly darker same-hue slate (dL <= 12, dab <= 8)
+    ]
+    pal_lab = srgb_to_lab(np.array(palette, dtype=np.uint8))
+    assert abs(float(pal_lab[0, 0] - pal_lab[1, 0])) <= 12.0
+    assert math.hypot(float(pal_lab[0, 1] - pal_lab[1, 1]), float(pal_lab[0, 2] - pal_lab[1, 2])) <= 8.0
+
+    # Orthonormal basis tilted +18 deg toward +Y so green channel clearly tests polarity
+    tilt = math.radians(18.0)
+    u = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    w = np.array([0.0, math.sin(tilt), math.cos(tilt)], dtype=np.float32)
+    a42 = math.radians(21.0)
+    a38 = math.radians(19.0)
+    n42_l = math.cos(a42) * w - math.sin(a42) * u
+    n42_r = math.cos(a42) * w + math.sin(a42) * u
+    n38_l = math.cos(a38) * w - math.sin(a38) * u
+    n38_r = math.cos(a38) * w + math.sin(a38) * u
+
+    results = {}
+    for conv in ("opengl", "directx"):
+        c_grid = np.full((32, 32), -1, dtype=np.int16)
+        p_grid = np.full((32, 32), -1, dtype=np.int16)
+        norm_rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+        norm_rgba[..., :] = (128, 128, 255, 0)
+
+        # Region 1 (rows 4..14): 42 deg intra-limb seam (same Part-ID 1, same color 0)
+        c_grid[4:15, 6:26] = 0
+        p_grid[4:15, 6:26] = 1
+        norm_rgba[4:15, 6:16] = _encode_unit_normal_rgba(n42_l, y_convention=conv)
+        norm_rgba[4:15, 16:26] = _encode_unit_normal_rgba(n42_r, y_convention=conv)
+
+        # Region 2 (rows 17..27): 38 deg torso (part 0, color 0) <-> near-limb (part 1, color 1) seam
+        c_grid[17:28, 6:16] = 0
+        c_grid[17:28, 16:26] = 1
+        p_grid[17:28, 6:16] = 0
+        p_grid[17:28, 16:26] = 1
+        norm_rgba[17:28, 6:16] = _encode_unit_normal_rgba(n38_l, y_convention=conv)
+        norm_rgba[17:28, 16:26] = _encode_unit_normal_rgba(n38_r, y_convention=conv)
+
+        c_before = c_grid.copy()
+        op = c_grid >= 0
+        dec_before = _decode_normal_rgba_array(norm_rgba, y_convention=conv)
+        ang42_before = _angle_deg(dec_before[9, 15], dec_before[9, 16])
+        ang38_before = _angle_deg(dec_before[22, 15], dec_before[22, 16])
+        assert 40.0 <= ang42_before <= 44.0
+        assert 36.0 <= ang38_before <= 40.0
+
+        bb._apply_seamless_joint_continuity_pass(
+            c_grid,
+            p_grid,
+            norm_rgba,
+            palette,
+            y_convention=conv,
+            joint_shading="seamless",
+        )
+
+        assert np.array_equal(c_grid, c_before)
+        assert (norm_rgba[op, 2] >= 128).all()
+        assert (norm_rgba[op, 3] == 255).all()
+        assert np.array_equal(norm_rgba[~op], np.broadcast_to(np.array([128, 128, 255, 0], dtype=np.uint8), (int((~op).sum()), 4)))
+
+        if conv == "opengl":
+            assert (norm_rgba[op, 1] > 128).all()
+        else:
+            assert (norm_rgba[op, 1] < 128).all()
+
+        dec_after = _decode_normal_rgba_array(norm_rgba, y_convention=conv)
+        ang42_after = _angle_deg(dec_after[9, 15], dec_after[9, 16])
+        ang38_after = _angle_deg(dec_after[22, 15], dec_after[22, 16])
+        assert ang42_after < 28.0, f"{conv}: intra-limb seam angle stayed {ang42_after:.2f}"
+        assert ang38_after < 28.0, f"{conv}: torso-limb seam angle stayed {ang38_after:.2f}"
+
+        diff_rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+        for idx, rgb in enumerate(palette):
+            diff_rgba[c_grid == idx] = (*rgb, 255)
+        assert verify_normal_map_parity(diff_rgba, norm_rgba, label=f"seamless_{conv}") == []
+        results[conv] = norm_rgba[op]
+
+    # Green channel flips strictly across OpenGL vs DirectX
+    assert int(np.mean(results["opengl"][:, 1])) > 150
+    assert int(np.mean(results["directx"][:, 1])) < 105
+
+
+def test_bridge_continuity_pass_blocks_same_partid_attachment_and_single_mesh_bleed():
+    palette = [
+        parse_hex("#3a241b"),  # 0: dark skin / flesh
+        parse_hex("#8ee0ff"),  # 1: bright cyan steel blade (dL > 25, dab > 20 vs dark skin)
+        parse_hex("#b8c0c8"),  # 2: bright near leg (dL >= 25 vs dark far leg)
+        parse_hex("#303846"),  # 3: dark far leg
+        parse_hex("#f2dca4"),  # 4: warm bone spike (dL > 25, dab > 20 vs dark flesh)
+    ]
+    pal_lab = srgb_to_lab(np.array(palette, dtype=np.uint8))
+    assert float(pal_lab[1, 0] - pal_lab[0, 0]) > 25.0
+    assert math.hypot(float(pal_lab[1, 1] - pal_lab[0, 1]), float(pal_lab[1, 2] - pal_lab[0, 2])) > 20.0
+    assert float(pal_lab[2, 0] - pal_lab[3, 0]) >= 25.0
+    assert float(pal_lab[4, 0] - pal_lab[0, 0]) > 25.0
+
+    # Use oblique uint8 normals with small angles (< 55 deg) so ONLY Lab gating blocks bleed,
+    # AND test non-unit raw uint8 values to ensure untouched pixels stay strictly bit-exact.
+    n_a = np.array([195, 145, 225, 255], dtype=np.uint8)
+    n_b = np.array([105, 115, 235, 255], dtype=np.uint8)
+    n_c = np.array([180, 130, 240, 255], dtype=np.uint8)
+    assert _angle_deg(
+        _decode_normal_rgba_array(n_a[None, None])[0, 0],
+        _decode_normal_rgba_array(n_b[None, None])[0, 0],
+    ) < 55.0
+
+    # Case (a): single Part-ID == 0 ("hand_r") with dark skin adjacent to bright steel blade
+    c_a = np.full((32, 32), -1, dtype=np.int16)
+    p_a = np.full((32, 32), -1, dtype=np.int16)
+    n_map_a = np.broadcast_to(np.array([128, 128, 255, 0], dtype=np.uint8), (32, 32, 4)).copy()
+    c_a[6:26, 6:16] = 0
+    c_a[6:26, 16:26] = 1
+    p_a[6:26, 6:26] = 0
+    n_map_a[6:26, 6:16] = n_a
+    n_map_a[6:26, 16:26] = n_b
+    before_a = n_map_a.copy()
+
+    bb._apply_seamless_joint_continuity_pass(c_a, p_a, n_map_a, palette, y_convention="opengl", joint_shading="seamless")
+    assert np.array_equal(n_map_a, before_a)
+
+    # Case (b): single Part-ID == 0 ("body" single-mesh ingest) with near/far leg AND warm bone/dark flesh
+    c_b = np.full((32, 32), -1, dtype=np.int16)
+    p_b = np.full((32, 32), -1, dtype=np.int16)
+    n_map_b = np.broadcast_to(np.array([128, 128, 255, 0], dtype=np.uint8), (32, 32, 4)).copy()
+    c_b[4:14, 6:16] = 2  # bright near leg
+    c_b[4:14, 16:26] = 3  # dark far leg
+    p_b[4:14, 6:26] = 0
+    n_map_b[4:14, 6:16] = n_a
+    n_map_b[4:14, 16:26] = n_b
+
+    c_b[18:28, 6:16] = 4  # warm bone spike
+    c_b[18:28, 16:26] = 0  # dark flesh
+    p_b[18:28, 6:26] = 0
+    n_map_b[18:28, 6:16] = n_c
+    n_map_b[18:28, 16:26] = n_b
+    before_b = n_map_b.copy()
+
+    bb._apply_seamless_joint_continuity_pass(c_b, p_b, n_map_b, palette, y_convention="opengl", joint_shading="seamless")
+    assert np.array_equal(n_map_b, before_b)
+
+
+def test_bridge_continuity_pass_preserves_90deg_sharp_box_edge_within_same_partid():
+    palette = [parse_hex("#889098")]
+    c_grid = np.full((32, 32), -1, dtype=np.int16)
+    p_grid = np.full((32, 32), -1, dtype=np.int16)
+    norm_rgba = np.broadcast_to(np.array([128, 128, 255, 0], dtype=np.uint8), (32, 32, 4)).copy()
+
+    c_grid[6:26, 6:26] = 0
+    p_grid[6:26, 6:26] = 0
+    norm_rgba[6:26, 6:16] = (255, 128, 128, 255)  # +X face
+    norm_rgba[6:26, 16:26] = (128, 128, 255, 255)  # +Z face (~90 deg, dot ~ 0 < cos(55))
+    before = norm_rgba.copy()
+
+    bb._apply_seamless_joint_continuity_pass(
+        c_grid,
+        p_grid,
+        norm_rgba,
+        palette,
+        y_convention="opengl",
+        joint_shading="seamless",
+    )
+    assert np.array_equal(norm_rgba, before)
+
+
+def test_bridge_continuity_pass_is_noop_when_articulated_and_runs_pre_outline(tmp_path: Path, monkeypatch):
+    # 1. articulated is a 100% bit-identical no-op even on a smoothable same-color seam
+    palette = [parse_hex("#1a1c2c"), parse_hex("#e6e2da")]
+    n_l = _encode_unit_normal_rgba(np.array([-math.sin(math.radians(19.0)), 0.0, math.cos(math.radians(19.0))]))
+    n_r = _encode_unit_normal_rgba(np.array([math.sin(math.radians(19.0)), 0.0, math.cos(math.radians(19.0))]))
+
+    c_noop = np.full((16, 16), -1, dtype=np.int16)
+    p_noop = np.full((16, 16), -1, dtype=np.int16)
+    n_noop = np.broadcast_to(np.array([128, 128, 255, 0], dtype=np.uint8), (16, 16, 4)).copy()
+    c_noop[4:12, 4:12] = 1
+    p_noop[4:12, 4:12] = 0
+    n_noop[4:12, 4:8] = n_l
+    n_noop[4:12, 8:12] = n_r
+    before_noop = n_noop.copy()
+
+    bb._apply_seamless_joint_continuity_pass(
+        c_noop,
+        p_noop,
+        n_noop,
+        palette,
+        y_convention="opengl",
+        joint_shading="articulated",
+    )
+    assert np.array_equal(n_noop, before_noop)
+
+    # 2. Invalid joint_shading rejected with BlenderBridgeError(code="invalid-spec-field")
+    with pytest.raises(bb.BlenderBridgeError) as ei_fn:
+        bb._apply_seamless_joint_continuity_pass(c_noop, p_noop, n_noop, palette, joint_shading="bogus")
+    assert ei_fn.value.code == "invalid-spec-field"
+
+    ws = tmp_path / "ws_q"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    diff_f = np.zeros((16, 16, 4), dtype=np.uint8)
+    diff_f[4:12, 4:12] = (*palette[1], 255)  # bright interior whose selective outline darkens to #1a1c2c (dL > 70)
+    norm_f = np.zeros((16, 16, 4), dtype=np.uint8)
+    norm_f[4:12, 4:8] = n_l
+    norm_f[4:12, 8:12] = n_r
+    pid_f = np.zeros((16, 16, 4), dtype=np.uint8)
+    pid_f[4:12, 4:12] = (255, 0, 0, 255)
+
+    pal_str = "#1a1c2c,#e6e2da"
+    with pytest.raises(bb.BlenderBridgeError) as ei_q:
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[diff_f],
+            normal_frames=[norm_f],
+            partid_frames=[pid_f],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec=pal_str,
+            outline_mode="selective",
+            joint_shading="bogus",
+            ground_y=14,
+            action="idle",
+            out_dir=ws / "out_bad",
+            durations_ms=[100],
+            workspace_root=ws,
+        )
+    assert ei_q.value.code == "invalid-spec-field"
+
+    # 3. C3 ordering proof: outline_mode="selective" produces bit-identical normals to "lineless"
+    out_sel = ws / "out_sel"
+    out_lin = ws / "out_lin"
+    for mode, od in (("selective", out_sel), ("lineless", out_lin)):
+        bb.quantize_blender_passes_to_m2_project(
+            diffuse_frames=[diff_f],
+            normal_frames=[norm_f],
+            partid_frames=[pid_f],
+            part_id_legend={"body": (255, 0, 0)},
+            raw_anchors={},
+            palette_spec=pal_str,
+            outline_mode=mode,
+            joint_shading="seamless",
+            ground_y=14,
+            action="idle",
+            out_dir=od,
+            durations_ms=[100],
+            workspace_root=ws,
+        )
+    sel_rgba = np.asarray(Image.open(out_sel / "normals" / "f0_normal.png").convert("RGBA"), dtype=np.uint8)
+    lin_rgba = np.asarray(Image.open(out_lin / "normals" / "f0_normal.png").convert("RGBA"), dtype=np.uint8)
+    assert np.array_equal(sel_rgba, lin_rgba)
+    # Confirm smoothing actually ran on the seam (including row 4 on the selective outline boundary)
+    dec_sel = _decode_normal_rgba_array(sel_rgba)
+    assert _angle_deg(dec_sel[4, 7], dec_sel[4, 8]) < 28.0
+
+    # 4. draft_blender_rig & ingest_blender_asset forward joint_shading with exact precedence
+    rig_art = init_rig25d(archetype="humanoid", canvas_size=(64, 64))
+    rig_art["style_3d"] = {"joint_shading": "articulated"}
+    rp_art = ws / "rig_art.json"
+    rp_art.write_text(json.dumps(rig_art), encoding="utf-8")
+
+    rig_def = init_rig25d(archetype="humanoid", canvas_size=(64, 64))
+    rp_def = ws / "rig_def.json"
+    rp_def.write_text(json.dumps(rig_def), encoding="utf-8")
+
+    glb = ws / "m.glb"
+    glb.write_bytes(b"glb")
+
+    monkeypatch.setattr(
+        bb,
+        "_require_supported_blender",
+        lambda bp=None: {"available": True, "supported": True, "path": "blender", "version": "4.2.0"},
+    )
+    monkeypatch.setattr(
+        bb,
+        "_run_blender_worker_and_read_passes",
+        lambda *args, **kwargs: ([diff_f], [norm_f], [pid_f], {}, {"part_id_legend": {"body": [255, 0, 0]}}),
+    )
+
+    seen_modes: List[object] = []
+
+    def _spy_quantize(**kwargs):
+        seen_modes.append(kwargs.get("joint_shading"))
+        return {"out_dir": str(kwargs["out_dir"])}
+
+    monkeypatch.setattr(bb, "quantize_blender_passes_to_m2_project", _spy_quantize)
+
+    bb.draft_blender_rig(rp_art, action="idle", out_dir=ws / "d1", frames=4, joint_shading=None, workspace_root=ws)
+    bb.draft_blender_rig(rp_art, action="idle", out_dir=ws / "d2", frames=4, joint_shading="seamless", workspace_root=ws)
+    bb.draft_blender_rig(rp_def, action="idle", out_dir=ws / "d3", frames=4, joint_shading="articulated", workspace_root=ws)
+    bb.ingest_blender_asset(glb, out_dir=ws / "i1", frames=1, workspace_root=ws)
+    bb.ingest_blender_asset(glb, out_dir=ws / "i2", frames=1, joint_shading="articulated", workspace_root=ws)
+
+    assert seen_modes == ["articulated", "seamless", "articulated", "seamless", "articulated"]
