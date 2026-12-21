@@ -1,0 +1,152 @@
+# humanoid.attack frame f3 (t=0.231)
+deform_clear 23,26,14,18 segment seg_torso
+deform_clear 24,18,11,10 segment seg_head
+deform_clear 14,26,13,11 segment seg_hand_l_fg
+deform_clear 18,14,26,18 segment seg_hand_r_bg
+deform_clear 23,40,13,16 segment seg_foot_l_bg
+deform_clear 32,39,13,17 segment seg_foot_r_bg
+own -
+layer torso_core
+own torso
+at 22,27 --deform
+..........00..
+.00000.000000.
+.000000000000.
+.6666600000000
+.6660600006660
+a6660000006666
+a6700000006666
+aa770000000066
+.7660000000000
+.7000000000000
+.0000000006666
+.0777777006666
+..777777000000
+..66600000000.
+...7770000000.
+....66600000..
+.....600000...
+
+own -
+layer torso_core
+own head
+at 22,19 --deform
+...999330...
+..99930000..
+.9999880033.
+.9999000003.
+099990000000
+098833000000
+.0000088000.
+.8883380000.
+..08330000..
+......0.....
+
+own -
+layer limbs_front
+own hand_l --allow-reserve
+at 14,24 --deform
+.b55........
+bb455.......
+b545040.....
+.b504005....
+.b54405440..
+.b5444440b4.
+..b40440bb40
+..b440.05440
+..b445..5400
+...b45...00.
+...005......
+....0.......
+
+own -
+layer limbs_back
+own hand_r --allow-reserve
+at 17,4 --deform
+b.....................
+bb....................
+.bb...................
+..b0..................
+..000.................
+...050................
+....500...............
+.....0bb..............
+......bb4.............
+.......544...4........
+.......5540.b44.......
+........500bb4........
+.........00bb.........
+........000b4400......
+........00055400000...
+........54..500000000.
+..............00000200
+................000200
+..................2002
+.................22002
+.................0000.
+................02200.
+................00000.
+................0000..
+...............55333..
+...............53020..
+...............30002..
+...............0000...
+
+own -
+layer limbs_back
+own foot_l
+at 22,40 --deform
+.....00......
+....0000.....
+....0000.....
+....20200....
+.....22000...
+.....22000...
+......20200..
+.......2000..
+.......20000.
+........20000
+........02000
+......6600200
+...0000000000
+.6600000000..
+60200022.....
+00020........
+
+own -
+layer limbs_back
+own foot_r --allow-reserve
+at 31,39 --deform
+..0..........
+00000........
+0000020......
+00000022.....
+.000002202...
+...000000022.
+.....00000222
+.......000000
+.........2200
+........6202.
+.......62000.
+.......2200..
+......0002...
+.....0000....
+.....0000....
+....0000.....
+....000......
+
+# --- Pass-2 VFX & Detail Overlay (Binding Condition C2d: own - protocol) ---
+own -
+vfx_clear layer vfx
+vfx_clear layer vfx_back
+vfx_clear layer detail_overlay
+vfx_clear layer vfx_front
+own -
+layer vfx_back
+own vfx_back
+vfx_dust @foot_l,@ground_y r 5 dir left style pushoff seed 3 colors b,5,4 layer vfx_back
+vfx_impact_flash @weapon_tip r 6 style star_burst dir 15 colors 8,3 layer vfx_back
+own -
+layer vfx_front
+own vfx_front
+vfx_impact_flash @weapon_tip r 5 style star_burst dir -25 colors b,a,9 layer vfx_front

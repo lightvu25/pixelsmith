@@ -1,0 +1,98 @@
+{
+  "schema": "pixelsmith-choreography/1",
+  "spec": "spec.json",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "visual_plan": "visual_plan.json",
+  "action_class": "slash",
+  "motion_mode": "hybrid_discrete",
+  "motion_contract": {
+    "trajectory_kind": "arc",
+    "expected_key_iou_max": 0.96,
+    "body_participation_min": 0.4,
+    "grip_contacts": [],
+    "vfx_layers": [
+      "vfx"
+    ]
+  },
+  "part_roles": {
+    "torso": "supporting",
+    "head": "secondary_lag",
+    "hand_l": "counterbalance",
+    "hand_r": "primary_driver",
+    "foot_l": "counterbalance",
+    "foot_r": "counterbalance"
+  },
+  "beats": [
+    {
+      "frame_id": "f0",
+      "phase": "neutral",
+      "intent": "slash neutral"
+    },
+    {
+      "frame_id": "f1",
+      "phase": "neutral",
+      "intent": "slash neutral"
+    },
+    {
+      "frame_id": "f2",
+      "phase": "anticipation",
+      "intent": "slash anticipation"
+    },
+    {
+      "frame_id": "f3",
+      "phase": "anticipation",
+      "intent": "slash anticipation"
+    },
+    {
+      "frame_id": "f4",
+      "phase": "anticipation",
+      "intent": "slash anticipation"
+    },
+    {
+      "frame_id": "f5",
+      "phase": "strike",
+      "intent": "slash strike"
+    },
+    {
+      "frame_id": "f6",
+      "phase": "strike",
+      "intent": "slash strike"
+    },
+    {
+      "frame_id": "f7",
+      "phase": "strike",
+      "intent": "slash strike"
+    },
+    {
+      "frame_id": "f8",
+      "phase": "follow_through",
+      "intent": "slash follow_through"
+    },
+    {
+      "frame_id": "f9",
+      "phase": "follow_through",
+      "intent": "slash follow_through"
+    },
+    {
+      "frame_id": "f10",
+      "phase": "follow_through",
+      "intent": "slash follow_through"
+    },
+    {
+      "frame_id": "f11",
+      "phase": "follow_through",
+      "intent": "slash follow_through"
+    },
+    {
+      "frame_id": "f12",
+      "phase": "recovery",
+      "intent": "slash recovery"
+    },
+    {
+      "frame_id": "f13",
+      "phase": "recovery",
+      "intent": "slash recovery"
+    }
+  ]
+}

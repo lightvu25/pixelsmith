@@ -1,0 +1,436 @@
+{
+  "schema": "pixelsmith-rig25d/1",
+  "archetype": "humanoid",
+  "canvas_size": [
+    64,
+    64
+  ],
+  "palette": [
+    "#141524",
+    "#282c42",
+    "#2e3b6e",
+    "#3f5cb8",
+    "#586c8c",
+    "#94aec9",
+    "#6e263b",
+    "#cc4256",
+    "#409ef5",
+    "#7cf2ff",
+    "#ffc458",
+    "#f5f9ff"
+  ],
+  "proportions": {
+    "root_height_px": 22.0,
+    "torso_height_px": 16.0,
+    "torso_width_px": 11.5,
+    "head_radius_px": 5.5,
+    "shoulder_half_width_px": 6.5,
+    "hip_half_width_px": 3.5,
+    "limb_upper_px": 10.5,
+    "limb_lower_px": 10.5,
+    "depth_thickness_px": 6.0,
+    "squash_bias": 1.0
+  },
+  "ik_chains": {
+    "hand_l": {
+      "origin": [
+        -6.5,
+        36.0
+      ],
+      "l1": 9.5,
+      "l2": 8.5,
+      "bend_sign": 1
+    },
+    "hand_r": {
+      "origin": [
+        6.5,
+        36.0
+      ],
+      "l1": 9.5,
+      "l2": 8.5,
+      "bend_sign": 1
+    },
+    "foot_l": {
+      "origin": [
+        -3.5,
+        22.0
+      ],
+      "l1": 10.5,
+      "l2": 10.5,
+      "bend_sign": -1
+    },
+    "foot_r": {
+      "origin": [
+        3.5,
+        22.0
+      ],
+      "l1": 10.5,
+      "l2": 10.5,
+      "bend_sign": -1
+    }
+  },
+  "actions": {
+    "idle": [
+      {
+        "t": 0.0,
+        "torso_yaw_deg": 8.0,
+        "torso_lean_deg": 2.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.0,
+            25.0
+          ],
+          "hand_r": [
+            12.0,
+            27.0
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          0.0
+        ],
+        "squash": [
+          1.0,
+          1.0
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 0.0,
+        "phase": "inhale"
+      },
+      {
+        "t": 0.35,
+        "torso_yaw_deg": 10.0,
+        "torso_lean_deg": 3.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.5,
+            24.0
+          ],
+          "hand_r": [
+            12.5,
+            26.0
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          -0.8
+        ],
+        "squash": [
+          1.02,
+          0.98
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 0.0,
+        "phase": "peak"
+      },
+      {
+        "t": 0.7,
+        "torso_yaw_deg": 7.0,
+        "torso_lean_deg": 1.0,
+        "ik_targets": {
+          "hand_l": [
+            -9.5,
+            25.5
+          ],
+          "hand_r": [
+            11.5,
+            27.5
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          0.4
+        ],
+        "squash": [
+          0.99,
+          1.01
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 0.0,
+        "phase": "exhale"
+      },
+      {
+        "t": 1.0,
+        "torso_yaw_deg": 8.0,
+        "torso_lean_deg": 2.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.0,
+            25.0
+          ],
+          "hand_r": [
+            12.0,
+            27.0
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          0.0
+        ],
+        "squash": [
+          1.0,
+          1.0
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 0.0,
+        "phase": "settle"
+      }
+    ],
+    "attack": [
+      {
+        "t": 0.0,
+        "torso_yaw_deg": 8.0,
+        "torso_lean_deg": 2.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.0,
+            25.0
+          ],
+          "hand_r": [
+            12.0,
+            28.0
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          0.0
+        ],
+        "squash": [
+          1.0,
+          1.0
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 4.0,
+        "phase": "neutral"
+      },
+      {
+        "t": 0.24,
+        "torso_yaw_deg": -22.0,
+        "torso_lean_deg": -8.0,
+        "ik_targets": {
+          "hand_l": [
+            -12.0,
+            30.0
+          ],
+          "hand_r": [
+            -1.0,
+            46.0
+          ],
+          "foot_l": [
+            -7.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          -1.5,
+          -0.5
+        ],
+        "squash": [
+          1.04,
+          0.96
+        ],
+        "depth_offset": -1.5,
+        "head_yaw_deg": -10.0,
+        "phase": "anticipation"
+      },
+      {
+        "t": 0.48,
+        "torso_yaw_deg": 26.0,
+        "torso_lean_deg": 15.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.0,
+            27.0
+          ],
+          "hand_r": [
+            19.5,
+            25.0
+          ],
+          "foot_l": [
+            -9.0,
+            3.0
+          ],
+          "foot_r": [
+            8.5,
+            3.0
+          ]
+        },
+        "root_offset": [
+          2.5,
+          -0.5
+        ],
+        "squash": [
+          0.96,
+          1.04
+        ],
+        "depth_offset": 2.0,
+        "head_yaw_deg": 12.0,
+        "phase": "strike"
+      },
+      {
+        "t": 0.72,
+        "torso_yaw_deg": 18.0,
+        "torso_lean_deg": 10.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.5,
+            25.5
+          ],
+          "hand_r": [
+            17.5,
+            23.0
+          ],
+          "foot_l": [
+            -8.0,
+            3.0
+          ],
+          "foot_r": [
+            7.5,
+            3.0
+          ]
+        },
+        "root_offset": [
+          1.5,
+          -0.5
+        ],
+        "squash": [
+          0.98,
+          1.02
+        ],
+        "depth_offset": 1.0,
+        "head_yaw_deg": 8.0,
+        "phase": "follow_through"
+      },
+      {
+        "t": 1.0,
+        "torso_yaw_deg": 8.0,
+        "torso_lean_deg": 2.0,
+        "ik_targets": {
+          "hand_l": [
+            -10.0,
+            25.0
+          ],
+          "hand_r": [
+            12.0,
+            28.0
+          ],
+          "foot_l": [
+            -6.0,
+            3.0
+          ],
+          "foot_r": [
+            6.0,
+            3.0
+          ]
+        },
+        "root_offset": [
+          0.0,
+          0.0
+        ],
+        "squash": [
+          1.0,
+          1.0
+        ],
+        "depth_offset": 0.0,
+        "head_yaw_deg": 4.0,
+        "phase": "recovery"
+      }
+    ]
+  },
+  "notes": "Mode 2 (hybrid_3d_2d) 64x64 armored arcane swordsman with blade + pauldron attachments and style_3d; runnable via --backend auto (Blender >= 4.2 or pure-Python python_25d fallback).",
+  "ground_y": 56,
+  "surface_detail": {
+    "preset": "armored",
+    "ao_strength": 0.45,
+    "rim_highlight": true,
+    "uv_lock": true
+  },
+  "style_3d": {
+    "outline": "selective",
+    "cel_bands": 4,
+    "surface_detail": false,
+    "camera_elevation_deg": 6.0,
+    "light_dir": [
+      -0.72,
+      0.52,
+      0.3
+    ]
+  },
+  "attachments": [
+    {
+      "id": "blade",
+      "mount": "hand_r",
+      "shape": "blade",
+      "length_px": 17.5,
+      "width_px": 3.4,
+      "angle_offset_deg": -26.0,
+      "color_indices": [
+        0,
+        4,
+        5,
+        11
+      ],
+      "anchors": [
+        "weapon_base",
+        "weapon_tip"
+      ]
+    },
+    {
+      "id": "pauldron_r",
+      "mount": "shoulder_r",
+      "shape": "pauldron",
+      "length_px": 5.5,
+      "width_px": 4.5,
+      "color_indices": [
+        0,
+        2,
+        3,
+        5
+      ]
+    }
+  ]
+}

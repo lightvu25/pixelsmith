@@ -1,0 +1,170 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "in_place_same_layer",
+  "segments_grid": "master.segments",
+  "layers": [
+    {
+      "id": "vfx_back",
+      "name": "VFX Back",
+      "z": 5,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "limbs_back",
+      "name": "Limbs Back",
+      "z": 10,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "torso_core",
+      "name": "Torso Core",
+      "z": 20,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "limbs_front",
+      "name": "Limbs Front",
+      "z": 30,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "detail_overlay",
+      "name": "Detail Overlay",
+      "z": 35,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "vfx",
+      "name": "VFX",
+      "z": 40,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "vfx_front",
+      "name": "VFX Front",
+      "z": 50,
+      "visible": true,
+      "opacity": 255
+    }
+  ],
+  "segments": {
+    "seg_torso": {
+      "part": "torso",
+      "layer": "torso_core",
+      "mirror_segment": null
+    },
+    "seg_head": {
+      "part": "head",
+      "layer": "torso_core",
+      "mirror_segment": null
+    },
+    "seg_hand_l_fg": {
+      "part": "hand_l",
+      "layer": "limbs_front",
+      "mirror_segment": "seg_hand_r_fg",
+      "flip_reserve": true
+    },
+    "seg_hand_l_bg": {
+      "part": "hand_l",
+      "layer": "limbs_back",
+      "mirror_segment": "seg_hand_r_bg"
+    },
+    "seg_hand_r_fg": {
+      "part": "hand_r",
+      "layer": "limbs_front",
+      "mirror_segment": "seg_hand_l_fg"
+    },
+    "seg_hand_r_bg": {
+      "part": "hand_r",
+      "layer": "limbs_back",
+      "mirror_segment": "seg_hand_l_bg",
+      "flip_reserve": true
+    },
+    "seg_foot_l_fg": {
+      "part": "foot_l",
+      "layer": "limbs_front",
+      "mirror_segment": "seg_foot_r_fg",
+      "flip_reserve": true
+    },
+    "seg_foot_l_bg": {
+      "part": "foot_l",
+      "layer": "limbs_back",
+      "mirror_segment": "seg_foot_r_bg"
+    },
+    "seg_foot_r_fg": {
+      "part": "foot_r",
+      "layer": "limbs_front",
+      "mirror_segment": "seg_foot_l_fg"
+    },
+    "seg_foot_r_bg": {
+      "part": "foot_r",
+      "layer": "limbs_back",
+      "mirror_segment": "seg_foot_l_bg",
+      "flip_reserve": true
+    },
+    "seg_vfx": {
+      "part": "vfx",
+      "layer": "vfx",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    },
+    "seg_vfx_back": {
+      "part": "vfx_back",
+      "layer": "vfx_back",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    },
+    "seg_detail_overlay": {
+      "part": "detail_overlay",
+      "layer": "detail_overlay",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    },
+    "seg_vfx_front": {
+      "part": "vfx_front",
+      "layer": "vfx_front",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    }
+  },
+  "underpaint_contracts": [
+    {
+      "layer": "torso_core",
+      "segment": "seg_torso",
+      "underpaint_grid": "underpaint/torso_core.pgrid",
+      "underpaint_segments": "underpaint/torso_core.segments",
+      "allowed_occluders": [
+        "seg_foot_r_fg",
+        "seg_hand_r_fg"
+      ],
+      "expected_coverage_mask": "underpaint/seg_torso.mask"
+    },
+    {
+      "layer": "limbs_back",
+      "segment": "seg_hand_l_bg",
+      "underpaint_grid": "underpaint/limbs_back.pgrid",
+      "underpaint_segments": "underpaint/limbs_back.segments",
+      "allowed_occluders": [
+        "seg_torso"
+      ],
+      "expected_coverage_mask": "underpaint/seg_hand_l_bg.mask"
+    },
+    {
+      "layer": "limbs_back",
+      "segment": "seg_foot_l_bg",
+      "underpaint_grid": "underpaint/limbs_back.pgrid",
+      "underpaint_segments": "underpaint/limbs_back.segments",
+      "allowed_occluders": [
+        "seg_torso"
+      ],
+      "expected_coverage_mask": "underpaint/seg_foot_l_bg.mask"
+    }
+  ]
+}

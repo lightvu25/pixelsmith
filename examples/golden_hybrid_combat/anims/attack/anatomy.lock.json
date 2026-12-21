@@ -1,0 +1,22 @@
+{
+  "schema": "pixelsmith-rig-lock/1",
+  "mode": "m2",
+  "canonicalization": {
+    "text": "utf8-lf",
+    "json": "utf8-sorted-keys-compact"
+  },
+  "files": {
+    "anatomy.json": "7fa8df75b3e033b9754a570e80dd48234634a711a5aadcd9ffd5f75df3aacef9",
+    "layers.json": "aef19d464989d199a9128af5601e51794848d0f129a3a40455e18b5a68bacc3c",
+    "master.parts": "7c948e5e4ef06c723a6259b6c431f5a706e48b7889f486b1360c72d1e56e5748",
+    "master.pgrid": "64543b595d2868ee08d7b41d512806751f482a0ab1d513dd554afa75aeed5656",
+    "master.segments": "b6dbc0b4ebbc060f3103730f90855c75fd61520751eaaa8a0c9fe8565561303a",
+    "underpaint/limbs_back.pgrid": "619cb2039e1df2768551f63d3cb3bda3ee5653d023d9ac385f86c7d5047971ed",
+    "underpaint/limbs_back.segments": "0cbbc033c5d711528b1ebbd2548da3197feaecdb9aa26380a3ddf78dc80eac83",
+    "underpaint/seg_foot_l_bg.mask": "0cda8e3600f1a39cc9ef204f4b4c1be9fd129981e18231f5193610456cb7b2b5",
+    "underpaint/seg_hand_l_bg.mask": "918edc1f59a58abd84e24804a8a795e3164329260bf5dc32ef00d1bb352d9056",
+    "underpaint/seg_torso.mask": "ec81e6a3e29a8083c201e8576790e4608f19b4f7e5428f216e0d50af354b98c6",
+    "underpaint/torso_core.pgrid": "efdd490c683b3b2af457c329c054a57251f2f7fd2e3e664a3d1f0b7c921adf65",
+    "underpaint/torso_core.segments": "e28be34f6ba36ff91a2a696e64f156622eb972c97db44d59ce71198deb1a963c"
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "pixelsmith-motion-plan/1",
+  "execution_profile": "character_action",
+  "part_compliance": {
+    "torso": {
+      "class": "rigid_skeleton"
+    },
+    "head": {
+      "class": "rigid_skeleton"
+    },
+    "vfx": {
+      "class": "vfx_emissive",
+      "layer": "vfx"
+    },
+    "hand_l": {
+      "class": "rigid_skeleton"
+    },
+    "hand_r": {
+      "class": "rigid_skeleton"
+    },
+    "foot_l": {
+      "class": "rigid_skeleton"
+    },
+    "foot_r": {
+      "class": "rigid_skeleton"
+    },
+    "vfx_back": {
+      "class": "vfx_emissive",
+      "layer": "vfx_back"
+    },
+    "detail_overlay": {
+      "class": "vfx_emissive",
+      "layer": "detail_overlay"
+    },
+    "vfx_front": {
+      "class": "vfx_emissive",
+      "layer": "vfx_front"
+    }
+  },
+  "operators": []
+}

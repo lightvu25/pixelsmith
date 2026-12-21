@@ -85,9 +85,38 @@ Ephemeral combat VFX directives write `LINEAGE_VFX_SMEAR` pixels (always target 
 
 | Command | Effect |
 |---|---|
-| `vfx_smear_fan CX,CY r_in RIN r_out ROUT from A0 to A1 colors C0,C1[,C2] [style solid\|serrated\|streaked] [serration N] [layer L] [--over]` | Giant filled sweeping slash wedge/crescent (Dead Cells / Slynyrd impact smear). |
+| `vfx_smear_fan CX,CY r_in RIN r_out ROUT from A0 to A1 colors C0,C1[,C2] [style solid\|serrated\|streaked] [serration N] [taper P] [erode E] [hot_edge] [seed K] [layer L] [--over]` | Giant filled sweeping slash wedge/crescent; `erode 0.0..1.0` adds Bayer chipped edge decay, `hot_edge` boosts white-hot leading rim. |
 | `vfx_smear_arc CX,CY r R from A0 to A1 [thickness T] [inner_radius IR] [style smooth\|serrated\|tapered] colors C0,C1... [layer L] [--over]` | Tapered or serrated decaying slash crescent. |
+| `vfx_trail @anchor [frames K] [width W] colors C0,C1[,C2] [erode E] [hot_edge\|no_hot_edge] [seed K] [layer L] [--over]` | Swept velocity-aligned ribbon across the last `K` sequential frames of `@anchor` (or explicit `X0,Y0 X1,Y1 ...` coordinates). |
+| `vfx_impact_flash CENTER r R [style star_burst\|white_pop\|rim_flare] [dir DEG] colors C0,C1... [layer L] [--over]` | High-contrast hit burst: 8-point `star_burst`, hit-stop `white_pop` core+ring, or silhouette-hugging `rim_flare` (place `rim_flare` on `detail_overlay`). |
+| `vfx_shockwave CENTER rx RX ry RY [debris N] [seed K] [--allow-below-ground] colors C0,C1... [layer L] [--over]` | Flattened perspective ground shockwave ring + upward debris chips; automatically clamped to `y <= ground_y` on fixed-floor specs unless `--allow-below-ground` is set. |
+| `vfx_sparks ORIGIN dir DEG spread DEG count N [size 1\|2] [len L] [seed K] colors C0,C1... [layer L] [--over]` | Velocity-aligned `2x2` or `1x1` spark streaks radiating along `dir ± spread/2`. |
 | `vfx_speed_lines X0,Y0 to X1,Y1 [count N] [spread S] [seed K] colors C0[,C1] [layer L] [--over]` | Directional crisp motion/dash speed streaks. |
 | `vfx_impact CX,CY r R [rays N] [style rays\|splash\|slash_hit] [angle DEG] [seed K] colors C0,C1... [layer L] [--over]` | Radial starburst, directional comic splash droplets, or diagonal slash-hit glint. |
-| `vfx_dust CX,CY r R [dir left\|right\|up\|radial] [style clump\|wisp\|pushoff] [seed K] colors C0,C1... [layer L] [--over]` | Clump puff, trailing dash wisp, or ground-hugging foot push-off burst. |
+| `vfx_dust CX,CY r R [dir left\|right\|up\|radial] [style clump\|wisp\|pushoff] [seed K] [--allow-below-ground] colors C0,C1... [layer L] [--over]` | Clump puff, trailing dash wisp, or ground-hugging foot push-off burst (clamped to `y <= ground_y` on fixed-floor specs unless `--allow-below-ground` is passed). |
 | `vfx_clear [layer L]` | Clears all ephemeral VFX pixels before recovery. |
+
+## Anchor Tokens (`@anchor` & `@ground_y`)
+
+Any VFX coordinate argument (`CENTER`, `ORIGIN`, `p0`, `p1`, or `vfx_trail` points) accepts anchor expressions resolved against `anchors.json` (`pixelsmith-anchors/1`) and the clip's resolved `ground_y`:
+
+- `@weapon_tip` — exact `(x, y)` of anchor `weapon_tip` on the current frame.
+- `@weapon_tip+2,-1` or `@foot_r-3,+1` or `@weapon_tip,+2` — anchor plus signed `(dx, dy)` pixel offset (`@anchor[+dx,+dy]` shorthand).
+- `32,@ground_y` or `32,@ground_y-2` — explicit X paired with fixed floor row `@ground_y[+dy]`.
+- `@foot_r,@ground_y` or `@torso_center+2,@ground_y-1` — anchor X paired with `@ground_y[+dy]`.
+
+## Pass-2 Overlay Protocol (`own -` before switching layers)
+
+In M2 projects (including `rig draft` and `render3d ingest` Pass-1 patches), the patch ends with `active_own` bound to the last body part. Switching directly to `detail_overlay`, `vfx_front`, or `vfx_back` without clearing ownership raises **`part-not-on-layer`**. Always emit `own -` before switching to any Pass-2 overlay layer:
+
+```
+own -
+layer detail_overlay
+own detail_overlay
+vfx_impact_flash @weapon_tip r 14 style rim_flare colors 12,11 layer detail_overlay
+
+own -
+layer vfx_front
+own vfx_front
+vfx_trail @weapon_tip frames 3 width 5 colors 12,11,10 erode 0.35 hot_edge layer vfx_front
+```

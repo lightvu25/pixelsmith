@@ -47,3 +47,22 @@ pixelsmith showcase anims/ -o exports --name character_showcase --normal-side-by
 ```
 
 `--verify` confirms Frame 0 displays the hero sprite inside the HUD-free viewport band rather than a blank or text-only title card.
+
+## 3-Sheet `--split-vfx` Export & `--combat-events` Metadata
+
+Pass `--split-vfx --combat-events --normal-maps` to `pixelsmith anim build SPEC` on M2 multi-layer specs to separate unlit emissive VFX from dynamically lit body normals:
+
+```
+pixelsmith anim build anims/attack/spec.json --normal-maps --aseprite --split-vfx --combat-events
+```
+
+### Depth-split sheets (`--split-vfx`)
+- **`NAME_vfx_back.png` (SortingOrder `-1`):** Rear aura, back-swing trails, and push-off dust behind the character. Assign an **Unlit / Emissive** sprite material (optional Bloom in URP).
+- **`NAME_body.png` (SortingOrder `0`) + `NAME_body_normal.png`:** Character body layers composited with `detail_overlay` (`rim_flare`), paired with a body-only tangent-space normal sheet (`0px` alpha parity against `NAME_body.png`, preserving Pass-1 3D normals under Pass-2 edits). Assign `Sprite-Lit-Default` with `_NormalMap` set to `NAME_body_normal.png`.
+- **`NAME_vfx_front.png` (SortingOrder `+1`):** Leading slash crescents, `white_pop`, shockwaves, and sparks in front of the character. Assign an **Unlit / Emissive** sprite material.
+- **Compositing invariant:** Alpha-compositing `NAME_vfx_back.png -> NAME_body.png -> NAME_vfx_front.png` matches the canonical `NAME.png` sheet with **`0px` diff** (enforced by `pixelsmith layers check-manifest` and `pixelsmith gate --profile deliver`).
+
+### Combat events & floor-aligned pivot (`--combat-events`)
+- Writes `NAME_combat_events.json` (`schema: "pixelsmith-combat-events/1"`) containing `ground_y`, `ground_offset_from_bottom_px`, `ground_pivot_norm_unity`, `hit_frames`, `vfx_layers` (`vfx_back` / `detail_overlay` / `vfx_front`), and per-frame `hitstop_ms`, `impact_xy`, `recoil_px`, and `screen_shake`.
+- **Pivot compatibility:** `manifest.json["pivot_norm_unity"]` remains `[0.5, 0.0]` for backward compatibility with existing importers; read `NAME_combat_events.json["ground_pivot_norm_unity"]` (`[0.5, (H - (ground_y + 1)) / H]`) to align the Unity Sprite Pivot directly to the character's fixed floor plane (`ground_y`).
+- **External engine boundary:** Unity C# Animation Event scripts, `SpriteRenderer` child sorting setup, and URP shader graphs are engine-side reference steps outside Pixelsmith's CLI runtime.

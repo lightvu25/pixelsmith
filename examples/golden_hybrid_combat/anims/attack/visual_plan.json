@@ -1,0 +1,123 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "humanoid attack",
+    "role": "game_sprite",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "palette-locked",
+      "pixel-crisp-no-aa"
+    ],
+    "acceptance_criteria": [
+      "readable silhouette at 1x",
+      "zero unexplained stray pixels"
+    ],
+    "canvas": [
+      64,
+      64
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "depth_order": [
+      "vfx_back",
+      "limbs_back",
+      "torso_core",
+      "limbs_front",
+      "detail_overlay",
+      "vfx",
+      "vfx_front"
+    ],
+    "notes": "",
+    "layers_ref": "layers.json"
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "parts_summary": [],
+    "attachment_notes": "",
+    "anatomy_ref": "anatomy.json"
+  },
+  "shape": {
+    "silhouette_goal": "clear recognizable humanoid attack silhouette at native 1x resolution",
+    "proportion_notes": "",
+    "negative_space_cues": [],
+    "key_readability_features": []
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [],
+    "plane_breaks": []
+  },
+  "materials": {
+    "torso": {
+      "surface_class": "cloth",
+      "palette_chars": [
+        "0",
+        "6",
+        "7",
+        "a"
+      ],
+      "assigned_parts": [
+        "torso"
+      ]
+    },
+    "head": {
+      "surface_class": "skin",
+      "palette_chars": [
+        "0",
+        "3",
+        "8",
+        "9"
+      ],
+      "assigned_parts": [
+        "head"
+      ]
+    },
+    "limb": {
+      "surface_class": "leather",
+      "palette_chars": [
+        "0",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "b"
+      ],
+      "assigned_parts": [
+        "hand_l",
+        "hand_r",
+        "foot_l",
+        "foot_r"
+      ]
+    },
+    "vfx": {
+      "surface_class": "vfx",
+      "palette_chars": [
+        "a",
+        "b"
+      ],
+      "assigned_parts": [
+        "vfx"
+      ]
+    }
+  },
+  "palette_light": {
+    "palette_source": "#141524,#282c42,#2e3b6e,#3f5cb8,#586c8c,#94aec9,#6e263b,#cc4256,#409ef5,#7cf2ff,#ffc458,#f5f9ff",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "dark outline/core -> mid local mass -> bright directional highlight",
+    "hue_shift_notes": "hue-shift shadows cool and highlights warm within locked palette"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "coherent varied clusters following form; avoid repetitive 2x2 blocks and noise",
+    "dither_policy": "none",
+    "intentional_1px": [],
+    "contour_rules": "selective contour without accidental double-pixel corners"
+  },
+  "motion": {
+    "mode": "animated",
+    "anticipated_clearance_parts": [],
+    "choreography_ref": "choreography.json"
+  }
+}

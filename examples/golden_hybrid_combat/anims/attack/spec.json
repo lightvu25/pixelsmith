@@ -1,0 +1,218 @@
+{
+  "name": "golden_hybrid_combat",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "choreography": "choreography.json",
+  "motion_plan": "motion_plan.json",
+  "anchors": "anchors.json",
+  "loop": false,
+  "direction": "forward",
+  "anchor": "bottom",
+  "ground_policy": "fixed_floor",
+  "ground_y": 56,
+  "root_motion": true,
+  "ppu": 16,
+  "pivot": "bottom",
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 110,
+      "kind": "key",
+      "events": []
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f2",
+      "base": "f1",
+      "patch": "f2.patch",
+      "duration_ms": 130,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f3",
+      "base": "f2",
+      "patch": "f3.patch",
+      "duration_ms": 130,
+      "kind": "key",
+      "events": []
+    },
+    {
+      "id": "f4",
+      "base": "f3",
+      "patch": "f4.patch",
+      "duration_ms": 130,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f5",
+      "base": "f4",
+      "patch": "f5.patch",
+      "duration_ms": 55,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f6",
+      "base": "f5",
+      "patch": "f6.patch",
+      "duration_ms": 160,
+      "kind": "key",
+      "events": [
+        "hit"
+      ]
+    },
+    {
+      "id": "f7",
+      "base": "f6",
+      "patch": "f7.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f8",
+      "base": "f7",
+      "patch": "f8.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f9",
+      "base": "f8",
+      "patch": "f9.patch",
+      "duration_ms": 75,
+      "kind": "key",
+      "events": []
+    },
+    {
+      "id": "f10",
+      "base": "f9",
+      "patch": "f10.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f11",
+      "base": "f10",
+      "patch": "f11.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f12",
+      "base": "f11",
+      "patch": "f12.patch",
+      "duration_ms": 75,
+      "kind": "inbetween",
+      "events": []
+    },
+    {
+      "id": "f13",
+      "base": "f12",
+      "patch": "f13.patch",
+      "duration_ms": 110,
+      "kind": "key",
+      "events": []
+    }
+  ],
+  "checks": {
+    "centroid_tolerance": 4.0
+  },
+  "normal_maps": true,
+  "normal_y_convention": "opengl",
+  "pipeline_mode": "hybrid_3d_2d",
+  "body_lock": {
+    "locked_layers": [
+      "limbs_back",
+      "torso_core",
+      "limbs_front"
+    ],
+    "frame_digests": {
+      "f0": {
+        "limbs_back": "003b1205154e1da89e05377d409e786b7e29765326e4367d0ceb32f900d06729",
+        "torso_core": "51890c7bbeb90a0c5ebeabb10d95418ce4839dd3148b5f0de771a48c451e824e",
+        "limbs_front": "3e26da7eb3a1f82e91d5ce668cfed83ff90611a5830ce7ab73d24edb8a06b974"
+      },
+      "f1": {
+        "limbs_back": "a58e6bf834c0f611f6ea1e18d7b132261d7de818732c755218f4cc6081a17a7b",
+        "torso_core": "0bdfb8c6e5baf1843d0935c8cbcc80f49004bcdccb2af9f3251709ee0000ce12",
+        "limbs_front": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f"
+      },
+      "f2": {
+        "limbs_back": "31a0dcd52eae846f9e0bbd57ac3815c2122fe9ca05a0fb75a17cdd5707eda818",
+        "torso_core": "9e9dd4f85f4b4b46df0b55389ea7100fb372174d36db072f5b6a82a76e25d871",
+        "limbs_front": "763940abd901ed555a8d70ef976201dc11adfaf0737edb52a100a32a5dfa133d"
+      },
+      "f3": {
+        "limbs_back": "58c72226d92f9dc2578683615172a40f4abc118da47749328221f1ac64c9db22",
+        "torso_core": "b3642ee4f7ec11557bbd52f244337145fb684568d88a68e53f57c7cdab2f329d",
+        "limbs_front": "12d46175b2b0bb7f22b6bf01be29f28ab91dd0c592a6dcf35324f96084a1d35b"
+      },
+      "f4": {
+        "limbs_back": "15f5d9dcae34cbb28337eee204f422e083cf50b88d31b0f33f3906da6f06b200",
+        "torso_core": "3dc9fcc238628befe2e628bbe5bf50628e20406fdd4e116af88efb4d92e35e07",
+        "limbs_front": "8bdc022635a98a79dfe1ac69bb042589c70fc8e6e791b518fe96205f4c80399a"
+      },
+      "f5": {
+        "limbs_back": "e88ee7b196d59191bf3fcd7d6deea872cfa133bd3f2ae3b9e63988250a4330e2",
+        "torso_core": "ed1e3db8bee87337b7747567d9792f95ad6d101c35ecdfb3394327cfc14edea8",
+        "limbs_front": "7bd1b8481951e14e471d5e5e97b2b4cdd87ce91494be7c6246bd47410d5f0ae6"
+      },
+      "f6": {
+        "limbs_back": "842ab2072e39ecc2fae80ff5df98c414f5d0c6df07cf172c1e2236025d55da60",
+        "torso_core": "3473a1dd308f07dfc40720c47b63a66742f7aecf4587467b94abe58b17deddcd",
+        "limbs_front": "9a8a1efe04bdb95282bd33eb0541db29473b6b2132513283ac3cf253da1237e9"
+      },
+      "f7": {
+        "limbs_back": "ca60a5521d84f9ca205a7a33b01806c4a9b220adafb2ad611f429da5d0159241",
+        "torso_core": "0ce9bb623c9abcd961afe26bb41c5f8561c8f1ef383ce25ef01ce39dd6137b14",
+        "limbs_front": "b9e6ed7b164fd27860c09f7fcf0137c3df4ed6b8873d67f069ff79bf0a3737f3"
+      },
+      "f8": {
+        "limbs_back": "465ab6449f01ef3fea5bc96b74f85cf370eec72f3561c3a4d7564be84d3b8c43",
+        "torso_core": "e138569307d32414aae241a662ec0482efe02285cc4b081cc03b9728ee1a81be",
+        "limbs_front": "7ee65d1efb9d7a26906dfe07b4feea4eff4e648d0b3be52dd2c2955eaf702f32"
+      },
+      "f9": {
+        "limbs_back": "6f3d5a29243c877c04dd2e7f4cbc39f1f4b92b029fbd798500e914672ffa8524",
+        "torso_core": "91d82da271eb5bb2cfe4efc207df89d7fa40b68cd3a299e1346ddb0ed902b3a9",
+        "limbs_front": "ae8689d83ddb764ce0b55efb657efe35aea3c2f37c691dbe4582ac01eebc64d4"
+      },
+      "f10": {
+        "limbs_back": "c0ce14cbd4125e0f549c6f78f38a144c449132a3b3e2a5313f778e231e01ce07",
+        "torso_core": "f180aa96f47bf6feb974c419dc6b9ed8c4ed7b14b71e4dda19b731e38a1354a1",
+        "limbs_front": "d64d1e0facca75f4b60aa67e958c0cd404c9c0da47bd90f88660955affb8067e"
+      },
+      "f11": {
+        "limbs_back": "be41da90a5481d2a55878543a2740edd63a444b6c49c00d4cc14b0bcd6ecf00f",
+        "torso_core": "1f23ca05d93f0f971e2f1583034db5ccee2fc495b1cb893986b7117bcc7a484a",
+        "limbs_front": "7f6b3643d709a5db62ccbd33d460dd2a541a705080a9fd3fc3e7adf0d51a2ffd"
+      },
+      "f12": {
+        "limbs_back": "34add9b215700989ee241527842c87c1a64a0cbc4e55e2bdd2f9a193707f6122",
+        "torso_core": "7be7e93a185f050ba2c95c3a3cec08e9ca9e79f692960110c39ce2ef48bcdd80",
+        "limbs_front": "b68ff76a85eebae21edab8cc9b4358f6274c8718ec8661950d691c441ff5b335"
+      },
+      "f13": {
+        "limbs_back": "003b1205154e1da89e05377d409e786b7e29765326e4367d0ceb32f900d06729",
+        "torso_core": "51890c7bbeb90a0c5ebeabb10d95418ce4839dd3148b5f0de771a48c451e824e",
+        "limbs_front": "3e26da7eb3a1f82e91d5ce668cfed83ff90611a5830ce7ab73d24edb8a06b974"
+      }
+    }
+  }
+}

@@ -1,0 +1,1047 @@
+{
+  "schema": "pixelsmith-anchors/1",
+  "source_backend": "python_25d",
+  "canvas_size": [
+    64,
+    64
+  ],
+  "ground_y": 56,
+  "frames": {
+    "f0": {
+      "bbox": [
+        16,
+        17,
+        46,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 31.78,
+          "y": 33.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 32.16,
+          "y": 21.99,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 21.5,
+          "y": 38.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 43.5,
+          "y": 35.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.5,
+          "y": 54.4,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 37.5,
+          "y": 54.4,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 43.5,
+          "y": 35.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 61.0,
+          "y": 35.04,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f1": {
+      "bbox": [
+        15,
+        17,
+        39,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 31.08,
+          "y": 33.2,
+          "vx": -0.7,
+          "vy": 0.2,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 31.0,
+          "y": 22.28,
+          "vx": -1.16,
+          "vy": 0.29,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 20.65,
+          "y": 36.91,
+          "vx": -0.85,
+          "vy": -1.09,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 39.99,
+          "y": 30.76,
+          "vx": -3.51,
+          "vy": -4.24,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 24.89,
+          "y": 54.4,
+          "vx": -0.61,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 37.14,
+          "y": 54.4,
+          "vx": -0.36,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 39.99,
+          "y": 30.76,
+          "vx": -3.51,
+          "vy": -4.24,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 52.51,
+          "y": 18.53,
+          "vx": -8.49,
+          "vy": -16.51,
+          "z_layer": "limbs_back",
+          "visible": true
+        }
+      }
+    },
+    "f2": {
+      "bbox": [
+        14,
+        14,
+        31,
+        42
+      ],
+      "points": {
+        "torso_center": {
+          "x": 29.76,
+          "y": 33.61,
+          "vx": -1.32,
+          "vy": 0.41,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 28.81,
+          "y": 22.94,
+          "vx": -2.19,
+          "vy": 0.66,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 19.03,
+          "y": 34.82,
+          "vx": -1.62,
+          "vy": -2.09,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 33.26,
+          "y": 22.65,
+          "vx": -6.73,
+          "vy": -8.11,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 23.74,
+          "y": 54.4,
+          "vx": -1.15,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 36.44,
+          "y": 54.4,
+          "vx": -0.7,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 33.26,
+          "y": 22.65,
+          "vx": -6.73,
+          "vy": -8.11,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 17.98,
+          "y": 14.12,
+          "vx": -34.53,
+          "vy": -4.41,
+          "z_layer": "limbs_back",
+          "visible": true
+        }
+      }
+    },
+    "f3": {
+      "bbox": [
+        14,
+        4,
+        30,
+        52
+      ],
+      "points": {
+        "torso_center": {
+          "x": 28.94,
+          "y": 33.89,
+          "vx": -0.82,
+          "vy": 0.28,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 27.48,
+          "y": 23.41,
+          "vx": -1.33,
+          "vy": 0.47,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 18.02,
+          "y": 33.52,
+          "vx": -1.01,
+          "vy": -1.3,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 29.06,
+          "y": 17.58,
+          "vx": -4.2,
+          "vy": -5.07,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 23.01,
+          "y": 54.4,
+          "vx": -0.73,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 36.01,
+          "y": 54.4,
+          "vx": -0.43,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 29.06,
+          "y": 17.58,
+          "vx": -4.2,
+          "vy": -5.07,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 17.23,
+          "y": 4.68,
+          "vx": -0.75,
+          "vy": -9.44,
+          "z_layer": "limbs_back",
+          "visible": true
+        }
+      }
+    },
+    "f4": {
+      "bbox": [
+        15,
+        11,
+        30,
+        45
+      ],
+      "points": {
+        "torso_center": {
+          "x": 30.29,
+          "y": 33.71,
+          "vx": 1.35,
+          "vy": -0.18,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 29.63,
+          "y": 22.98,
+          "vx": 2.15,
+          "vy": -0.43,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 19.16,
+          "y": 34.08,
+          "vx": 1.14,
+          "vy": 0.56,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 33.75,
+          "y": 21.57,
+          "vx": 4.69,
+          "vy": 3.99,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 23.39,
+          "y": 54.4,
+          "vx": 0.38,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 37.26,
+          "y": 54.4,
+          "vx": 1.25,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 33.75,
+          "y": 21.57,
+          "vx": 4.69,
+          "vy": 3.99,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 19.58,
+          "y": 11.3,
+          "vx": 2.35,
+          "vy": 6.62,
+          "z_layer": "limbs_back",
+          "visible": true
+        }
+      }
+    },
+    "f5": {
+      "bbox": [
+        18,
+        17,
+        41,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 33.59,
+          "y": 33.46,
+          "vx": 3.3,
+          "vy": -0.25,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 34.95,
+          "y": 22.39,
+          "vx": 5.32,
+          "vy": -0.59,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 21.91,
+          "y": 35.46,
+          "vx": 2.75,
+          "vy": 1.38,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 44.97,
+          "y": 31.19,
+          "vx": 11.22,
+          "vy": 9.62,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 24.3,
+          "y": 54.4,
+          "vx": 0.91,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 40.24,
+          "y": 54.4,
+          "vx": 2.98,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 44.97,
+          "y": 31.19,
+          "vx": 11.22,
+          "vy": 9.62,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 57.52,
+          "y": 18.99,
+          "vx": 37.94,
+          "vy": 7.69,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f6": {
+      "bbox": [
+        22,
+        17,
+        42,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 36.03,
+          "y": 33.46,
+          "vx": 2.44,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 38.92,
+          "y": 22.38,
+          "vx": 3.97,
+          "vy": -0.01,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 23.9,
+          "y": 36.45,
+          "vx": 1.99,
+          "vy": 0.99,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 53.09,
+          "y": 38.15,
+          "vx": 8.12,
+          "vy": 6.96,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 24.97,
+          "y": 54.4,
+          "vx": 0.67,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 42.39,
+          "y": 54.4,
+          "vx": 2.15,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 53.09,
+          "y": 38.15,
+          "vx": 8.12,
+          "vy": 6.96,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 43.02,
+          "vx": 5.48,
+          "vy": 24.03,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f7": {
+      "bbox": [
+        22,
+        17,
+        42,
+        40
+      ],
+      "points": {
+        "torso_center": {
+          "x": 35.89,
+          "y": 33.46,
+          "vx": -0.14,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 38.71,
+          "y": 22.38,
+          "vx": -0.21,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 23.78,
+          "y": 36.72,
+          "vx": -0.12,
+          "vy": 0.27,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 53.05,
+          "y": 38.8,
+          "vx": -0.04,
+          "vy": 0.65,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.0,
+          "y": 54.4,
+          "vx": 0.03,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 42.2,
+          "y": 54.4,
+          "vx": -0.19,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 53.05,
+          "y": 38.8,
+          "vx": -0.04,
+          "vy": 0.65,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 45.01,
+          "vx": 0.0,
+          "vy": 1.99,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f8": {
+      "bbox": [
+        20,
+        17,
+        44,
+        40
+      ],
+      "points": {
+        "torso_center": {
+          "x": 35.12,
+          "y": 33.46,
+          "vx": -0.77,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 37.48,
+          "y": 22.37,
+          "vx": -1.23,
+          "vy": -0.01,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 23.11,
+          "y": 37.39,
+          "vx": -0.67,
+          "vy": 0.67,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 51.71,
+          "y": 39.69,
+          "vx": -1.34,
+          "vy": 0.89,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.0,
+          "y": 54.4,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 41.31,
+          "y": 54.4,
+          "vx": -0.89,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 51.71,
+          "y": 39.69,
+          "vx": -1.34,
+          "vy": 0.89,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 47.46,
+          "vx": 0.0,
+          "vy": 2.45,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f9": {
+      "bbox": [
+        20,
+        17,
+        44,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 34.48,
+          "y": 33.46,
+          "vx": -0.64,
+          "vy": 0.0,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 36.47,
+          "y": 22.39,
+          "vx": -1.01,
+          "vy": 0.02,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 22.56,
+          "y": 37.94,
+          "vx": -0.55,
+          "vy": 0.55,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 50.61,
+          "y": 40.43,
+          "vx": -1.1,
+          "vy": 0.74,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.0,
+          "y": 54.4,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 40.57,
+          "y": 54.4,
+          "vx": -0.74,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 50.61,
+          "y": 40.43,
+          "vx": -1.1,
+          "vy": 0.74,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 49.52,
+          "vx": 0.0,
+          "vy": 2.06,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f10": {
+      "bbox": [
+        19,
+        17,
+        45,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 34.2,
+          "y": 33.42,
+          "vx": -0.28,
+          "vy": -0.04,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 36.02,
+          "y": 22.34,
+          "vx": -0.45,
+          "vy": -0.05,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 22.42,
+          "y": 38.0,
+          "vx": -0.14,
+          "vy": 0.06,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 49.93,
+          "y": 40.05,
+          "vx": -0.68,
+          "vy": -0.38,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.04,
+          "y": 54.4,
+          "vx": 0.04,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 40.25,
+          "y": 54.4,
+          "vx": -0.32,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 49.93,
+          "y": 40.05,
+          "vx": -0.68,
+          "vy": -0.38,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 48.5,
+          "vx": 0.0,
+          "vy": -1.02,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f11": {
+      "bbox": [
+        18,
+        17,
+        46,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 33.29,
+          "y": 33.25,
+          "vx": -0.91,
+          "vy": -0.17,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 34.57,
+          "y": 22.17,
+          "vx": -1.45,
+          "vy": -0.17,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 22.07,
+          "y": 38.0,
+          "vx": -0.35,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 47.52,
+          "y": 38.16,
+          "vx": -2.41,
+          "vy": -1.89,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.21,
+          "y": 54.4,
+          "vx": 0.17,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 39.22,
+          "y": 54.4,
+          "vx": -1.03,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 47.52,
+          "y": 38.16,
+          "vx": -2.41,
+          "vy": -1.89,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 63.0,
+          "y": 43.46,
+          "vx": 0.0,
+          "vy": -5.04,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f12": {
+      "bbox": [
+        17,
+        17,
+        46,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 32.26,
+          "y": 33.08,
+          "vx": -1.03,
+          "vy": -0.17,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 32.94,
+          "y": 22.03,
+          "vx": -1.63,
+          "vy": -0.14,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 21.68,
+          "y": 38.0,
+          "vx": -0.39,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 44.79,
+          "y": 36.02,
+          "vx": -2.73,
+          "vy": -2.14,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.41,
+          "y": 54.4,
+          "vx": 0.2,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 38.05,
+          "y": 54.4,
+          "vx": -1.17,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 44.79,
+          "y": 36.02,
+          "vx": -2.73,
+          "vy": -2.14,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 62.2,
+          "y": 37.79,
+          "vx": -0.8,
+          "vy": -5.67,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    },
+    "f13": {
+      "bbox": [
+        16,
+        17,
+        46,
+        39
+      ],
+      "points": {
+        "torso_center": {
+          "x": 31.78,
+          "y": 33.0,
+          "vx": -0.48,
+          "vy": -0.08,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "head": {
+          "x": 32.16,
+          "y": 21.99,
+          "vx": -0.78,
+          "vy": -0.04,
+          "z_layer": "torso_core",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 21.5,
+          "y": 38.0,
+          "vx": -0.18,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 43.5,
+          "y": 35.0,
+          "vx": -1.29,
+          "vy": -1.02,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 25.5,
+          "y": 54.4,
+          "vx": 0.09,
+          "vy": 0.0,
+          "z_layer": "limbs_back",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 37.5,
+          "y": 54.4,
+          "vx": -0.55,
+          "vy": 0.0,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 43.5,
+          "y": 35.0,
+          "vx": -1.29,
+          "vy": -1.02,
+          "z_layer": "limbs_front",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 61.0,
+          "y": 35.04,
+          "vx": -1.2,
+          "vy": -2.75,
+          "z_layer": "limbs_front",
+          "visible": true
+        }
+      }
+    }
+  }
+}

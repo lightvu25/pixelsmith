@@ -1,0 +1,32 @@
+layer bg_cape
+move_part cape by 1,0 --self-only --over
+rotate_part cape by -6 around 15,24 --self-only --over method rotsprite
+layer bg_limbs
+move_part arm_l by 1,1 --self-only --over
+layer body
+move_part torso by 1,0 --self-only --over
+move_part head by 1,0 --self-only --over
+layer fg_limbs
+move_part arm_r by 1,0 --self-only --over
+rotate_part arm_r by 34 around 24,26 --self-only --over method rotsprite
+layer fg_weapon
+move_part blade by 1,0 --self-only --over
+rotate_part blade by 34 around 24,26 --self-only --over method rotsprite
+rotate_part blade by 38 around 28,29 --self-only --over method rotsprite
+own -
+layer detail_overlay
+own detail_overlay
+vfx_impact_flash 40,33 r 12 style rim_flare colors b,a layer detail_overlay
+own -
+layer vfx_front
+own vfx_front
+vfx_smear_fan 25,26 r_in 11 r_out 22 from -62 to 42 style serrated serration 5 erode 0.55 seed 6 colors c,b,a layer vfx_front
+vfx_shockwave 36,@ground_y rx 11 ry 3 debris 5 seed 6 colors b,a,d layer vfx_front
+vfx_sparks 39,31 dir 8 spread 54 count 6 size 2 len 9 seed 6 colors 4,3,c layer vfx_front
+at 35,14
+cb
+~a
+
+at 43,20
+cc
+b~
