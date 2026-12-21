@@ -72,6 +72,7 @@ NORMAL_CACHE_SCHEMA = "pixelsmith-normal-cache/1"
 
 BLENDER_OUTLINE_MODES: Tuple[str, ...] = ("selective", "single_color", "lineless")
 BLENDER_FORM_MODES: Tuple[str, ...] = ("volumetric_2d", "flat_cel")
+BLENDER_JOINT_SHADING_MODES: Tuple[str, ...] = ("seamless", "articulated")
 BLENDER_CAMERA_VIEWS: Tuple[str, ...] = ("side", "3/4")
 SUPPORTED_3D_EXTENSIONS: Tuple[str, ...] = (".blend", ".glb", ".gltf", ".fbx")
 CYCLIC_ACTIONS = frozenset({"idle", "walk", "run"})
@@ -2429,6 +2430,7 @@ def draft_blender_rig(
     normal_maps: bool = True,
     normal_y_convention: str = "opengl",
     outline: str = "selective",
+    joint_shading: Optional[str] = None,
     camera_view: str = "side",
     blender_path: Optional[str | Path] = None,
     timeout_sec: int = 180,
@@ -2438,6 +2440,7 @@ def draft_blender_rig(
     from .rig25d import (
         Rig25DError,
         _frame_durations_with_ease,
+        _resolve_joint_shading,
         _resolve_procedural_ground_y,
         sample_action_poses,
         validate_rig25d,
@@ -2451,6 +2454,11 @@ def draft_blender_rig(
     if outline not in BLENDER_OUTLINE_MODES:
         raise BlenderBridgeError(
             f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if joint_shading is not None and (not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES):
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
             code="invalid-spec-field",
         )
     if not is_int_strict(timeout_sec) or int(timeout_sec) < 1:
@@ -2475,6 +2483,7 @@ def draft_blender_rig(
 
     val_rep = validate_rig25d(raw_rig)
     rig = val_rep["rig"]
+    _eff_joint_shading = joint_shading if joint_shading is not None else _resolve_joint_shading(rig)
     if not isinstance(action, str) or action not in rig["actions"]:
         raise Rig25DError(
             f"unknown action {action!r}; available: {sorted(rig['actions'])}",
@@ -2556,6 +2565,7 @@ def ingest_blender_asset(
     frames: int = 12,
     camera_view: str = "side",
     outline: str = "selective",
+    joint_shading: str = "seamless",
     ground_y: Optional[int] = None,
     normal_maps: bool = True,
     normal_y_convention: str = "opengl",
@@ -2572,6 +2582,11 @@ def ingest_blender_asset(
     if outline not in BLENDER_OUTLINE_MODES:
         raise BlenderBridgeError(
             f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
             code="invalid-spec-field",
         )
     if (
