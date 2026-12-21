@@ -969,6 +969,53 @@ class _PosixPinnedExportSession:
                 except OSError:
                     pass
 
+    def remove_files(self, rel_dir_parts: Sequence[str], names: Sequence[str]) -> List[str]:
+        """Remove specific stale regular files inside an existing pinned directory (never follows symlinks)."""
+        if not names:
+            return []
+        rel_key = tuple(rel_dir_parts)
+        cur_fd = self._dir_fds[()]
+        opened: List[int] = []
+        removed: List[str] = []
+        o_step = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            if rel_key in self._dir_fds:
+                target_fd = self._dir_fds[rel_key]
+            else:
+                for comp in rel_key:
+                    if not comp or comp in (".", "..") or "/" in comp or "\\" in comp or "\x00" in comp:
+                        raise SpecError(f"invalid-relative-path: bad directory component {comp!r}", code="invalid-relative-path")
+                    try:
+                        nxt = os.open(comp, o_step, dir_fd=cur_fd)
+                    except FileNotFoundError:
+                        return []
+                    except OSError as exc:
+                        if exc.errno in _POSIX_ESCAPE_ERRNOS:
+                            raise SpecError(f"path-escapes-trusted-root: symlink/non-dir at {comp!r}", code="path-escapes-trusted-root") from exc
+                        raise
+                    opened.append(nxt)
+                    cur_fd = nxt
+                target_fd = cur_fd
+            for name in sorted(set(names)):
+                if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+                    raise SpecError(f"invalid-relative-path: bad filename {name!r}", code="invalid-relative-path")
+                try:
+                    st = os.stat(name, dir_fd=target_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    raise SpecError(f"path-escapes-trusted-root: symlink target {name!r}", code="path-escapes-trusted-root")
+                if stat.S_ISREG(st.st_mode):
+                    os.unlink(name, dir_fd=target_fd)
+                    removed.append(name)
+            return removed
+        finally:
+            for fd in reversed(opened):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
     def prune_export_scale_dirs(self, keep_name: Optional[str] = None) -> List[str]:
         """Remove stale `export_<K>x/` directories inside pinned root (safe against symlinks)."""
         root_fd = self._dir_fds[()]
@@ -1287,6 +1334,35 @@ class _WindowsValidatedExportSession:
             pass
         return removed
 
+    def remove_files(self, rel_dir_parts: Sequence[str], names: Sequence[str]) -> List[str]:
+        """Remove specific stale regular files inside an existing validated directory (never follows symlinks)."""
+        if not names:
+            return []
+        cur = self._out_abs
+        for seg in rel_dir_parts:
+            if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+                raise SpecError(f"invalid-relative-path: bad subdir component {seg!r}", code="invalid-relative-path")
+            cur = cur / seg
+            if is_symlink_or_junction(cur):
+                raise SpecError(f"path-escapes-trusted-root: unsafe export subdir {cur}", code="path-escapes-trusted-root")
+            if not cur.exists():
+                return []
+            if not cur.is_dir():
+                raise SpecError(f"path-escapes-trusted-root: {cur} is not a directory", code="path-escapes-trusted-root")
+            if not cur.resolve(strict=True).is_relative_to(self._root):
+                raise SpecError(f"path-escapes-trusted-root: {cur} escapes isolated_export_root", code="path-escapes-trusted-root")
+        removed: List[str] = []
+        for name in sorted(set(names)):
+            if not name or name in (".", "..") or "/" in name or "\\" in name or "\x00" in name:
+                raise SpecError(f"invalid-relative-path: bad filename {name!r}", code="invalid-relative-path")
+            target = cur / name
+            if is_symlink_or_junction(target):
+                raise SpecError(f"path-escapes-trusted-root: symlink/junction target {target}", code="path-escapes-trusted-root")
+            if target.exists() and target.is_file() and target.resolve(strict=True).is_relative_to(self._root):
+                os.unlink(str(target))
+                removed.append(name)
+        return removed
+
     def _read_rel_bytes(self, rel_posix: str) -> bytes:
         segs = validate_rel_posix_syntax(rel_posix, max_leading_up=0, err_cls=SpecError)
         cur = self._out_abs
@@ -1411,6 +1487,26 @@ def write_layered_bundle_in_session(
         session.write_atomic_bytes((), f"{spec.name}_body_normal.png", body_normal_sheet_bytes)
     if has_combat_events and combat_events_bytes is not None:
         session.write_atomic_bytes((), f"{spec.name}_combat_events.json", combat_events_bytes)
+    # Prune stale un-emitted optional sidecars on in-place (e.g., POSIX pinned dir_fd) rebuilds
+    stale_root_files: List[str] = []
+    if not has_normals:
+        stale_root_files.append(f"{spec.name}_normal.png")
+    if not has_split_vfx:
+        stale_root_files.extend(
+            [
+                f"{spec.name}_vfx_back.png",
+                f"{spec.name}_body.png",
+                f"{spec.name}_vfx_front.png",
+            ]
+        )
+    if not has_body_normal:
+        stale_root_files.append(f"{spec.name}_body_normal.png")
+    if not has_combat_events:
+        stale_root_files.append(f"{spec.name}_combat_events.json")
+    if stale_root_files and hasattr(session, "remove_files"):
+        session.remove_files((), stale_root_files)
+    if not has_normals and hasattr(session, "prune_stale_files"):
+        session.prune_stale_files(("frames",), set(), suffix="_normal.png")
     session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
     session.write_atomic_bytes((), f"{spec.name}.gif", gif_bytes)
     session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_bytes)

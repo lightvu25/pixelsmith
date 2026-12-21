@@ -1713,7 +1713,7 @@ def render_beat_strip(
     workspace_root: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Render a crisp nearest-neighbor combat beat-strip PNG with `ground_y` line, penetration alerts, and anchor dots."""
-    from .ground import _ground_opaque_mask, resolve_ground_y
+    from .ground import _ground_opaque_mask, is_fixed_floor_enforced, resolve_ground_y
 
     if not is_int_strict(scale) or int(scale) < 1:
         raise SpecError(f"scale must be an integer >= 1, got {scale!r}", code="invalid-spec-field")
@@ -1732,14 +1732,18 @@ def render_beat_strip(
     g0 = frames[0].grid
     w, h = int(g0.width), int(g0.height)
     gy = resolve_ground_y(spec, frames)
+    floor_enforced = is_fixed_floor_enforced(spec)
 
     masks: List[np.ndarray] = [_ground_opaque_mask(rf, spec) for rf in frames]
     pen_counts: List[int] = []
     for mask in masks:
-        if gy is not None and gy + 1 < h:
+        if floor_enforced and gy is not None and gy + 1 < h:
             pen_counts.append(int(mask[gy + 1 :, :].sum()))
         else:
             pen_counts.append(0)
+
+    # Count total penetrating frames across the entire clip (not truncated by max_frames)
+    pen_frames_count = sum(1 for c in pen_counts if c > 0)
 
     sel_indices = _select_beat_strip_indices(spec, frames, pen_counts, cap)
     n_sel = len(sel_indices)
@@ -1772,13 +1776,10 @@ def render_beat_strip(
         ("foot_r", (255, 110, 200, 255)),
     )
 
-    pen_frames_count = 0
     for pos, idx in enumerate(sel_indices):
         rf = frames[idx]
         mask = masks[idx]
         pen_px = pen_counts[idx]
-        if pen_px > 0:
-            pen_frames_count += 1
 
         cx = pad + pos * (cell_w + pad)
         cy = pad
@@ -1975,12 +1976,21 @@ def _write_anim_export_scale_sidecars_in_session(
             )
     if hasattr(session, "prune_stale_files"):
         session.prune_stale_files((sub, "frames"), keep_names, suffix=".png")
+    keep_root_pngs = {f"{spec.name}.png"}
     session.write_atomic_bytes((sub,), f"{spec.name}.png", scale_png_bytes_nearest(sheet_png_bytes, export_scale))
     if normal_sheet_bytes is not None:
+        keep_root_pngs.add(f"{spec.name}_normal.png")
         session.write_atomic_bytes(
             (sub,), f"{spec.name}_normal.png", scale_png_bytes_nearest(normal_sheet_bytes, export_scale)
         )
     if split_vfx_bytes is not None:
+        keep_root_pngs.update(
+            {
+                f"{spec.name}_vfx_back.png",
+                f"{spec.name}_body.png",
+                f"{spec.name}_vfx_front.png",
+            }
+        )
         session.write_atomic_bytes(
             (sub,), f"{spec.name}_vfx_back.png", scale_png_bytes_nearest(split_vfx_bytes["vfx_back"], export_scale)
         )
@@ -1991,9 +2001,12 @@ def _write_anim_export_scale_sidecars_in_session(
             (sub,), f"{spec.name}_vfx_front.png", scale_png_bytes_nearest(split_vfx_bytes["vfx_front"], export_scale)
         )
     if body_normal_sheet_bytes is not None:
+        keep_root_pngs.add(f"{spec.name}_body_normal.png")
         session.write_atomic_bytes(
             (sub,), f"{spec.name}_body_normal.png", scale_png_bytes_nearest(body_normal_sheet_bytes, export_scale)
         )
+    if hasattr(session, "prune_stale_files"):
+        session.prune_stale_files((sub,), keep_root_pngs, suffix=".png")
     k_gif_buf = io.BytesIO()
     write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
     session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
@@ -2308,6 +2321,15 @@ def build_with_resolved(
             session.write_atomic_bytes((), f"{spec.name}_normal.png", norm_sheet_bytes)
         if combat_events_bytes is not None:
             session.write_atomic_bytes((), f"{spec.name}_combat_events.json", combat_events_bytes)
+        stale_flat_root: List[str] = []
+        if norm_sheet_bytes is None:
+            stale_flat_root.append(f"{spec.name}_normal.png")
+        if combat_events_bytes is None:
+            stale_flat_root.append(f"{spec.name}_combat_events.json")
+        if stale_flat_root and hasattr(session, "remove_files"):
+            session.remove_files((), stale_flat_root)
+        if norm_frame_bytes is None and hasattr(session, "prune_stale_files"):
+            session.prune_stale_files(("frames",), set(), suffix="_normal.png")
         session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
         session.write_atomic_bytes((), f"{spec.name}.gif", gif_buf.getvalue())
         session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_buf.getvalue())

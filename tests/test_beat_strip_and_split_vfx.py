@@ -754,3 +754,194 @@ def test_gate_character_suite_clip_local_visual_plan_with_shared_root_master(tmp
     rep = run_gate(char_dir, workspace_root=str(ws), profile="deliver", build_missing=False)
     assert "missing-visual-plan" not in rep["deliverables"][0]["codes"]
     assert rep["overall_passed"] is True, f"expected suite gate PASS with clip-local visual_plan: {rep}"
+
+
+def test_beat_strip_counts_all_penetrating_frames_beyond_max_frames_and_respects_unconstrained(tmp_path: Path):
+    """Fix Round 1 (#1): penetration_frames counts across ALL frames even when max_frames truncates selection,
+    and ground_policy='unconstrained' suppresses false red PEN alerts."""
+    ws = tmp_path / "ws_bs_all_pen"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+
+    clip = ws / "clip4"
+    sp = _make_blender_4layer_deliverable(ws, clip)
+    # Expand to 4 frames: f0 (clean), f1 (clean hit frame), f2 (penetrates ground_y=25), f3 (clean)
+    (clip / "f2.patch").write_text(
+        "own -\nlayer detail_overlay\nown detail_overlay\nfill 12,26,4,3 6\n",
+        encoding="utf-8",
+    )
+    (clip / "f3.patch").write_text(
+        "own -\nlayer vfx_front\nown vfx_front\nfill 20,12,3,3 7\n",
+        encoding="utf-8",
+    )
+    raw = json.loads(sp.read_text(encoding="utf-8"))
+    raw["frames"].append({"id": "f3", "base": "f0", "patch": "f3.patch", "duration_ms": 90, "kind": "key", "events": []})
+    sp.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+
+    spec = load_spec(str(sp), workspace_root=str(ws))
+    frames = resolve_frames(spec)
+
+    # With max_frames=2, f0 and hit-frame f1 fill the 2 slots, excluding penetrating f2 from selected_frames!
+    out_trunc = ws / "beat_trunc.png"
+    rep_trunc = render_beat_strip(spec, frames, out_trunc, scale=3, max_frames=2, workspace_root=str(ws))
+    assert rep_trunc["selected_frames"] == ["f0", "f1"]
+    assert rep_trunc["penetration_frames"] == 1, "penetration_frames MUST count all frames, not only selected_frames!"
+
+    # Switching to ground_policy='unconstrained' suppresses false penetration alerts and counts 0
+    raw["ground_policy"] = "unconstrained"
+    sp.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    spec_unc = load_spec(str(sp), workspace_root=str(ws))
+    frames_unc = resolve_frames(spec_unc)
+    out_unc = ws / "beat_unc.png"
+    rep_unc = render_beat_strip(spec_unc, frames_unc, out_unc, scale=3, max_frames=4, workspace_root=str(ws))
+    assert rep_unc["penetration_frames"] == 0
+    unc_arr = np.asarray(Image.open(out_unc).convert("RGB"), dtype=np.uint8)
+    bright_red = (unc_arr[..., 0] >= 230) & (unc_arr[..., 1] <= 60) & (unc_arr[..., 2] <= 60)
+    assert int(bright_red.sum()) == 0, "unconstrained clip must not emit false red PEN alerts!"
+
+
+def test_rebuild_without_split_vfx_or_combat_events_prunes_stale_sidecars_in_out_and_export_scale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Fix Round 1 (#2): rebuilding an existing out_dir (including POSIX-style in-place sessions)
+    without --split-vfx / --normal-maps / --combat-events prunes stale sidecars in out/ and export_2x/."""
+    from contextlib import contextmanager
+    import pixelsmith.anim as anim_mod
+    from pixelsmith.export_layers import (
+        _verify_manifest_and_images_with_reader,
+        _WindowsValidatedExportSession,
+    )
+
+    ws = tmp_path / "ws_stale_prune"
+    ws.mkdir()
+    (ws / ".git").mkdir()
+    sp = _make_blender_4layer_deliverable(ws, ws / "clip_prune")
+    out_dir = ws / "clip_prune" / "out"
+
+    # 1. Build WITH split-vfx + normal-maps + combat-events + export-scale 2
+    anim_build(
+        str(sp),
+        out_dir=str(out_dir),
+        workspace_root=str(ws),
+        split_vfx=True,
+        normal_maps=True,
+        combat_events=True,
+        export_scale=2,
+    )
+    stale_root_names = [
+        "blender_4layer_test_vfx_back.png",
+        "blender_4layer_test_body.png",
+        "blender_4layer_test_vfx_front.png",
+        "blender_4layer_test_body_normal.png",
+        "blender_4layer_test_normal.png",
+        "blender_4layer_test_combat_events.json",
+    ]
+    stale_2x_names = [
+        "blender_4layer_test_vfx_back.png",
+        "blender_4layer_test_body.png",
+        "blender_4layer_test_vfx_front.png",
+        "blender_4layer_test_body_normal.png",
+        "blender_4layer_test_normal.png",
+    ]
+    for fn in stale_root_names:
+        assert (out_dir / fn).is_file(), f"expected {fn} after first build"
+    for fn in stale_2x_names:
+        assert (out_dir / "export_2x" / fn).is_file(), f"expected export_2x/{fn} after first build"
+    assert (out_dir / "frames" / "blender_4layer_test_00_normal.png").is_file()
+
+    # Place an unrelated user file in out_dir to ensure surgical pruning never deletes unrelated files
+    keep_custom = out_dir / "custom_notes.txt"
+    keep_custom.write_text("keep me\n", encoding="utf-8")
+
+    # 2. Simulate an in-place POSIX-style session operating directly on existing out_dir
+    #    (bypasses Windows fresh-staging swap so we directly verify remove_files & prune_stale_files!)
+    prune_calls: list[tuple] = []
+    remove_calls: list[tuple] = []
+
+    class _InPlaceSession(_WindowsValidatedExportSession):
+        def __init__(self, target_dir: Path) -> None:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            self._target_abs = target_dir.resolve(strict=True)
+            self._out_abs = self._target_abs
+            self._root = self._target_abs
+            self.publication_mode = "in_place_test"
+
+        def commit(self) -> str:
+            return "in_place_test"
+
+        def abort(self) -> None:
+            pass
+
+        def remove_files(self, rel_dir_parts, names):
+            removed = super().remove_files(rel_dir_parts, names)
+            remove_calls.append((tuple(rel_dir_parts), sorted(names), sorted(removed)))
+            return removed
+
+        def prune_stale_files(self, rel_dir_parts, keep_names, suffix=".png"):
+            removed = super().prune_stale_files(rel_dir_parts, keep_names, suffix=suffix)
+            prune_calls.append((tuple(rel_dir_parts), suffix, sorted(removed)))
+            return removed
+
+        def verify_isolated_export(self):
+            mb = self._read_rel_bytes("manifest.json")
+            return _verify_manifest_and_images_with_reader(mb, self._read_rel_bytes)
+
+    @contextmanager
+    def _open_in_place(d):
+        sess = _InPlaceSession(Path(d))
+        yield sess
+
+    monkeypatch.setattr(anim_mod, "open_isolated_export_session", _open_in_place)
+
+    # Rebuild into the SAME out_dir with split_vfx=False, normal_maps=False, combat_events=False, export_scale=2
+    anim_build(
+        str(sp),
+        out_dir=str(out_dir),
+        workspace_root=str(ws),
+        split_vfx=False,
+        normal_maps=False,
+        combat_events=False,
+        export_scale=2,
+    )
+
+    for fn in stale_root_names:
+        assert not (out_dir / fn).exists(), f"stale root sidecar {fn} was NOT pruned!"
+    for fn in stale_2x_names:
+        assert not (out_dir / "export_2x" / fn).exists(), f"stale export_2x/{fn} was NOT pruned!"
+    assert not list((out_dir / "frames").glob("*_normal.png")), "stale frames/*_normal.png were NOT pruned!"
+    assert keep_custom.is_file(), "surgical sidecar pruning must preserve unrelated files in out_dir!"
+    assert any(c[0] == () and set(stale_root_names).issubset(set(c[2])) for c in remove_calls)
+    assert any(c[0] == ("export_2x",) and set(stale_2x_names).issubset(set(c[2])) for c in prune_calls)
+
+    # Standalone manifest verification still passes cleanly after in-place rebuild!
+    assert verify_standalone_manifest(out_dir / "manifest.json", workspace_root=out_dir)["ok"] is True
+
+    # Also verify real Windows staged rebuild leaves zero stale split/combat sidecars when toggled off
+    monkeypatch.undo()
+    anim_build(
+        str(sp),
+        out_dir=str(out_dir),
+        workspace_root=str(ws),
+        split_vfx=True,
+        normal_maps=True,
+        combat_events=True,
+        export_scale=2,
+    )
+    assert (out_dir / "blender_4layer_test_vfx_front.png").is_file()
+    anim_build(
+        str(sp),
+        out_dir=str(out_dir),
+        workspace_root=str(ws),
+        split_vfx=False,
+        normal_maps=True,
+        combat_events=False,
+        export_scale=2,
+    )
+    assert not (out_dir / "blender_4layer_test_vfx_front.png").exists()
+    assert not (out_dir / "blender_4layer_test_body_normal.png").exists()
+    assert not (out_dir / "blender_4layer_test_combat_events.json").exists()
+    assert not (out_dir / "export_2x" / "blender_4layer_test_vfx_front.png").exists()
+    assert (out_dir / "blender_4layer_test_normal.png").is_file()
+    gate_ok = run_gate(sp, workspace_root=str(ws), profile="deliver", build_missing=False)
+    assert gate_ok["overall_passed"] is True, f"expected deliver gate PASS after toggling off split-vfx: {gate_ok}"
+
