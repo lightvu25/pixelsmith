@@ -69,7 +69,7 @@ vfx_sparks @weapon_tip dir 15 spread 45 count 7 size 2 len 12 colors 12,11,4 lay
 
 Key Pass-2 rules:
 - **Anchor tokens (`anchors.json`):** Use `@weapon_tip`, `@weapon_tip+2,-1`, `@foot_r`, `@foot_r,@ground_y`, `@torso_center`, and `@ground_y` so VFX track the exact 3D/2.5D motion path across frames (`vfx_trail` follows sequential frame order `f4 -> f5 -> f6`, never collapsing to `base: "f0"`).
-- **Normal-map preservation:** Pixelsmith reconciles Pass-1 `normals/normal_cache.json` via `body_sha256`—untouched locked body pixels keep their exact 3D/analytic Pass-1 normals, `detail_overlay` pixels (like `rim_flare`) Sobel-blend crisp rim normals onto the body normal sheet, and `vfx_back` / `vfx_front` pixels encode flat `(128, 128, 255, 255)`.
+- **Normal-map preservation:** Pixelsmith reconciles Pass-1 `normals/normal_cache.json` via `body_sha256`—untouched locked body pixels keep their exact 3D/analytic Pass-1 normals, `detail_overlay` pixels (like `rim_flare`) use 2D EDT + luminance-relief normal synthesis (`synthesize_normal_map_2d`) onto the body normal sheet, and `vfx_back` / `vfx_front` pixels encode flat `(128, 128, 255, 255)`.
 - **Ground-lock on `detail_overlay`:** `detail_overlay` counts toward the `ground_y` floor mask—never paint `detail_overlay` pixels below `ground_y`! `vfx_dust` and `vfx_shockwave` clamp to `y <= ground_y` automatically unless `--allow-below-ground` is passed.
 - Pair procedural primitives with hand-placed freehand pixel clusters (`at` / `set` after `own -` + `layer vfx_front` + `own vfx_front`) following `references/vfx-impact-craft.md` and `VR-008`.
 

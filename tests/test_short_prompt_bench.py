@@ -1,4 +1,4 @@
-"""Task 10 TDD tests: Short-Prompt Benchmark (T1-T5), held_out_v15/, SKILL.md & 1.5.0 version alignment."""
+"""Task 10 TDD tests: Short-Prompt Benchmark (T1-T5), held_out_v15/, SKILL.md & 1.6.0 version alignment."""
 from __future__ import annotations
 
 import json

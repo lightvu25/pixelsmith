@@ -63,7 +63,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `profiles.py` | workflow routing (`pixelsmith plan route`) and complexity/escalation profiles |
 | `provenance.py` | per-pixel lineage tracking (`BuildOpTable`, MC-diff sheets, trace queries) |
 | `qa.py` | four-tier epistemic QA (`pixelsmith-qa-report/1`: Tier 1..4 + `INDETERMINATE` + overrides, ground/body-lock, anti-stiffness & depth QA) |
-| `qa_evidence.py` | annotated visual QA crop, overview (`--evidence-dir`), and combat `anim beat-strip` generator |
+| `qa_evidence.py` | annotated visual QA crop and overview generator (`--evidence-dir`) |
 | `ref_intel.py` | reference intelligence (`ref analyze`, `ref convert`, `ref pick`) |
 | `repair.py` | Level-1 layer scope locks & Level-2 `FrameSpec.base` DAG regression verification (`pixelsmith-repair-scope/1`) |
 | `retime.py` | rewrite `duration_ms` only: `--hold-extremes`, `--curve`, `--fps` |
