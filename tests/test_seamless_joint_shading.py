@@ -784,3 +784,280 @@ def test_bridge_continuity_pass_is_noop_when_articulated_and_runs_pre_outline(tm
     bb.ingest_blender_asset(glb, out_dir=ws / "i2", frames=1, joint_shading="articulated", workspace_root=ws)
 
     assert seen_modes == ["articulated", "seamless", "articulated", "seamless", "articulated"]
+
+
+def _blender_supported_on_host() -> bool:
+    info = bb.detect_blender()
+    return bool(info.get("available") and info.get("supported"))
+
+
+def _measure_part_normal_cliffs(
+    c_grid: np.ndarray,
+    p_grid: np.ndarray,
+    n_grid: np.ndarray,
+    limb_idxs: set[int],
+) -> Dict[str, int]:
+    """Count all-opaque same-Part-ID normal cliffs >45 deg across all parts and across limbs."""
+    op = c_grid >= 0
+    cos45 = math.cos(math.radians(45.0))
+    limb_arr = np.array(sorted(limb_idxs), dtype=np.int16) if limb_idxs else np.array([], dtype=np.int16)
+    intra_part_gt45 = 0
+    intra_limb_gt45 = 0
+
+    same_h = op[:, :-1] & op[:, 1:] & (p_grid[:, :-1] >= 0) & (p_grid[:, :-1] == p_grid[:, 1:])
+    if same_h.any():
+        dots_h = np.sum(n_grid[:, :-1] * n_grid[:, 1:], axis=-1)
+        cliff_h = same_h & (dots_h < cos45)
+        intra_part_gt45 += int(cliff_h.sum())
+        if limb_arr.size:
+            intra_limb_gt45 += int((cliff_h & np.isin(p_grid[:, :-1], limb_arr)).sum())
+
+    same_v = op[:-1, :] & op[1:, :] & (p_grid[:-1, :] >= 0) & (p_grid[:-1, :] == p_grid[1:, :])
+    if same_v.any():
+        dots_v = np.sum(n_grid[:-1, :] * n_grid[1:, :], axis=-1)
+        cliff_v = same_v & (dots_v < cos45)
+        intra_part_gt45 += int(cliff_v.sum())
+        if limb_arr.size:
+            intra_limb_gt45 += int((cliff_v & np.isin(p_grid[:-1, :], limb_arr)).sum())
+
+    return {
+        "intra_part_n_cliff_gt45": intra_part_gt45,
+        "intra_limb_n_cliff_gt45": intra_limb_gt45,
+    }
+
+
+def _run_blender_rig_case(
+    tmp_path: Path,
+    name: str,
+    rig: dict,
+    action: str,
+    *,
+    frames: int = 12,
+    outline: str = "selective",
+    joint_shading: str | None = None,
+):
+    from pixelsmith.anim import resolve_frames_with_trace
+    from pixelsmith.choreo import load_choreography
+    from pixelsmith.ground import evaluate_ground_plane
+    from pixelsmith.qa import check_low_detail_large_parts, evaluate_anim_qa
+    from pixelsmith.visual_plan import load_visual_plan
+
+    ws = tmp_path / name
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / ".git").mkdir(exist_ok=True)
+    rp = ws / "rig.json"
+    rp.write_text(json.dumps(rig, indent=2) + "\n", encoding="utf-8")
+    od = ws / "out"
+    rep = bb.draft_blender_rig(
+        rp,
+        action=action,
+        out_dir=od,
+        frames=frames,
+        normal_maps=True,
+        normal_y_convention="opengl",
+        outline=outline,
+        joint_shading=joint_shading,
+        workspace_root=ws,
+    )
+    sp = load_spec(rep["spec"], workspace_root=str(ws))
+    fr, op_t = resolve_frames_with_trace(sp)
+    vp = load_visual_plan(rep["visual_plan"])
+    ch = load_choreography(
+        rep["choreography"],
+        anatomy_spec=sp.anatomy_spec,
+        valid_frame_ids={f.id for f in sp.frames},
+    )
+    cache = json.loads(Path(rep["normal_cache"]).read_text(encoding="utf-8"))
+    gy, gp_findings = evaluate_ground_plane(sp, fr)
+    assert gy == rep["ground_y"]
+
+    for rf in fr:
+        d_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        n_rgba = np.asarray(Image.open(od / cache["frames"][rf.spec.id]["normal_png"]).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(d_rgba, n_rgba, label=f"{name}_{rf.spec.id}") == []
+
+    anat = sp.anatomy_spec
+    assert anat is not None
+    limb_idxs = {anat.part_to_idx[ln] for ln in rig["ik_chains"] if ln in anat.part_to_idx}
+    dark_idx = _darkest_palette_idx(rig["palette"])
+    f0 = fr[0]
+    n0 = _decode_normal_png(od / cache["frames"]["f0"]["normal_png"])
+    c0 = f0.grid.data
+    p0 = f0.m2_state.stack.comp_part
+    cliffs = _measure_part_normal_cliffs(c0, p0, n0, limb_idxs)
+    cont_f0 = _measure_limb_continuity(
+        np.where(np.isin(p0, list(limb_idxs)), c0, -1),
+        p0,
+        n0,
+        dark_idx,
+    )
+    ld_f0 = check_low_detail_large_parts(
+        f0.grid,
+        anatomy_spec=anat,
+        layers_spec=sp.layers_spec,
+        m2_state=f0.m2_state,
+        visual_plan=vp,
+        frame_id="f0",
+        style=sp.style,
+        spec_name=sp.name,
+    )
+    qa = evaluate_anim_qa(sp, fr, op_table=op_t, visual_plan=vp, choreo=ch)
+    return {
+        "rep": rep,
+        "od": od,
+        "sp": sp,
+        "fr": fr,
+        "vp": vp,
+        "cache": cache,
+        "gp_findings": gp_findings,
+        "ld_f0": ld_f0,
+        "qa": qa,
+        "cliffs": cliffs,
+        "cont_f0": cont_f0,
+    }
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_blender_draft_rig_seamless_reduces_intra_limb_cliffs_and_honors_3tone_lineless(tmp_path: Path):
+    # 1. quadruped 128x128 run (lineless, cel_bands=3, surface_detail=True): seamless vs articulated
+    q_run_s_rig = init_rig25d(archetype="quadruped", canvas_size=(128, 128))
+    q_run_s_rig["style_3d"] = {"cel_bands": 3, "surface_detail": True}
+    q_run_a_rig = copy.deepcopy(q_run_s_rig)
+    q_run_a_rig["style_3d"]["joint_shading"] = "articulated"
+
+    q_run_s = _run_blender_rig_case(tmp_path, "quad128_run_s", q_run_s_rig, "run", frames=12, outline="lineless")
+    q_run_a = _run_blender_rig_case(tmp_path, "quad128_run_a", q_run_a_rig, "run", frames=12, outline="lineless")
+
+    assert q_run_s["cliffs"]["intra_limb_n_cliff_gt45"] <= 40, (
+        f"quadruped 128 run seamless={q_run_s['cliffs']} articulated={q_run_a['cliffs']}"
+    )
+    assert q_run_s["cliffs"]["intra_part_n_cliff_gt45"] <= 110, (
+        f"quadruped 128 run seamless={q_run_s['cliffs']} articulated={q_run_a['cliffs']}"
+    )
+    assert q_run_s["cliffs"]["intra_limb_n_cliff_gt45"] < q_run_a["cliffs"]["intra_limb_n_cliff_gt45"]
+    assert q_run_s["cont_f0"]["interior_gt45"] <= q_run_a["cont_f0"]["interior_gt45"]
+
+    # 2. quadruped 128x128 idle (lineless, cel_bands=3, surface_detail=True)
+    q_idle_rig = init_rig25d(archetype="quadruped", canvas_size=(128, 128))
+    q_idle_rig["style_3d"] = {"cel_bands": 3, "surface_detail": True}
+    q_idle_s = _run_blender_rig_case(tmp_path, "quad128_idle_s", q_idle_rig, "idle", frames=12, outline="lineless")
+
+    pal_rgb = np.array([parse_hex(hx) for hx in q_run_s_rig["palette"]], dtype=np.uint8)
+    pal_lum = srgb_to_lab(pal_rgb)[:, 0]
+
+    for label, res in (("quad128_run", q_run_s), ("quad128_idle", q_idle_s)):
+        assert res["gp_findings"] == [], f"{label} ground penetration: {res['gp_findings']}"
+        assert res["ld_f0"] == [], f"{label} low-detail-large-part: {res['ld_f0']}"
+        codes = {f["code"] for f in res["qa"]["findings"]}
+        for forbidden in ("new-part-hole", "low-detail-large-part", "ground-plane-penetration", "deform-shimmer-budget"):
+            assert forbidden not in codes, f"{label} QA emitted {forbidden}: {res['qa']['findings']}"
+
+        anat = res["sp"].anatomy_spec
+        c0 = res["fr"][0].grid.data
+        p0 = res["fr"][0].m2_state.stack.comp_part
+        # <= 3 unique diffuse colors on foreground leg parts (and every body/limb part)
+        for pname in ("fore_r", "hind_r", "fore_l", "hind_l", "torso", "head"):
+            pidx = anat.part_to_idx[pname]
+            pm = (c0 >= 0) & (p0 == pidx)
+            assert pm.any(), f"{label} missing part {pname}"
+            uniq = np.unique(c0[pm])
+            assert len(uniq) <= 3, f"{label} part {pname} used >3 tones: {uniq.tolist()}"
+            m = _part_detail_metrics(c0, p0, pidx)
+            if m["n_int"] >= 120:
+                assert m["cl_per_100"] >= 2.0, f"{label} part {pname} cl_per_100={m['cl_per_100']} < 2.0 ({m})"
+
+        # Far limbs (fore_l/hind_l) stay darker than near limbs (fore_r/hind_r)
+        near_m = (c0 >= 0) & np.isin(p0, [anat.part_to_idx["fore_r"], anat.part_to_idx["hind_r"]])
+        far_m = (c0 >= 0) & np.isin(p0, [anat.part_to_idx["fore_l"], anat.part_to_idx["hind_l"]])
+        assert float(pal_lum[c0[near_m]].mean()) > float(pal_lum[c0[far_m]].mean())
+
+    # 3. quadruped 128x128 idle (lineless, cel_bands=3, cel_only=True) -> pure flat_cel <= 3 tones
+    q_co_rig = init_rig25d(archetype="quadruped", canvas_size=(128, 128))
+    q_co_rig["style_3d"] = {"cel_bands": 3, "cel_only": True}
+    q_co = _run_blender_rig_case(tmp_path, "quad128_idle_celonly", q_co_rig, "idle", frames=12, outline="lineless")
+    assert q_co["vp"]["form"]["mode"] == "flat_cel"
+    anat_co = q_co["sp"].anatomy_spec
+    c_co = q_co["fr"][0].grid.data
+    p_co = q_co["fr"][0].m2_state.stack.comp_part
+    for pname, pidx in anat_co.part_to_idx.items():
+        if anat_co.parts[pname].ephemeral_vfx:
+            continue
+        pm = (c_co >= 0) & (p_co == pidx)
+        if pm.any():
+            assert len(np.unique(c_co[pm])) <= 3, f"cel_only {pname} used >3 tones"
+
+    # 4. humanoid 64x64 attack (selective, cel_bands=4): seamless vs articulated
+    h_atk_s_rig = init_rig25d(archetype="humanoid", canvas_size=(64, 64))
+    h_atk_s_rig["style_3d"] = {"cel_bands": 4}
+    h_atk_a_rig = copy.deepcopy(h_atk_s_rig)
+    h_atk_a_rig["style_3d"]["joint_shading"] = "articulated"
+
+    h_atk_s = _run_blender_rig_case(tmp_path, "hum64_atk_s", h_atk_s_rig, "attack", frames=12, outline="selective")
+    h_atk_a = _run_blender_rig_case(tmp_path, "hum64_atk_a", h_atk_a_rig, "attack", frames=12, outline="selective")
+
+    assert h_atk_s["cliffs"]["intra_limb_n_cliff_gt45"] <= 15, (
+        f"humanoid 64 attack seamless={h_atk_s['cliffs']} articulated={h_atk_a['cliffs']}"
+    )
+    assert h_atk_s["cliffs"]["intra_limb_n_cliff_gt45"] < h_atk_a["cliffs"]["intra_limb_n_cliff_gt45"]
+    assert h_atk_s["gp_findings"] == []
+    assert "new-part-hole" not in {f["code"] for f in h_atk_s["qa"]["findings"]}
+
+
+@pytest.mark.skipif(not _blender_supported_on_host(), reason="Blender >= 4.2 not installed")
+def test_blender_draft_rig_extreme_fold_and_rigid_attachment_stay_clean(tmp_path: Path):
+    rig = init_rig25d(archetype="humanoid", canvas_size=(64, 64))
+    pal_rgb = np.array([parse_hex(hx) for hx in rig["palette"]], dtype=np.uint8)
+    pal_lum = srgb_to_lab(pal_rgb)[:, 0]
+    brightest_idx = int(np.argmax(pal_lum))
+
+    # Sharp ~175 deg knee fold on foot_r/foot_l (target pulled tightly right up under origin)
+    for kf in rig["actions"]["idle"]:
+        ox_r, oy_r = rig["ik_chains"]["foot_r"]["origin"]
+        kf["ik_targets"]["foot_r"] = [ox_r + 0.5, oy_r - 1.5]
+        ox_l, oy_l = rig["ik_chains"]["foot_l"]["origin"]
+        kf["ik_targets"]["foot_l"] = [ox_l - 0.5, oy_l - 1.5]
+
+    rig["attachments"] = [
+        {
+            "id": "bright_blade",
+            "mount": "hand_r",
+            "shape": "blade",
+            "length_px": 18.0,
+            "width_px": 3.5,
+            "angle_offset_deg": -25.0,
+            "color_indices": [brightest_idx],
+            "anchors": ["weapon_base", "weapon_tip"],
+        }
+    ]
+
+    res = _run_blender_rig_case(tmp_path, "extreme_fold_blade", rig, "idle", frames=6, outline="selective")
+    assert res["gp_findings"] == []
+    assert "new-part-hole" not in {f["code"] for f in res["qa"]["findings"]}
+
+    anat = res["sp"].anatomy_spec
+    assert anat is not None
+    hand_r_idx = anat.part_to_idx["hand_r"]
+    for rf in res["fr"]:
+        norm_rgba = np.asarray(
+            Image.open(res["od"] / res["cache"]["frames"][rf.spec.id]["normal_png"]).convert("RGBA"),
+            dtype=np.uint8,
+        )
+        diff_rgba = np.asarray(rf.grid.to_image(1).convert("RGBA"), dtype=np.uint8)
+        assert verify_normal_map_parity(diff_rgba, norm_rgba, label=rf.spec.id) == []
+
+        op = rf.grid.data >= 0
+        raw_n = (norm_rgba[..., :3].astype(np.float32) / 127.5) - 1.0
+        assert np.isfinite(raw_n[op]).all()
+        mags = np.linalg.norm(raw_n[op], axis=-1)
+        assert float(mags.min()) >= 0.95 and float(mags.max()) <= 1.05, (
+            f"{rf.spec.id}: |N| out of [0.95, 1.05]: min={mags.min():.3f}, max={mags.max():.3f}"
+        )
+
+    # Verify crisp weapon-vs-arm boundary on frame 0
+    c0 = res["fr"][0].grid.data
+    p0 = res["fr"][0].m2_state.stack.comp_part
+    blade_m = (p0 == hand_r_idx) & (c0 == brightest_idx)
+    arm_m = (p0 == hand_r_idx) & (c0 >= 0) & (c0 != brightest_idx)
+    assert int(blade_m.sum()) >= 12, f"bright blade pixels missing: {int(blade_m.sum())}"
+    assert int(arm_m.sum()) >= 10, f"arm pixels missing on hand_r: {int(arm_m.sum())}"
+    assert float(pal_lum[brightest_idx]) - float(pal_lum[c0[arm_m]].mean()) >= 15.0

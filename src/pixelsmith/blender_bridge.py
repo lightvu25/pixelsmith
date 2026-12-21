@@ -2316,6 +2316,7 @@ def _build_draft_rig_job_payload(
     poses: Sequence[Dict[str, Any]],
     ground_y: int,
     camera_view: str,
+    joint_shading: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Tuple[int, int, int]]]:
     """Pre-solve `pixelsmith-rig25d/1` 3D kinematics into a self-contained job JSON for Blender."""
     from .kinematics import solve_two_bone_2d
@@ -2323,6 +2324,7 @@ def _build_draft_rig_job_payload(
         _dedup_keep_order,
         _primary_driver_limb,
         _resolve_attachment_mount,
+        _resolve_joint_shading,
         _resolve_surface_detail_cfg,
         _rot_yaw_lean,
     )
@@ -2558,6 +2560,7 @@ def _build_draft_rig_job_payload(
         })
 
     sd_cfg = _resolve_surface_detail_cfg(rig)
+    eff_joint_shading = joint_shading if joint_shading is not None else _resolve_joint_shading(rig)
     job = {
         "mode": "draft_rig",
         "action": action,
@@ -2565,6 +2568,7 @@ def _build_draft_rig_job_payload(
         "canvas_size": [w_c, h_c],
         "ground_y": ground_y,
         "camera_view": camera_view,
+        "joint_shading": eff_joint_shading,
         "style_3d": dict(rig.get("style_3d") or {}),
         "detail_preset": str(sd_cfg.get("preset", "armored")),
         "part_ramps": part_ramps,
@@ -2669,6 +2673,7 @@ def draft_blender_rig(
         poses=poses,
         ground_y=ground_y,
         camera_view=camera_view,
+        joint_shading=_eff_joint_shading,
     )
     diff_frames, norm_frames, pid_frames, raw_anchors, _meta = _run_blender_worker_and_read_passes(
         str(bl_info["path"]),
