@@ -1,0 +1,20 @@
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+layer fg_limbs
+move_part arm_r by 0,1 --self-only --over
+layer fg_weapon
+move_part blade by 0,1 --self-only --over
+rotate_part blade by 48 around 37,32 --self-only --over method rotsprite
+
+own -
+vfx_trail @weapon_tip frames 3 width 6 colors a,9,8 erode 0.45 hot_edge seed 3 layer vfx_front part vfx_front segment seg_vfx_front
+vfx_impact_flash @weapon_tip r 14 style rim_flare colors a,9 layer detail_overlay part detail_overlay segment seg_detail_overlay
+vfx_shockwave @foot_r rx 13 ry 3 debris 4 seed 2 colors a,9,8 layer vfx_front part vfx_front segment seg_vfx_front
+# Pass-2 defect: unauthorized 4px mutation on SHA-256 locked body layer
+own -
+layer body
+own torso
+set 26,34 3
+set 27,34 3
+set 26,35 3
+set 27,35 3

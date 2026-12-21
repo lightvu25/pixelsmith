@@ -1,0 +1,113 @@
+{
+  "schema": "pixelsmith-layers/1",
+  "anatomy": "anatomy.json",
+  "flip_x_policy": "forbidden",
+  "segments_grid": "master.segments",
+  "layers": [
+    {
+      "id": "vfx_back",
+      "name": "VFX Back",
+      "z": 5,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "bg_limbs",
+      "name": "Back Limbs",
+      "z": 10,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "body",
+      "name": "Body",
+      "z": 20,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "fg_limbs",
+      "name": "Front Limbs",
+      "z": 30,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "fg_weapon",
+      "name": "Front Weapon",
+      "z": 32,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "detail_overlay",
+      "name": "Detail Overlay",
+      "z": 35,
+      "visible": true,
+      "opacity": 255
+    },
+    {
+      "id": "vfx_front",
+      "name": "VFX Front",
+      "z": 50,
+      "visible": true,
+      "opacity": 255
+    }
+  ],
+  "segments": {
+    "seg_torso": {
+      "part": "torso",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_head": {
+      "part": "head",
+      "layer": "body",
+      "mirror_segment": null
+    },
+    "seg_arm_l": {
+      "part": "arm_l",
+      "layer": "bg_limbs",
+      "mirror_segment": null
+    },
+    "seg_leg_l": {
+      "part": "leg_l",
+      "layer": "bg_limbs",
+      "mirror_segment": null
+    },
+    "seg_arm_r": {
+      "part": "arm_r",
+      "layer": "fg_limbs",
+      "mirror_segment": null
+    },
+    "seg_leg_r": {
+      "part": "leg_r",
+      "layer": "fg_limbs",
+      "mirror_segment": null
+    },
+    "seg_blade": {
+      "part": "blade",
+      "layer": "fg_weapon",
+      "mirror_segment": null
+    },
+    "seg_vfx_back": {
+      "part": "vfx_back",
+      "layer": "vfx_back",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    },
+    "seg_detail_overlay": {
+      "part": "detail_overlay",
+      "layer": "detail_overlay",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    },
+    "seg_vfx_front": {
+      "part": "vfx_front",
+      "layer": "vfx_front",
+      "mirror_segment": null,
+      "ephemeral_vfx": true
+    }
+  },
+  "underpaint_contracts": []
+}
