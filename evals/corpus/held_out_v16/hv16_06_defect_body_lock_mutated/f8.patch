@@ -1,0 +1,9 @@
+layer fg_limbs
+move_part arm_r by 0,1 --self-only --over
+layer fg_weapon
+move_part blade by 0,1 --self-only --over
+rotate_part blade by 26 around 37,32 --self-only --over method rotsprite
+
+own -
+vfx_clear
+vfx_clear detail_overlay

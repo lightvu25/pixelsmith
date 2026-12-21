@@ -1,0 +1,99 @@
+{
+  "name": "sentinel_idle",
+  "pipeline_mode": "pure_2d",
+  "master": "../../master.pgrid",
+  "anatomy": "../../anatomy.json",
+  "layers": "../../layers.json",
+  "choreography": "choreography.json",
+  "ground_policy": "fixed_floor",
+  "ground_y": 56,
+  "loop": true,
+  "anchor": "bottom",
+  "root_motion": false,
+  "style": "smooth",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 160,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 110,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 110,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 170,
+      "kind": "key"
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "patch": "f6.patch",
+      "duration_ms": 160,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "patch": "f7.patch",
+      "duration_ms": 110,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "patch": "f8.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "patch": "f9.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "patch": "f10.patch",
+      "duration_ms": 110,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "patch": "f11.patch",
+      "duration_ms": 150,
+      "kind": "key"
+    }
+  ]
+}

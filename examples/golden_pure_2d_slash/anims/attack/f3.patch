@@ -1,0 +1,17 @@
+layer bg_cape
+rotate_part cape by 4 around 14,24 --self-only --over method rotsprite
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+layer fg_limbs
+rotate_part arm_r by -50 around 23,26 --self-only --over method rotsprite
+layer fg_weapon
+rotate_part blade by -50 around 23,26 --self-only --over method rotsprite
+rotate_part blade by -20 around 26,22 --self-only --over method rotsprite
+own -
+layer vfx_back
+own vfx_back
+vfx_dust 12,@ground_y r 4 dir left style pushoff seed 3 colors c,d,e layer vfx_back
+own -
+layer vfx_front
+own vfx_front
+vfx_impact_flash 19,6 r 5 style star_burst dir -20 colors c,4,b layer vfx_front

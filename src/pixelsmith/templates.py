@@ -255,6 +255,9 @@ def scaffold(
     with_contracts: bool = False,
     normal_maps: bool = False,
     normal_y_convention: str = "opengl",
+    pipeline_mode: Optional[str] = None,
+    ground_policy: Optional[str] = None,
+    ground_y: Optional[int] = None,
 ) -> dict:
     """Write spec.json and patch stubs into out_dir. Returns the spec dict.
 
@@ -271,6 +274,15 @@ def scaffold(
         raise ValueError("inbetweens must be between 0 and 3")
     if frames is not None and frames < 1:
         raise ValueError("frames must be at least 1")
+    from .anim import PIPELINE_MODES
+    from .ground import GROUND_POLICIES
+
+    if pipeline_mode is not None and pipeline_mode not in PIPELINE_MODES:
+        raise ValueError(f"pipeline_mode must be one of {', '.join(PIPELINE_MODES)} (got {pipeline_mode!r})")
+    if ground_policy is not None and ground_policy not in GROUND_POLICIES:
+        raise ValueError(f"ground_policy must be one of {', '.join(GROUND_POLICIES)} (got {ground_policy!r})")
+    if ground_y is not None and (isinstance(ground_y, bool) or not isinstance(ground_y, int) or ground_y < 0):
+        raise ValueError(f"ground_y must be a non-negative integer (got {ground_y!r})")
 
     if template == "custom":
         if style in ("sketch", "limited") or inbetweens == 0:
@@ -410,18 +422,29 @@ def scaffold(
             entry["duration_ms"] = const_ms
         checks["uniform_check"] = 0
         checks["ease_check"] = 0
+    eff_anchor = anchor if anchor is not None else tpl["anchor"]
+    eff_ground_policy = (
+        ground_policy
+        if ground_policy is not None
+        else ("fixed_floor" if eff_anchor == "bottom" else "unconstrained")
+    )
     spec = {
         "name": name,
         "master": rel_master,
         "style": style,
         "loop": loop,
-        "anchor": anchor if anchor is not None else tpl["anchor"],
+        "anchor": eff_anchor,
+        "ground_policy": eff_ground_policy,
         "root_motion": tpl["root_motion"],
         "ppu": ppu,
         "pivot": "bottom",
         "checks": checks,
         "frames": spec_frames,
     }
+    if pipeline_mode is not None:
+        spec["pipeline_mode"] = pipeline_mode
+    if ground_y is not None:
+        spec["ground_y"] = int(ground_y)
     if pingpong:
         spec["direction"] = "pingpong"
     if normal_maps:

@@ -1,0 +1,90 @@
+{
+  "schema": "pixelsmith-normal-cache/1",
+  "y_convention": "opengl",
+  "frames": {
+    "f0": {
+      "sha256": "f71197f827eb4b73d37ddc9e830dd079895b2e08341877f361995d4841c6d7ac",
+      "normal_png": "normals/f0_normal.png",
+      "body_sha256": "f71197f827eb4b73d37ddc9e830dd079895b2e08341877f361995d4841c6d7ac",
+      "body_normal_png": "normals/f0_body_normal.png"
+    },
+    "f1": {
+      "sha256": "5a9e20bfc6de12d89bae4e027b26949eb4f1b52574f23f7330d5986930beff12",
+      "normal_png": "normals/f1_normal.png",
+      "body_sha256": "5a9e20bfc6de12d89bae4e027b26949eb4f1b52574f23f7330d5986930beff12",
+      "body_normal_png": "normals/f1_body_normal.png"
+    },
+    "f2": {
+      "sha256": "82437b260894476251330f67716295bf1c46c1e034217724a1fbdf732ea01c70",
+      "normal_png": "normals/f2_normal.png",
+      "body_sha256": "82437b260894476251330f67716295bf1c46c1e034217724a1fbdf732ea01c70",
+      "body_normal_png": "normals/f2_body_normal.png"
+    },
+    "f3": {
+      "sha256": "3104038f5bcb840e5350ee5c8ab6fc91709aa1f18a1e5777457eaff75c6beee0",
+      "normal_png": "normals/f3_normal.png",
+      "body_sha256": "3104038f5bcb840e5350ee5c8ab6fc91709aa1f18a1e5777457eaff75c6beee0",
+      "body_normal_png": "normals/f3_body_normal.png"
+    },
+    "f4": {
+      "sha256": "d453a7d04a63ad446acdfbf382d9f767b80c7612e006ffb226f31dcd55d3f059",
+      "normal_png": "normals/f4_normal.png",
+      "body_sha256": "d453a7d04a63ad446acdfbf382d9f767b80c7612e006ffb226f31dcd55d3f059",
+      "body_normal_png": "normals/f4_body_normal.png"
+    },
+    "f5": {
+      "sha256": "53d7953d0b42da09fcf64b8ae552ee1bebce765ac02df0dc39181eef52e46ea1",
+      "normal_png": "normals/f5_normal.png",
+      "body_sha256": "7377f873e54a6a62db19f17610d0db1d76c37fd4ae0bb5f9ab2b1132003e12c8",
+      "body_normal_png": "normals/f5_body_normal.png"
+    },
+    "f6": {
+      "sha256": "354335edbee4fae02c2ba28f6d40ce44d9501e179dda86531e4863d1a54b8ac0",
+      "normal_png": "normals/f6_normal.png",
+      "body_sha256": "a0e9152ba9e95af8ff3d777a83ec45e3db389f51ae0f19e8519ec8621fa3c742",
+      "body_normal_png": "normals/f6_body_normal.png"
+    },
+    "f7": {
+      "sha256": "fc2ffe1c6c02aa84ddecff8856574bf2398522ea84f86d4dcac5855089d6f4d6",
+      "normal_png": "normals/f7_normal.png",
+      "body_sha256": "6a7f380c3c3a021d284922e7ab3772862d6fdd7ee663cf48d012ed2718a770a1",
+      "body_normal_png": "normals/f7_body_normal.png"
+    },
+    "f8": {
+      "sha256": "aad0c0d572a6cd321d724d6e82198deb43bd0ffe1757bbe8d6fbd4d56e217ccf",
+      "normal_png": "normals/f8_normal.png",
+      "body_sha256": "aad0c0d572a6cd321d724d6e82198deb43bd0ffe1757bbe8d6fbd4d56e217ccf",
+      "body_normal_png": "normals/f8_body_normal.png"
+    },
+    "f9": {
+      "sha256": "902a561492bc46326553dbf05dfe9a43350ce6784101a331575de8ab3d0132b8",
+      "normal_png": "normals/f9_normal.png",
+      "body_sha256": "902a561492bc46326553dbf05dfe9a43350ce6784101a331575de8ab3d0132b8",
+      "body_normal_png": "normals/f9_body_normal.png"
+    },
+    "f10": {
+      "sha256": "185a0a84f13d855bb632cfb09e1afff5b9a019eacfda0a5dd683e6a324852095",
+      "normal_png": "normals/f10_normal.png",
+      "body_sha256": "185a0a84f13d855bb632cfb09e1afff5b9a019eacfda0a5dd683e6a324852095",
+      "body_normal_png": "normals/f10_body_normal.png"
+    },
+    "f11": {
+      "sha256": "cafa5734288a3f787c494e90ec77d418e0b75f20754dbb5c36f0fdfda7c87ac5",
+      "normal_png": "normals/f11_normal.png",
+      "body_sha256": "cafa5734288a3f787c494e90ec77d418e0b75f20754dbb5c36f0fdfda7c87ac5",
+      "body_normal_png": "normals/f11_body_normal.png"
+    },
+    "f12": {
+      "sha256": "be2c7f4d7cf81114a46c285b8780f29b35d0577db582b9a8f0e114b1edf976fb",
+      "normal_png": "normals/f12_normal.png",
+      "body_sha256": "be2c7f4d7cf81114a46c285b8780f29b35d0577db582b9a8f0e114b1edf976fb",
+      "body_normal_png": "normals/f12_body_normal.png"
+    },
+    "f13": {
+      "sha256": "f71197f827eb4b73d37ddc9e830dd079895b2e08341877f361995d4841c6d7ac",
+      "normal_png": "normals/f13_normal.png",
+      "body_sha256": "f71197f827eb4b73d37ddc9e830dd079895b2e08341877f361995d4841c6d7ac",
+      "body_normal_png": "normals/f13_body_normal.png"
+    }
+  }
+}

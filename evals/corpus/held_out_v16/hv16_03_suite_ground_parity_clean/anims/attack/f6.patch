@@ -1,0 +1,9 @@
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+layer fg_limbs
+move_part arm_r by 0,2 --self-only --over
+layer fg_weapon
+move_part blade by 0,2 --self-only --over
+rotate_part blade by 60 around 37,33 --self-only --over method rotsprite
+vfx_smear_fan 32,33 r_in 13 r_out 27 from -45 to 28 style serrated erode 0.70 seed 7 colors 9,8 layer vfx part vfx segment seg_vfx
+vfx_sparks 50,35 dir 15 spread 48 count 6 size 2 len 8 seed 5 colors a,9,8 layer vfx part vfx segment seg_vfx

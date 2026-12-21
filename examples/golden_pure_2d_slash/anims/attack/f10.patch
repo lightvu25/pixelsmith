@@ -1,0 +1,7 @@
+layer bg_cape
+rotate_part cape by 2 around 14,24 --self-only --over method rotsprite
+layer fg_limbs
+rotate_part arm_r by 6 around 23,26 --self-only --over method rotsprite
+layer fg_weapon
+rotate_part blade by 6 around 23,26 --self-only --over method rotsprite
+rotate_part blade by 6 around 28,27 --self-only --over method rotsprite

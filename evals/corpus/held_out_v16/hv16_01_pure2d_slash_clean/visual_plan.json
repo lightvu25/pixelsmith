@@ -1,0 +1,129 @@
+{
+  "schema": "pixelsmith-visual-plan/1",
+  "intent": {
+    "subject": "crimson_lancer_slash",
+    "role": "game_sprite",
+    "viewing_scale": "1x",
+    "hard_constraints": [
+      "palette-locked",
+      "pixel-crisp-no-aa"
+    ],
+    "acceptance_criteria": [
+      "readable silhouette at 1x",
+      "zero unexplained stray pixels"
+    ],
+    "canvas": [
+      48,
+      48
+    ]
+  },
+  "planes": {
+    "mode": "layered",
+    "depth_order": [
+      "bg_limbs",
+      "body",
+      "fg_limbs",
+      "fg_weapon",
+      "vfx"
+    ],
+    "notes": "",
+    "layers_ref": "layers.json"
+  },
+  "anatomy": {
+    "mode": "rigged",
+    "parts_summary": [],
+    "attachment_notes": "",
+    "anatomy_ref": "anatomy.json"
+  },
+  "shape": {
+    "silhouette_goal": "clear recognizable crimson_lancer_slash silhouette at native 1x resolution",
+    "proportion_notes": "",
+    "negative_space_cues": [],
+    "key_readability_features": []
+  },
+  "form": {
+    "mode": "volumetric_2d",
+    "primary_masses": [],
+    "plane_breaks": []
+  },
+  "materials": {
+    "armor": {
+      "surface_class": "cloth",
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3"
+      ],
+      "assigned_parts": [
+        "torso",
+        "head"
+      ]
+    },
+    "back_limbs": {
+      "surface_class": "leather",
+      "palette_chars": [
+        "0",
+        "4",
+        "5"
+      ],
+      "assigned_parts": [
+        "arm_l",
+        "leg_l"
+      ]
+    },
+    "front_limbs": {
+      "surface_class": "leather",
+      "palette_chars": [
+        "0",
+        "5",
+        "6",
+        "7"
+      ],
+      "assigned_parts": [
+        "arm_r",
+        "leg_r"
+      ]
+    },
+    "steel": {
+      "surface_class": "metal",
+      "palette_chars": [
+        "0",
+        "1",
+        "2",
+        "3"
+      ],
+      "assigned_parts": [
+        "blade"
+      ]
+    },
+    "vfx_energy": {
+      "surface_class": "emissive",
+      "palette_chars": [
+        "8",
+        "9",
+        "a"
+      ],
+      "assigned_parts": [
+        "vfx"
+      ]
+    }
+  },
+  "palette_light": {
+    "palette_source": "#14121e,#343e56,#586a8e,#96aed6,#522a26,#6e3a32,#c26248,#ea986c,#da6624,#ffce44,#fffada",
+    "light_dir": "top-left",
+    "outline_mode": "selective",
+    "value_hierarchy": "dark outline/core -> mid local mass -> bright directional highlight",
+    "hue_shift_notes": "hue-shift shadows cool and highlights warm within locked palette"
+  },
+  "pixel_grammar": {
+    "cluster_strategy": "coherent varied clusters following form; avoid repetitive 2x2 blocks and noise",
+    "dither_policy": "none",
+    "intentional_1px": [],
+    "contour_rules": "selective contour without accidental double-pixel corners"
+  },
+  "motion": {
+    "mode": "animated",
+    "anticipated_clearance_parts": []
+  }
+}

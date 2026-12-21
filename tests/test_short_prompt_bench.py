@@ -1,4 +1,4 @@
-"""Task 10 TDD tests: Short-Prompt Benchmark (T1-T5), held_out_v15/, SKILL.md & 1.5.0 version alignment."""
+"""Task 10 TDD tests: Short-Prompt Benchmark (T1-T5), held_out_v15/, SKILL.md & 1.6.0 version alignment."""
 from __future__ import annotations
 
 import json
@@ -164,31 +164,32 @@ def test_short_prompt_bench_negative_and_runs_dir(tmp_path: Path):
     assert rep["runs_summary"]["external_runs_count"] == 1
 
 
-def test_version_alignment_1_5_1_and_skill_md_contract():
+def test_version_alignment_1_6_0_and_skill_md_contract():
     with (ROOT / "pyproject.toml").open("rb") as fh:
         py_ver = tomllib.load(fh)["project"]["version"]
-    assert py_ver == "1.5.1"
-    assert pixelsmith.__version__ == "1.5.1"
+    assert py_ver == "1.6.0"
+    assert pixelsmith.__version__ == "1.6.0"
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "version-1.5.1" in readme
+    assert "version-1.6.0" in readme
 
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "## 1.5.1" in changelog
+    assert "## 1.6.0" in changelog
 
     ctx = (ROOT / "prompts" / "context.md").read_text(encoding="utf-8")
     plan1 = (ROOT / "prompts" / "1-plan.md").read_text(encoding="utf-8")
-    assert "v1.5.1" in ctx
-    assert "v1.5.1" in plan1
+    assert "v1.6.0" in ctx
+    assert "v1.6.0" in plan1
 
     skill_text = (ROOT / "skills" / "pixelsmith" / "SKILL.md").read_text(encoding="utf-8")
     skill_lines = skill_text.splitlines()
     assert len(skill_lines) <= 110, f"SKILL.md exceeded 110 lines ({len(skill_lines)})"
 
-    # Top-of-file Aseprite handoff-only rule & v1.5.1 command coverage
+    # Top-of-file Aseprite handoff-only rule & legacy + v1.6.0 command/invariant coverage
     head_text = "\n".join(skill_lines[:25]).lower()
     assert "aseprite" in head_text and "handoff" in head_text
     for token in (
+        # Legacy tokens
         "spec compile",
         "spec resolve",
         "choreo",
@@ -207,5 +208,19 @@ def test_version_alignment_1_5_1_and_skill_md_contract():
         "gate",
         "--profile deliver",
         "--export-scale",
+        # v1.6.0 dual-mode, ground-lock, body-lock, and export tokens
+        "pure_2d",
+        "hybrid_3d_2d",
+        "ground_y",
+        "fixed_floor",
+        "backend detect",
+        "render3d ingest",
+        "lock-body",
+        "locked-body-layer-mutated",
+        "beat-strip",
+        "--split-vfx",
+        "--combat-events",
+        "own -",
+        "VR-001..VR-008",
     ):
         assert token in skill_text, f"SKILL.md missing {token!r}"

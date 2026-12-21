@@ -489,10 +489,38 @@ def _draft_flat_commands(
     return [f"move {bx},{by},{bw},{bh} by {cdx},{cdy}"]
 
 
-def _resolve_single_frame_state(spec: AnimSpec, fs: FrameSpec, base_rf: ResolvedFrame, patch_text: str) -> ResolvedFrame:
+def _resolve_single_frame_state(
+    spec: AnimSpec,
+    fs: FrameSpec,
+    base_rf: ResolvedFrame,
+    patch_text: str,
+    *,
+    f0_rf: Optional[ResolvedFrame] = None,
+    prev_frame_ids: Sequence[str] = (),
+) -> ResolvedFrame:
+    from .vfx_ops import resolve_vfx_ground_context, sequential_prev_frame_ids
+
+    anc_data = getattr(spec, "anchors_data", None)
+    token_gy, clamp_gy = resolve_vfx_ground_context(spec, f0_rf if f0_rf is not None else base_rf)
+    eff_prev = tuple(prev_frame_ids)
+    if not eff_prev:
+        for idx_f, cand in enumerate(spec.frames):
+            if cand.id == fs.id:
+                eff_prev = sequential_prev_frame_ids(spec, idx_f)
+                break
     if spec.layers_spec is not None:
         assert base_rf.m2_state is not None
-        res = apply_m2_patch(base_rf.m2_state, patch_text, spec.layers_spec, fs.id, source_file=fs.patch or fs.id)
+        res = apply_m2_patch(
+            base_rf.m2_state,
+            patch_text,
+            spec.layers_spec,
+            fs.id,
+            source_file=fs.patch or fs.id,
+            anchors_data=anc_data,
+            ground_y=token_gy,
+            clamp_ground_y=clamp_gy,
+            prev_frame_ids=eff_prev,
+        )
         st = res.state
         st.base_id = fs.base
         return ResolvedFrame(fs, st.grid, res.changed_pixels, res.commands == 0, m2_state=st)
@@ -501,13 +529,31 @@ def _resolve_single_frame_state(spec: AnimSpec, fs: FrameSpec, base_rf: Resolved
         anat = spec.anatomy_spec
         m0_masks = {name: (anat.parts_grid == idx) for name, idx in anat.part_to_idx.items()}
         res_m1 = apply_m1_patch(
-            base_rf.m1_state, patch_text, anat, {fs.base or "master": base_rf.m1_state}, fs.id,
-            m0_masks=m0_masks, source_file=fs.patch or fs.id,
+            base_rf.m1_state,
+            patch_text,
+            anat,
+            {fs.base or "master": base_rf.m1_state},
+            fs.id,
+            m0_masks=m0_masks,
+            source_file=fs.patch or fs.id,
+            anchors_data=anc_data,
+            ground_y=token_gy,
+            clamp_ground_y=clamp_gy,
+            prev_frame_ids=eff_prev,
         )
         st_m1 = res_m1.state
         st_m1.base_id = fs.base
         return ResolvedFrame(fs, st_m1.grid, res_m1.changed_pixels, res_m1.commands == 0, m1_state=st_m1)
-    res_f = apply_patch(base_rf.grid, patch_text, frame_id=fs.id, source_file=fs.patch or fs.id)
+    res_f = apply_patch(
+        base_rf.grid,
+        patch_text,
+        frame_id=fs.id,
+        source_file=fs.patch or fs.id,
+        anchors_data=anc_data,
+        ground_y=token_gy,
+        clamp_ground_y=clamp_gy,
+        prev_frame_ids=eff_prev,
+    )
     return ResolvedFrame(fs, res_f.grid, res_f.changed_pixels, res_f.commands == 0)
 
 
@@ -773,7 +819,13 @@ def draft_inbetweens(
         patch_text = header + "\n".join(cmds) + "\n"
         target_p.write_text(patch_text, encoding="utf-8")
         # Keep in-memory resolved state current so chained in-betweens (`base: f0_1`) compose accurately
-        rf_by_id[fs.id] = _resolve_single_frame_state(spec, fs, base_rf, patch_text)
+        rf_by_id[fs.id] = _resolve_single_frame_state(
+            spec,
+            fs,
+            base_rf,
+            patch_text,
+            f0_rf=resolved[0] if resolved else None,
+        )
         drafted_count += 1
         frame_reports.append({
             "id": fs.id,

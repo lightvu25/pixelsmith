@@ -1,0 +1,74 @@
+[
+  {
+    "id": "hv16_01_pure2d_slash_clean",
+    "variant": "clean",
+    "kind": "animation",
+    "pipeline_mode": "pure_2d",
+    "expect_tier1": "PASS",
+    "expect_tier2": "PASS",
+    "expect_fail": false,
+    "expect_codes": [],
+    "notes": "Mode-1 pure_2d 48x48 12f grounded glaive slash with fixed_floor ground_y=42, 0px downward penetration, and 4-beat eroded 2D VFX (vfx_smear_fan erode, vfx_impact_flash, vfx_sparks, floor-clamped vfx_shockwave)."
+  },
+  {
+    "id": "hv16_02_hybrid_locked_vfx_clean",
+    "variant": "clean",
+    "kind": "animation",
+    "pipeline_mode": "hybrid_3d_2d",
+    "expect_tier1": "PASS",
+    "expect_tier2": "PASS",
+    "expect_fail": false,
+    "expect_codes": [],
+    "notes": "Mode-2 hybrid_3d_2d 64x64 12f leaping slash with SHA-256 body_lock, anchors.json, vfx_back/detail_overlay/vfx_front layers, upward jump lift (y < ground_y), @weapon_tip vfx_trail, detail_overlay rim_flare, and floor-clamped vfx_shockwave."
+  },
+  {
+    "id": "hv16_03_suite_ground_parity_clean",
+    "variant": "clean",
+    "kind": "character_suite",
+    "pipeline_mode": "pure_2d",
+    "expect_tier1": "PASS",
+    "expect_tier2": "PASS",
+    "expect_fail": false,
+    "expect_codes": [],
+    "notes": "2-clip 64x64 12f character suite (anims/idle + anims/attack) sharing identical fixed_floor ground_y=56."
+  },
+  {
+    "id": "hv16_04_defect_ground_penetration",
+    "variant": "defect",
+    "kind": "animation",
+    "pipeline_mode": "pure_2d",
+    "expect_tier1": "PASS",
+    "expect_tier2": "FAIL",
+    "expect_fail": true,
+    "expect_codes": [
+      "ground-plane-penetration"
+    ],
+    "notes": "Grounded 48x48 12f jump-slash with ground_policy=fixed_floor and anchor=none that lifts upward then sinks 2px below ground_y=40 on landing strike."
+  },
+  {
+    "id": "hv16_05_defect_suite_ground_mismatch",
+    "variant": "defect",
+    "kind": "character_suite",
+    "pipeline_mode": "pure_2d",
+    "expect_tier1": "PASS",
+    "expect_tier2": "FAIL",
+    "expect_fail": true,
+    "expect_codes": [
+      "suite-ground-plane-mismatch"
+    ],
+    "notes": "2-clip 64x64 12f character suite where anims/idle uses ground_y=56 and anims/attack uses ground_y=59 (3px mismatch)."
+  },
+  {
+    "id": "hv16_06_defect_body_lock_mutated",
+    "variant": "defect",
+    "kind": "animation",
+    "pipeline_mode": "hybrid_3d_2d",
+    "expect_tier1": "FAIL",
+    "expect_tier2": "PASS",
+    "expect_fail": true,
+    "expect_codes": [
+      "locked-body-layer-mutated"
+    ],
+    "notes": "Mode-2 hybrid_3d_2d 64x64 12f locked-body clip where a Pass-2 patch mutates 4px on the SHA-256 locked body layer."
+  }
+]

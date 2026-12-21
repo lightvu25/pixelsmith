@@ -36,9 +36,12 @@ TEXT_SKILL_SUFFIXES = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml
 CORE_RUNTIME_MODULES = (
     "pixelsmith",
     "pixelsmith.anatomy",
+    "pixelsmith.anchors",
     "pixelsmith.anim",
     "pixelsmith.animlint",
     "pixelsmith.aseprite_io",
+    "pixelsmith.blender_bridge",
+    "pixelsmith.body_lock",
     "pixelsmith.brief",
     "pixelsmith.choreo",
     "pixelsmith.clean",
@@ -49,6 +52,7 @@ CORE_RUNTIME_MODULES = (
     "pixelsmith.game_workflows",
     "pixelsmith.gate",
     "pixelsmith.grid",
+    "pixelsmith.ground",
     "pixelsmith.inbetween",
     "pixelsmith.kinematics",
     "pixelsmith.layers",
@@ -273,6 +277,13 @@ def verify_wheel_contents(wheel_path: Path, repo_root: Path, version: str) -> di
         missing_py = set(expected_py) - set(actual_py)
         if missing_py:
             raise ValueError(f"wheel missing runtime modules: {sorted(missing_py)}")
+
+        for req_blender in (
+            "pixelsmith/blender_scripts/__init__.py",
+            "pixelsmith/blender_scripts/render_pixel_rig.py",
+        ):
+            if req_blender not in names:
+                raise ValueError(f"wheel missing packaged Blender worker script: {req_blender}")
 
         dist_info = f"pixelsmith-{version}.dist-info/"
         for req in ("METADATA", "WHEEL", "RECORD", "entry_points.txt"):

@@ -1769,6 +1769,10 @@ def apply_m1_patch(
     rotate_bounds_policy: str = "clip",
     rotate_permitted_occluded: Sequence[str] = (),
     rotate_stats_out: Optional[Dict[str, int]] = None,
+    anchors_data: Optional[Dict[str, Any]] = None,
+    ground_y: Optional[int] = None,
+    clamp_ground_y: Optional[int] = None,
+    prev_frame_ids: Sequence[str] = (),
 ) -> M1PatchResult:
     st = inherit_m1_state(base_state, base_state.base_id or "master")
     lin = st.lineage if op_table is not None else None
@@ -1918,10 +1922,20 @@ def apply_m1_patch(
         if not cmd:
             continue
 
-        from .vfx_ops import apply_m1_vfx, is_vfx_command, parse_vfx_command
+        from .vfx_ops import _compute_m1_body_mask, apply_m1_vfx, is_vfx_command, parse_vfx_command
 
         if is_vfx_command(cmd):
-            parsed = parse_vfx_command(cmd, n_pal, lineno)
+            parsed = parse_vfx_command(
+                cmd,
+                n_pal,
+                lineno,
+                frame_id=cur_frame_id,
+                anchors_data=anchors_data,
+                ground_y=ground_y,
+                clamp_ground_y=clamp_ground_y,
+                prev_frame_ids=prev_frame_ids,
+            )
+            body_mask = _compute_m1_body_mask(st, anat) if parsed.kind == "vfx_impact_flash" else None
             apply_m1_vfx(
                 st,
                 anat,
@@ -1932,6 +1946,8 @@ def apply_m1_patch(
                 source_file=source_file,
                 active_own=active_own,
                 canonical_cmd=cmd,
+                body_mask=body_mask,
+                clamp_ground_y=clamp_ground_y,
             )
             commands += 1
             continue

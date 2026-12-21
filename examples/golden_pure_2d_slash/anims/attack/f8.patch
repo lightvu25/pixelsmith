@@ -1,0 +1,26 @@
+layer bg_cape
+move_part cape by 1,0 --self-only --over
+rotate_part cape by -4 around 15,24 --self-only --over method rotsprite
+layer bg_limbs
+move_part arm_l by 1,0 --self-only --over
+layer body
+move_part torso by 1,0 --self-only --over
+move_part head by 0,0 --self-only --over
+layer fg_limbs
+move_part arm_r by 1,0 --self-only --over
+rotate_part arm_r by 26 around 24,26 --self-only --over method rotsprite
+layer fg_weapon
+move_part blade by 1,0 --self-only --over
+rotate_part blade by 26 around 24,26 --self-only --over method rotsprite
+rotate_part blade by 20 around 28,28 --self-only --over method rotsprite
+own -
+layer vfx_front
+own vfx_front
+at 40,23
+44
+
+at 43,28
+33
+
+at 38,18
+bb

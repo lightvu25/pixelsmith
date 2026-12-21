@@ -1,0 +1,899 @@
+{
+  "schema": "pixelsmith-anchors/1",
+  "source_backend": "pure_2d",
+  "canvas_size": [
+    48,
+    48
+  ],
+  "ground_y": 43,
+  "frames": {
+    "f0": {
+      "bbox": [
+        8,
+        13,
+        30,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 28.0,
+          "y": 28.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 37.0,
+          "y": 16.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 25.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 30.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f1": {
+      "bbox": [
+        8,
+        12,
+        25,
+        32
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 27.0,
+          "y": 23.0,
+          "vx": -1.0,
+          "vy": -5.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 32.0,
+          "y": 12.0,
+          "vx": -5.0,
+          "vy": -4.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 24.0,
+          "vx": 0.0,
+          "vy": -1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": -4.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f2": {
+      "bbox": [
+        7,
+        10,
+        24,
+        34
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 25.0,
+          "y": 21.0,
+          "vx": -2.0,
+          "vy": -2.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 24.0,
+          "y": 10.0,
+          "vx": -8.0,
+          "vy": -2.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 24.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f3": {
+      "bbox": [
+        7,
+        10,
+        23,
+        34
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 24.0,
+          "y": 21.0,
+          "vx": -1.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 21.0,
+          "y": 10.0,
+          "vx": -3.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 24.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f4": {
+      "bbox": [
+        8,
+        13,
+        33,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 27.0,
+          "y": 29.0,
+          "vx": 3.0,
+          "vy": 8.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 40.0,
+          "y": 21.0,
+          "vx": 19.0,
+          "vy": 11.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 25.0,
+          "vx": 0.0,
+          "vy": 1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 30.0,
+          "vx": 0.0,
+          "vy": 4.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f5": {
+      "bbox": [
+        9,
+        13,
+        32,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 19.06,
+          "y": 17.61,
+          "vx": 1.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 24.0,
+          "y": 31.0,
+          "vx": -3.0,
+          "vy": 2.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 40.0,
+          "y": 34.0,
+          "vx": 0.0,
+          "vy": 13.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": 1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 31.0,
+          "vx": 0.0,
+          "vy": 1.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f6": {
+      "bbox": [
+        10,
+        13,
+        31,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 19.21,
+          "y": 28.1,
+          "vx": 1.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 19.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 26.0,
+          "y": 30.0,
+          "vx": 2.0,
+          "vy": -1.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 40.0,
+          "y": 35.0,
+          "vx": 0.0,
+          "vy": 1.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 28.0,
+          "y": 27.0,
+          "vx": 1.0,
+          "vy": 1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 12.0,
+          "y": 31.0,
+          "vx": 1.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f7": {
+      "bbox": [
+        10,
+        13,
+        32,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 19.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 19.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 26.0,
+          "y": 30.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 41.0,
+          "y": 31.0,
+          "vx": 1.0,
+          "vy": -4.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 28.0,
+          "y": 27.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 12.0,
+          "y": 31.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f8": {
+      "bbox": [
+        10,
+        13,
+        33,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 19.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": -1.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 27.0,
+          "y": 30.0,
+          "vx": 1.0,
+          "vy": 0.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 42.0,
+          "y": 28.0,
+          "vx": 1.0,
+          "vy": -3.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 28.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": -1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 12.0,
+          "y": 30.0,
+          "vx": 0.0,
+          "vy": -1.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f9": {
+      "bbox": [
+        8,
+        13,
+        33,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": -1.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 26.0,
+          "y": 29.0,
+          "vx": -1.0,
+          "vy": -1.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 40.0,
+          "y": 23.0,
+          "vx": -2.0,
+          "vy": -5.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 26.0,
+          "vx": -1.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 30.0,
+          "vx": -1.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f10": {
+      "bbox": [
+        8,
+        13,
+        32,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 28.0,
+          "y": 28.0,
+          "vx": 2.0,
+          "vy": -1.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 39.0,
+          "y": 19.0,
+          "vx": -1.0,
+          "vy": -4.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 25.0,
+          "vx": 0.0,
+          "vy": -1.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 30.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    },
+    "f11": {
+      "bbox": [
+        7,
+        13,
+        29,
+        31
+      ],
+      "points": {
+        "torso_center": {
+          "x": 18.21,
+          "y": 28.1,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "head": {
+          "x": 18.06,
+          "y": 17.61,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "body",
+          "visible": true
+        },
+        "weapon_base": {
+          "x": 28.0,
+          "y": 27.0,
+          "vx": 0.0,
+          "vy": -1.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "weapon_tip": {
+          "x": 35.0,
+          "y": 14.0,
+          "vx": -4.0,
+          "vy": -5.0,
+          "z_layer": "fg_weapon",
+          "visible": true
+        },
+        "hand_r": {
+          "x": 27.0,
+          "y": 25.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        },
+        "hand_l": {
+          "x": 11.0,
+          "y": 26.0,
+          "vx": 0.0,
+          "vy": -4.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_l": {
+          "x": 14.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "bg_limbs",
+          "visible": true
+        },
+        "foot_r": {
+          "x": 22.0,
+          "y": 43.0,
+          "vx": 0.0,
+          "vy": 0.0,
+          "z_layer": "fg_limbs",
+          "visible": true
+        }
+      }
+    }
+  }
+}

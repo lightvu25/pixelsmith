@@ -1,0 +1,185 @@
+{
+  "name": "hv16_06_defect_body_lock_mutated",
+  "pipeline_mode": "hybrid_3d_2d",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "choreography": "choreography.json",
+  "ground_policy": "fixed_floor",
+  "ground_y": 56,
+  "loop": false,
+  "anchor": "bottom",
+  "root_motion": false,
+  "style": "snappy",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 120,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 80,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 150,
+      "kind": "key"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 70,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 180,
+      "kind": "key",
+      "events": [
+        "hit"
+      ]
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "patch": "f6.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "patch": "f7.patch",
+      "duration_ms": 80,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "patch": "f8.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "patch": "f9.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "patch": "f10.patch",
+      "duration_ms": 130,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "patch": "f11.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    }
+  ],
+  "anchors": "anchors.json",
+  "body_lock": {
+    "locked_layers": [
+      "bg_limbs",
+      "body",
+      "fg_limbs",
+      "fg_weapon"
+    ],
+    "frame_digests": {
+      "f0": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "3706677d70280606c370b73eb322127117b4c316689cef2fdb310aa6d1a8ad8a"
+      },
+      "f1": {
+        "bg_limbs": "6652296741026e6e0ce4dba398904a64d26011913d56d239505da1e6f75e15dd",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "837c6b82655d0054f6ae22f88389e7a68927c0b72edf1c79db556e596c722ee3",
+        "fg_weapon": "585be7cac6925187382579f155c63b034a0f17b9816e560e1abbc7ec97c7bed8"
+      },
+      "f2": {
+        "bg_limbs": "ed3a6a200338d8d085874fdc2350f5a2299345bc7291cf0432e8c1aff1e28283",
+        "body": "586aba8aad9228223d9b410ad6a3e8f2b9de5dcdd1a5f5d51e3c7ca776918841",
+        "fg_limbs": "63c4c143b4dcaf23e7304df3e00c1539e08df9745183f113b56a2ed6c7cd4eb5",
+        "fg_weapon": "1edce964a0e8dcb9d5b8b779b9324ef53fc804c772d5ae1dd8bee84f1dccabc5"
+      },
+      "f3": {
+        "bg_limbs": "ed3a6a200338d8d085874fdc2350f5a2299345bc7291cf0432e8c1aff1e28283",
+        "body": "586aba8aad9228223d9b410ad6a3e8f2b9de5dcdd1a5f5d51e3c7ca776918841",
+        "fg_limbs": "708fde9e4227f1e8314ce9aa14fc41726a3606a6b4b612c59c291b8ebe496b27",
+        "fg_weapon": "60e618830b258f973955381b05688e1f3da8243fe9f5213847396b40d338192a"
+      },
+      "f4": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "fbef68d069611c8c1643021802b389bb35a52b8f77bfd6ecebcb6afc1c411e09",
+        "fg_weapon": "59cbc27aa11ca29e8988fa027d9b33029c1958a50671d260ed398dc3c03d9303"
+      },
+      "f5": {
+        "bg_limbs": "f076412097254c30acc5b16d9998059a210a3451eee4b497285daf69dac6c5a9",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "4f3c9e6192bb130ea7c55dcc0c68256cd0caa1c286a867e54afe5218e9b94daf",
+        "fg_weapon": "ea4a0a6411773bbe6adbbe085a50e2ffd09a90ec7ad8c11d4f4efa3c34e0206d"
+      },
+      "f6": {
+        "bg_limbs": "f076412097254c30acc5b16d9998059a210a3451eee4b497285daf69dac6c5a9",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "978a7e730ddacb4af25809eec321b645eb5cc8de77bd3e96627d9fcd7dbcabea",
+        "fg_weapon": "e22fbce295f12c1ed9e413fe75afeaff6ed1e56f09e4e780e91bc3b9ee1cf4a9"
+      },
+      "f7": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "4f3c9e6192bb130ea7c55dcc0c68256cd0caa1c286a867e54afe5218e9b94daf",
+        "fg_weapon": "6b9c7bac255558f1c58a94016907136c1b47fd28e248d1483190159cc60b9c3d"
+      },
+      "f8": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "4f3c9e6192bb130ea7c55dcc0c68256cd0caa1c286a867e54afe5218e9b94daf",
+        "fg_weapon": "eebcc3b3488807b5388c2ff229f710a29691f1a80a223573b23c841d7070ed13"
+      },
+      "f9": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "790164662eb10cb7a4a5cef5dab63a5f58381c9c3a06b37ccb68f04b9a6534dd"
+      },
+      "f10": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "8a9066f444ce1fa14761cac9afc637e6315ccf73ce69689fe6914a28aca4efa9"
+      },
+      "f11": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "026e3d0a60db698b7fa764654b0e4b9b6c53090b9528336498edf67b43df9a7b"
+      }
+    }
+  }
+}

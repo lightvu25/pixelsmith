@@ -1,0 +1,2 @@
+layer fg_weapon
+rotate_part blade by 5 around 37,31 --self-only --over method rotsprite

@@ -1,0 +1,16 @@
+layer body
+move_part head by 0,-2 --self-only --over
+move_part torso by 0,-2 --self-only --over
+layer bg_limbs
+move_part arm_l by 0,-2 --self-only --over
+move_part leg_l by 0,-2 --self-only --over
+layer fg_limbs
+move_part arm_r by 0,-3 --self-only --over
+move_part leg_r by 0,-2 --self-only --over
+layer fg_weapon
+move_part blade by 0,-3 --self-only --over
+rotate_part blade by 18 around 37,28 --self-only --over method rotsprite
+
+own -
+vfx_trail @weapon_tip frames 3 width 5 colors a,9,8 erode 0.40 hot_edge seed 3 layer vfx_front part vfx_front segment seg_vfx_front
+vfx_impact_flash @weapon_tip r 14 style rim_flare colors a,9 layer detail_overlay part detail_overlay segment seg_detail_overlay

@@ -1,0 +1,143 @@
+{
+  "schema": "pixelsmith-anatomy/1",
+  "master": "master.pgrid",
+  "parts_grid": "master.parts",
+  "handedness": "character",
+  "groups": {
+    "arms": {
+      "members": [
+        "arm_l",
+        "arm_r"
+      ]
+    },
+    "legs": {
+      "members": [
+        "leg_l",
+        "leg_r"
+      ]
+    }
+  },
+  "parts": {
+    "torso": {
+      "parent": null,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "head": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "cape": {
+      "parent": "torso",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.35
+    },
+    "arm_l": {
+      "parent": "torso",
+      "mirror_of": "arm_r",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.35
+    },
+    "leg_l": {
+      "parent": "torso",
+      "mirror_of": "leg_r",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "arm_r": {
+      "parent": "torso",
+      "mirror_of": "arm_l",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.45
+    },
+    "leg_r": {
+      "parent": "torso",
+      "mirror_of": "leg_l",
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.25
+    },
+    "blade": {
+      "parent": "arm_r",
+      "is_attachment_unit": true,
+      "topology": "single",
+      "connectivity": 8,
+      "area_tolerance": 0.5
+    },
+    "vfx_back": {
+      "parent": null,
+      "topology": {
+        "mode": "multi",
+        "max_components": 64
+      },
+      "connectivity": 8,
+      "ephemeral_vfx": true
+    },
+    "detail_overlay": {
+      "parent": null,
+      "topology": {
+        "mode": "multi",
+        "max_components": 64
+      },
+      "connectivity": 8,
+      "ephemeral_vfx": true
+    },
+    "vfx_front": {
+      "parent": null,
+      "topology": {
+        "mode": "multi",
+        "max_components": 64
+      },
+      "connectivity": 8,
+      "ephemeral_vfx": true
+    }
+  },
+  "joints": {
+    "j_head": {
+      "child": "head",
+      "connectivity": 4,
+      "min_contact_edges": 3
+    },
+    "j_cape": {
+      "child": "cape",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_arm_l": {
+      "child": "arm_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_l": {
+      "child": "leg_l",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_arm_r": {
+      "child": "arm_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_leg_r": {
+      "child": "leg_r",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    },
+    "j_blade": {
+      "child": "blade",
+      "connectivity": 4,
+      "min_contact_edges": 2
+    }
+  },
+  "overlaps": [],
+  "separations": [],
+  "occlusions": [],
+  "cavities": []
+}

@@ -1,0 +1,19 @@
+layer fg_limbs
+rotate_part arm_r by 10 around 23,26 --self-only --over method rotsprite
+layer fg_weapon
+rotate_part blade by 10 around 23,26 --self-only --over method rotsprite
+rotate_part blade by 14 around 28,27 --self-only --over method rotsprite
+own -
+layer vfx_back
+own vfx_back
+vfx_smear_fan 24,24 r_in 9 r_out 21 from -110 to 18 style serrated erode 0.25 seed 4 colors a,9 layer vfx_back
+vfx_dust 12,@ground_y r 5 dir left style pushoff seed 4 colors c,d,e layer vfx_back
+own -
+layer detail_overlay
+own detail_overlay
+vfx_impact_flash 38,22 r 13 style rim_flare colors c,b layer detail_overlay
+own -
+layer vfx_front
+own vfx_front
+vfx_smear_fan 24,24 r_in 8 r_out 22 from -106 to 26 style serrated serration 5 erode 0.16 hot_edge seed 4 colors c,b,a layer vfx_front
+vfx_speed_lines 28,15 to 44,24 count 3 spread 4 seed 4 colors c,b layer vfx_front

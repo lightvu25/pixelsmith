@@ -1,0 +1,10 @@
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+layer fg_limbs
+move_part arm_r by 0,1 --self-only --over
+layer fg_weapon
+move_part blade by 0,1 --self-only --over
+rotate_part blade by 48 around 28,24 --self-only --over method rotsprite
+vfx_smear_fan 24,23 r_in 7 r_out 21 from -100 to 25 style serrated erode 0.42 hot_edge seed 3 colors a,9,8 layer vfx part vfx segment seg_vfx
+vfx_impact_flash 40,24 r 5 style star_burst colors a,9 layer vfx part vfx segment seg_vfx
+vfx_shockwave 36,42 rx 9 ry 3 debris 4 seed 2 colors a,9,8 layer vfx part vfx segment seg_vfx

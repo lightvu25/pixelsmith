@@ -13,7 +13,9 @@ import numpy as np
 from PIL import Image
 
 from . import __version__
+from . import blender_bridge as _blender_bridge
 from . import brief as briefmod
+from .body_lock import lock_body_layers, unlock_body_layers
 from .anatomy import (
     AnatomyError,
     LockError,
@@ -30,6 +32,7 @@ from .anim import (
     build_with_resolved,
     keys_only,
     load_spec,
+    render_beat_strip,
     resolve_frames,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
@@ -512,6 +515,13 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
     brief_nc = (b["general"].get("normal_y_convention") or "opengl") if b else "opengl"
     eff_nm = bool(getattr(a, "normal_maps", False) or brief_nm)
     eff_nc = getattr(a, "normal_y_convention", None) or brief_nc
+    brief_pm = raw_b.get("pipeline_mode") if raw_b else None
+    brief_gp = raw_b.get("ground_policy") if raw_b else None
+    brief_gy = raw_b.get("ground_y") if raw_b else None
+    eff_pipeline_mode = getattr(a, "pipeline_mode", None) or brief_pm
+    eff_ground_policy = getattr(a, "ground_policy", None) or brief_gp
+    arg_gy = getattr(a, "ground_y", None)
+    eff_ground_y = arg_gy if arg_gy is not None else brief_gy
     spec = scaffold(
         a.name,
         template,
@@ -528,6 +538,9 @@ def cmd_anim_new(a: argparse.Namespace) -> int:
         with_contracts=with_contracts,
         normal_maps=eff_nm,
         normal_y_convention=eff_nc,
+        pipeline_mode=eff_pipeline_mode,
+        ground_policy=eff_ground_policy,
+        ground_y=eff_ground_y,
     )
     keys = sum(1 for f in spec["frames"] if f["kind"] == "key")
     between = len(spec["frames"]) - keys
@@ -583,6 +596,53 @@ def cmd_anim_draft(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_anim_lock_body(a: argparse.Namespace) -> int:
+    if a.unlock:
+        rep = unlock_body_layers(a.spec, workspace_root=a.workspace_root)
+        if a.json:
+            _print(json.dumps(rep, indent=2))
+        else:
+            state = "unlocked" if rep["had_body_lock"] else "already unlocked"
+            _print(f"body-lock {state}: {rep['spec']}")
+        return 0
+    rep = lock_body_layers(a.spec, workspace_root=a.workspace_root)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        added = ",".join(rep["overlay_layers_added"]) if rep["overlay_layers_added"] else "none"
+        z_seq = ",".join(f"{it['id']}={it['z']}" for it in rep["layer_z_order"])
+        _print(
+            f"locked {len(rep['locked_layers'])} layer(s) ({','.join(rep['locked_layers'])}) "
+            f"across {rep['frames_locked']} frame(s); added={added}; z=[{z_seq}]"
+        )
+    return 0
+
+
+def cmd_anim_beat_strip(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        frames, _mctx = resolve_frames_with_motion_context(spec, trace_enabled=False)
+    else:
+        frames = resolve_frames(spec)
+    rep = render_beat_strip(
+        spec,
+        frames,
+        a.output,
+        scale=int(a.scale),
+        max_frames=int(a.max_frames),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        gy_s = f"ground_y={rep['ground_y']}" if rep["ground_y"] is not None else "ground_y=none"
+        _print(
+            f"beat-strip ({len(rep['selected_frames'])} frame(s), x{rep['scale']}, "
+            f"{gy_s}, penetration_frames={rep['penetration_frames']}) -> {rep['out_path']}"
+        )
+    return 0
+
+
 def cmd_anim_build(a: argparse.Namespace) -> int:
     decision, vp_path = _resolve_anim_profile(a)
     spec_sig = inspect_spec_for_routing(a.spec) if decision is not None else {}
@@ -609,6 +669,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         export_scale=int(getattr(a, "export_scale", 1)),
         normal_maps=getattr(a, "normal_maps", None),
         normal_y_convention=getattr(a, "normal_y_convention", None),
+        split_vfx=bool(getattr(a, "split_vfx", False)),
+        combat_events=bool(getattr(a, "combat_events", False)),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -621,7 +683,24 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "normal_sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
+    for k in (
+        "gif",
+        "contact",
+        "diff",
+        "mc_diff",
+        "sheet",
+        "normal_sheet",
+        "split_vfx_back",
+        "split_body",
+        "split_vfx_front",
+        "body_normal_sheet",
+        "combat_events",
+        "json",
+        "manifest",
+        "layers_dir",
+        "aseprite",
+        "trace_ops",
+    ):
         if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
@@ -1933,14 +2012,62 @@ def cmd_rig_draft(a: argparse.Namespace) -> int:
         skin_anatomy=a.anatomy,
         skin_layers=a.layers,
         part_map=a.part_map,
+        backend=a.backend,
+        blender_path=a.blender,
     )
     if a.json:
         _print(json.dumps(rep, indent=2))
     else:
         mode = " skin-master" if rep.get("skin_mode") else ""
+        b_tag = f", backend={rep.get('backend', 'python_25d')}"
         _print(
             f"drafted {rep['out_dir']} ({rep['archetype']}.{rep['action']}{mode}, "
-            f"{rep['frames']}f, swaps={len(rep['depth_swaps'])}, vfx={len(rep['vfx_frames'])})"
+            f"{rep['frames']}f, swaps={len(rep.get('depth_swaps', []))}, vfx={len(rep.get('vfx_frames', []))}{b_tag})"
+        )
+    return 0
+
+
+def cmd_backend_detect(a: argparse.Namespace) -> int:
+    rep = _blender_bridge.detect_blender(a.blender)
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        if rep["available"]:
+            _print(
+                f"backend: blender {rep['version']} (supported={str(rep['supported']).lower()}, "
+                f"recommended={rep['recommended_backend']}, source={rep['source']}, path={rep['path']})"
+            )
+        else:
+            _print(
+                f"backend: python_25d (blender=unavailable, recommended={rep['recommended_backend']})"
+            )
+    return 0
+
+
+def cmd_render3d_ingest(a: argparse.Namespace) -> int:
+    rep = _blender_bridge.ingest_blender_asset(
+        a.model,
+        action=a.action,
+        out_dir=a.out,
+        size=a.size,
+        palette=a.palette,
+        frames=a.frames,
+        camera_view=a.camera_view,
+        outline=a.outline,
+        ground_y=a.ground_y,
+        normal_maps=bool(a.normal_maps),
+        normal_y_convention=a.normal_y_convention,
+        blender_path=a.blender,
+        timeout_sec=a.timeout,
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        w, h = rep["size"]
+        _print(
+            f"ingested {rep['out_dir']} ({rep['action']}, {w}x{h}, {rep['frames']}f, "
+            f"ground_y={rep['ground_y']}, backend=blender {rep['blender_version']})"
         )
     return 0
 
@@ -2140,6 +2267,9 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--with-contracts", action="store_true", help="also scaffold choreography.json and motion_plan.json contracts")
     x.add_argument("--normal-maps", action="store_true", help="enable tangent-space normal map export in spec.json")
     x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (default opengl)")
+    x.add_argument("--pipeline-mode", choices=list(briefmod.PIPELINE_MODES), default=None, help="Stage-0 pipeline mode (pure_2d | hybrid_3d_2d)")
+    x.add_argument("--ground-policy", choices=list(briefmod.GROUND_POLICIES), default=None, help="ground plane contract (fixed_floor | unconstrained)")
+    x.add_argument("--ground-y", type=int, default=None, help="explicit fixed floor row index (0 <= ground_y < canvas height)")
     x.set_defaults(func=cmd_anim_new)
     x = asub.add_parser("build", help="resolve frames, export sheet/gif/json, and lint")
     x.add_argument("spec")
@@ -2164,7 +2294,17 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.add_argument("--normal-maps", action="store_true", default=None, help="emit per-frame and packed-sheet _normal.png tangent-space normal maps")
     x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (opengl +Y up or directx -Y down)")
+    x.add_argument("--split-vfx", action="store_true", help="emit 3 depth-split sheets (_vfx_back, _body, _vfx_front) plus _body_normal.png when --normal-maps is enabled (requires M2 layers.json)")
+    x.add_argument("--combat-events", action="store_true", help="emit <name>_combat_events.json with ground_pivot_norm_unity, hit frames, and VFX layer metadata")
     x.set_defaults(func=cmd_anim_build)
+    x = asub.add_parser("beat-strip", help="render a combat beat-strip PNG with ground_y floor line, penetration alerts, and anchor dots")
+    x.add_argument("spec", help="animation spec.json (or animation directory)")
+    x.add_argument("-o", "--output", required=True, help="output PNG path")
+    x.add_argument("--scale", type=int, default=3, help="nearest-neighbor pixel scale (default 3)")
+    x.add_argument("--max-frames", type=int, default=8, help="maximum representative frames to include (default 8)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_beat_strip)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")
     x.add_argument("--fps", type=float, help="constant frame rate")
@@ -2184,6 +2324,12 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_anim_draft)
+    x = asub.add_parser("lock-body", help="lock Pass-1 body layers with SHA-256 digests and ensure Pass-2 overlay layers")
+    x.add_argument("spec", help="M2 spec.json (or animation directory)")
+    x.add_argument("--unlock", action="store_true", help="remove body_lock from spec.json")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_lock_body)
     x = asub.add_parser("lint", help="consistency checks across frames")
     x.add_argument("spec")
     x.add_argument("--json", action="store_true")
@@ -2604,8 +2750,38 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--anatomy", help="anatomy.json for --skin-master (default: sibling anatomy.json)")
     x.add_argument("--layers", help="layers.json for --skin-master (default: sibling layers.json if present)")
     x.add_argument("--part-map", help="JSON file path or inline JSON mapping IK chain -> part or [upper, lower]")
+    x.add_argument("--backend", choices=["python_25d", "auto", "blender"], default="python_25d", help="drafting backend (default python_25d)")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender >= 4.2 executable")
     x.add_argument("--json", action="store_true")
     x.set_defaults(func=cmd_rig_draft)
+
+    s = sub.add_parser("backend", help="inspect optional rendering backends (pure-Python 2.5D and Blender >= 4.2)")
+    bks = s.add_subparsers(dest="bkcmd", required=True)
+    x = bks.add_parser("detect", help="auto-detect optional Blender >= 4.2 installation and recommended backend")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender executable")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_backend_detect)
+
+    s = sub.add_parser("render3d", help="headless Blender 3-pass pixel-art ingest (.blend/.glb/.gltf/.fbx)")
+    r3s = s.add_subparsers(dest="r3cmd", required=True)
+    x = r3s.add_parser("ingest", help="ingest a 3D model via headless Blender into a 4-layer M2 Pixelsmith project")
+    x.add_argument("model", help="path to .blend, .glb, .gltf, or .fbx asset")
+    x.add_argument("-o", "--out", required=True, help="output M2 animation project directory")
+    x.add_argument("--action", default=None, help="optional Blender action name to sample")
+    x.add_argument("--size", type=_parse_size, default=(64, 64), help="canvas WxH (default 64x64)")
+    x.add_argument("--palette", default="sweetie16", help="palette preset, file, or comma-separated hex list (default sweetie16)")
+    x.add_argument("--frames", type=int, default=12, help="number of frames to sample (default 12)")
+    x.add_argument("--camera-view", choices=["side", "3/4"], default="side", help="orthographic camera angle (default side)")
+    x.add_argument("--outline", choices=list(_blender_bridge.BLENDER_OUTLINE_MODES), default="selective", help="interior pixel outline style (default selective)")
+    x.add_argument("--ground-y", type=int, default=None, help="fixed floor row index (0 <= ground_y < height)")
+    x.add_argument("--normal-maps", action="store_true", default=True, help="emit pixel-exact tangent-space normal maps (default on)")
+    x.add_argument("--no-normal-maps", dest="normal_maps", action="store_false", help="disable normal map cache generation")
+    x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default="opengl", help="normal map green-channel convention (default opengl)")
+    x.add_argument("--blender", default=None, help="optional explicit path to Blender >= 4.2 executable")
+    x.add_argument("--timeout", type=int, default=180, help="Blender subprocess timeout in seconds (default 180)")
+    x.add_argument("--workspace-root", default=None, help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_render3d_ingest)
 
     s = sub.add_parser("normal-map", help="generate a pixel-snapped tangent-space normal map PNG (Unity 2D URP ready)")
     s.add_argument("input", help="input .pgrid or .png sprite")

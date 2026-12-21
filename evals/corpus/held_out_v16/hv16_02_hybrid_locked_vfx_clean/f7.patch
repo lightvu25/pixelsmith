@@ -1,0 +1,11 @@
+layer bg_limbs
+move_part arm_l by 0,-1 --self-only --over
+layer fg_limbs
+move_part arm_r by 0,2 --self-only --over
+layer fg_weapon
+move_part blade by 0,2 --self-only --over
+rotate_part blade by 60 around 37,33 --self-only --over method rotsprite
+
+own -
+vfx_shockwave @foot_r rx 14 ry 3 debris 5 seed 3 colors a,9,8 layer vfx_front part vfx_front segment seg_vfx_front
+vfx_sparks @weapon_tip dir 15 spread 42 count 4 size 2 len 7 seed 8 colors a,9,8 layer vfx_front part vfx_front segment seg_vfx_front

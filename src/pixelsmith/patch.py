@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -107,6 +107,10 @@ def apply_patch(
     rotate_collision_policy: str = "over",
     rotate_bounds_policy: str = "clip",
     rotate_stats_out: Optional[dict[str, int]] = None,
+    anchors_data: Optional[Dict[str, Any]] = None,
+    ground_y: Optional[int] = None,
+    clamp_ground_y: Optional[int] = None,
+    prev_frame_ids: Sequence[str] = (),
 ) -> PatchResult:
     g = base.copy()
     lin: Optional[PixelLineageLayer] = None
@@ -394,7 +398,19 @@ def apply_patch(
             continue
 
         if is_vfx_command(cmd):
-            parsed = parse_vfx_command(cmd, n, lineno)
+            from .vfx_ops import _compute_flat_body_mask
+
+            parsed = parse_vfx_command(
+                cmd,
+                n,
+                lineno,
+                frame_id=frame_id,
+                anchors_data=anchors_data,
+                ground_y=ground_y,
+                clamp_ground_y=clamp_ground_y,
+                prev_frame_ids=prev_frame_ids,
+            )
+            body_mask = _compute_flat_body_mask(g, lin) if parsed.kind == "vfx_impact_flash" else None
             apply_flat_vfx(
                 g,
                 parsed,
@@ -404,6 +420,8 @@ def apply_patch(
                 frame_id=frame_id,
                 source_file=source_file,
                 canonical_cmd=cmd,
+                body_mask=body_mask,
+                clamp_ground_y=clamp_ground_y,
             )
             commands += 1
             continue

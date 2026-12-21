@@ -1,0 +1,185 @@
+{
+  "name": "hv16_02_hybrid_locked_vfx_clean",
+  "pipeline_mode": "hybrid_3d_2d",
+  "master": "master.pgrid",
+  "anatomy": "anatomy.json",
+  "layers": "layers.json",
+  "choreography": "choreography.json",
+  "ground_policy": "fixed_floor",
+  "ground_y": 56,
+  "loop": false,
+  "anchor": "none",
+  "root_motion": false,
+  "style": "snappy",
+  "frames": [
+    {
+      "id": "f0",
+      "base": "master",
+      "duration_ms": 120,
+      "kind": "key"
+    },
+    {
+      "id": "f1",
+      "base": "f0",
+      "patch": "f1.patch",
+      "duration_ms": 80,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f2",
+      "base": "f0",
+      "patch": "f2.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f3",
+      "base": "f0",
+      "patch": "f3.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f4",
+      "base": "f0",
+      "patch": "f4.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f5",
+      "base": "f0",
+      "patch": "f5.patch",
+      "duration_ms": 70,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f6",
+      "base": "f0",
+      "patch": "f6.patch",
+      "duration_ms": 170,
+      "kind": "key",
+      "events": [
+        "hit"
+      ]
+    },
+    {
+      "id": "f7",
+      "base": "f0",
+      "patch": "f7.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    },
+    {
+      "id": "f8",
+      "base": "f0",
+      "patch": "f8.patch",
+      "duration_ms": 90,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f9",
+      "base": "f0",
+      "patch": "f9.patch",
+      "duration_ms": 100,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f10",
+      "base": "f0",
+      "patch": "f10.patch",
+      "duration_ms": 120,
+      "kind": "inbetween"
+    },
+    {
+      "id": "f11",
+      "base": "f0",
+      "patch": "f11.patch",
+      "duration_ms": 140,
+      "kind": "key"
+    }
+  ],
+  "anchors": "anchors.json",
+  "body_lock": {
+    "locked_layers": [
+      "bg_limbs",
+      "body",
+      "fg_limbs",
+      "fg_weapon"
+    ],
+    "frame_digests": {
+      "f0": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "3706677d70280606c370b73eb322127117b4c316689cef2fdb310aa6d1a8ad8a"
+      },
+      "f1": {
+        "bg_limbs": "6652296741026e6e0ce4dba398904a64d26011913d56d239505da1e6f75e15dd",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "837c6b82655d0054f6ae22f88389e7a68927c0b72edf1c79db556e596c722ee3",
+        "fg_weapon": "1ab2180c3d26bd09ba1a06d425879ec6dce16e7b25cf874d9ab38079440f6515"
+      },
+      "f2": {
+        "bg_limbs": "ed3a6a200338d8d085874fdc2350f5a2299345bc7291cf0432e8c1aff1e28283",
+        "body": "586aba8aad9228223d9b410ad6a3e8f2b9de5dcdd1a5f5d51e3c7ca776918841",
+        "fg_limbs": "63c4c143b4dcaf23e7304df3e00c1539e08df9745183f113b56a2ed6c7cd4eb5",
+        "fg_weapon": "b76ca64b604d68db789c10bcfabf2e07cafb9f6f5046f122bae718b024db8b56"
+      },
+      "f3": {
+        "bg_limbs": "5443a8482e0bb53768811aa637dae5777a1e7033712c1ebb63f1b7020f3532ec",
+        "body": "1eb1cf12433fa75aefa45e4aaa0379c6aef8098380b7ca31f663e304d335832d",
+        "fg_limbs": "113de3613b3cfcaa3f75b542fb0e9ee0c72a30e8b99d104eede92fc4031c5565",
+        "fg_weapon": "1b6751923637f787e99d57a1172ba256228eef9330c32d84560af24a4d6cbd97"
+      },
+      "f4": {
+        "bg_limbs": "2b4a497ae9ed264d4e041c081741299aff74210e044c5514c4b44dc94ac1c598",
+        "body": "bd10ee239d7547392175902d8092109edf8bc687691f67ff722323028aacc33f",
+        "fg_limbs": "12b1e3dd53c045615c3f29567024805b5709d1ea5dc6a1b018c3364548e55f47",
+        "fg_weapon": "40b0473958944245fd4193b12c018b2d68776d04952957e4a48a90015f1cc38a"
+      },
+      "f5": {
+        "bg_limbs": "354037e67ad3015691e86ae50ff7da488cda2ae0832c1950edccebf5d41b29e2",
+        "body": "1eb1cf12433fa75aefa45e4aaa0379c6aef8098380b7ca31f663e304d335832d",
+        "fg_limbs": "1871add4cbe8bc1025c0ecd1c6b9693750be8936c732477726aa5e53fba850f5",
+        "fg_weapon": "725bd7a0e3980066cb8a98b9d99ade479cd69d513b823a44959aefcfb69a4566"
+      },
+      "f6": {
+        "bg_limbs": "79104a852a663569c0679217b5e25941b9061e972ba5dac963fbb72391de2d2b",
+        "body": "586aba8aad9228223d9b410ad6a3e8f2b9de5dcdd1a5f5d51e3c7ca776918841",
+        "fg_limbs": "6d64dbeae890adeacbc56c6f566c6810124e32ccffa0f8cb52bf7469dd737cf6",
+        "fg_weapon": "f76007dd2d9423577f15a0e7d9327c75ad6441bd5f156b155bbe2e435047cd22"
+      },
+      "f7": {
+        "bg_limbs": "f076412097254c30acc5b16d9998059a210a3451eee4b497285daf69dac6c5a9",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "978a7e730ddacb4af25809eec321b645eb5cc8de77bd3e96627d9fcd7dbcabea",
+        "fg_weapon": "e22fbce295f12c1ed9e413fe75afeaff6ed1e56f09e4e780e91bc3b9ee1cf4a9"
+      },
+      "f8": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "4f3c9e6192bb130ea7c55dcc0c68256cd0caa1c286a867e54afe5218e9b94daf",
+        "fg_weapon": "6b9c7bac255558f1c58a94016907136c1b47fd28e248d1483190159cc60b9c3d"
+      },
+      "f9": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "4f3c9e6192bb130ea7c55dcc0c68256cd0caa1c286a867e54afe5218e9b94daf",
+        "fg_weapon": "064aceef52aa3258ac7c3c462f70f266baec625224540719f8457b8b3e3f6d0b"
+      },
+      "f10": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "36aa28cc8b3a69aac962614bb7f0f3d949513e5efce2a8207d1aa33100d3143b"
+      },
+      "f11": {
+        "bg_limbs": "52e56a725ce2c838b25ebc616cfbe17b0cc29ce73770bfb599dba010d17611f8",
+        "body": "23946ea128bf2e3b259fd0b08983cde91cc84029945d061875dd025e4459ecd9",
+        "fg_limbs": "d1eaba0631e34c89767441210f322eabd2e75a3958035a1433478ad3d2178aa2",
+        "fg_weapon": "0bc7a78f968881a4a6613732135357f43bd0b8baa4a7bfd032db803f13cf518f"
+      }
+    }
+  }
+}

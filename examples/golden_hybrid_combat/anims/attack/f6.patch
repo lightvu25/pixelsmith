@@ -1,0 +1,160 @@
+# humanoid.attack frame f6 (t=0.462)
+deform_clear 27,26,14,18 segment seg_torso
+deform_clear 30,17,11,11 segment seg_head
+deform_clear 18,26,14,12 segment seg_hand_l_bg
+deform_clear 37,19,22,23 segment seg_hand_r_fg
+deform_clear 23,39,14,17 segment seg_foot_l_bg
+deform_clear 34,40,14,16 segment seg_foot_r_fg
+own -
+layer torso_core
+own torso
+at 30,25 --deform
+....6........
+...66........
+..aa600...000
+..aaaa0000000
+.aaaa67777700
+.aa7767777770
+.a77767776770
+aa77667776a70
+aa7767777a760
+776766666a660
+7666660666600
+aaa666000000.
+aaa666700000.
+aaa667777660.
+aa766677766..
+a7766667006..
+.a70066660...
+.00006600....
+..000600.....
+
+own -
+layer torso_core
+own head
+at 34,17 --deform
+....998....
+..9989800..
+.998330000.
+.988888300.
+99888883300
+88338888300
+93300333000
+90388000000
+.003333330.
+.00033088..
+...033.....
+
+own -
+layer limbs_back
+own hand_l
+at 22,27 --deform
+2220000222220
+2220002002000
+2220002000000
+2200002000000
+6000.........
+6000.........
+6000.........
+0000.........
+.200.........
+.200.........
+.200.........
+..0..........
+
+own -
+layer limbs_front
+own hand_r
+at 40,29 --deform
+.5333...................
+55022...................
+55002...................
+55000...................
+55500...................
+.5444...................
+.55440..........b.......
+..5404.........b00......
+..4440....bbbbb44.......
+...44bbbbbbb555544......
+...bb4b554404445544bb...
+...b444004000.4004445bb5
+....4440......55..445445
+..............55.......4
+
+own -
+layer limbs_back
+own foot_l
+at 24,39 --deform
+.......00....
+......0200...
+......2000...
+......22000..
+.......2000..
+.......2200..
+.......60000.
+........6000.
+........6000.
+........6000.
+.........0022
+........06000
+......6606000
+...0000000000
+.6600000000..
+60200022.....
+00020........
+
+own -
+layer limbs_front
+own foot_r
+at 35,40 --deform
+.5............
+b54544........
+b54545bb4.....
+5444455444540.
+.4444444444540
+.....440004504
+.........bb45.
+.........bb05.
+.........b400.
+........bb44..
+........b444..
+.......b440...
+.......b400...
+.......b55....
+......b445....
+......b45.....
+
+vfx_clear layer vfx
+vfx_smear_arc 45,35 r 17 inner_radius 11 from -55 to 36 thickness 4 colors b,b,a style serrated layer vfx
+vfx_impact 53,38 r 7 rays 7 style splash angle 25 colors b,b,a seed 2 layer vfx
+
+# --- Pass-2 VFX & Detail Overlay (Binding Condition C2d: own - protocol) ---
+own -
+vfx_clear layer vfx
+vfx_clear layer vfx_back
+vfx_clear layer detail_overlay
+vfx_clear layer vfx_front
+own -
+layer vfx_back
+own vfx_back
+vfx_smear_fan @torso_center+5,-2 r_in 12 r_out 23 from -85 to 36 style serrated erode 0.40 seed 6 colors 8,3 layer vfx_back
+vfx_dust @foot_l,@ground_y r 6 dir left style pushoff seed 6 colors b,5,4 layer vfx_back
+own -
+layer detail_overlay
+own detail_overlay
+vfx_impact_flash @weapon_tip-4,0 r 22 style rim_flare colors b,9 layer detail_overlay
+own -
+layer vfx_front
+own vfx_front
+vfx_smear_fan @torso_center+4,-2 r_in 11 r_out 24 from -80 to 40 style serrated serration 5 erode 0.28 hot_edge seed 6 colors b,9,8 layer vfx_front
+vfx_trail @weapon_tip frames 3 width 6 colors b,9,8 erode 0.25 hot_edge seed 6 layer vfx_front
+vfx_impact_flash @weapon_tip-6,-2 r 6 style white_pop dir 12 colors b,9,a layer vfx_front
+vfx_shockwave @foot_r+4,@ground_y rx 13 ry 3 debris 5 seed 6 colors b,9,5 layer vfx_front
+vfx_sparks @weapon_tip-8,-2 dir 12 spread 52 count 7 size 2 len 10 seed 6 colors b,a,7 layer vfx_front
+at 52,22
+~bb
+b9~
+
+at 56,32
+ba
+a~

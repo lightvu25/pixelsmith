@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate 7 deterministic MIT owner-original pixel-art pose/depth/detail schematic PNGs (VR-001..VR-007)."""
+"""Generate 8 deterministic MIT owner-original pixel-art pose/depth/detail/VFX schematic PNGs (VR-001..VR-008)."""
 from __future__ import annotations
 
 import argparse
@@ -656,6 +656,291 @@ def render_vr007(out_path: Path) -> None:
     Image.fromarray(arr, "RGBA").save(out_path, "PNG")
 
 
+def render_vr008(out_path: Path) -> None:
+    """VR-008: Fixed ground_y Floor Lock, 4-Beat Punchy Combat VFX Progression, and 3-Sheet --split-vfx Depth Stack."""
+    arr = make_canvas(480, 270)
+    draw_text(arr, 12, 8, "VR-008  PUNCHY 4-BEAT VFX, FIXED GROUND-Y LOCK + SPLIT-VFX STACK", ACCENT_GOLD, scale=1)
+
+    # ------------------------------------------------------------------
+    # Top row: 4-beat combat VFX progression (4 panels across x=12..468)
+    # ------------------------------------------------------------------
+    beats = [
+        ("1 ANTICIPATION", "MICRO-CHARGE", ACCENT_GOLD),
+        ("2 CONTACT / HIT", "WHITE-POP + RIM", ACCENT_CORAL),
+        ("3 FOLLOW-THRU", "ERODE 0.55+WAVE", ACCENT_CYAN),
+        ("4 RECOVERY", "EMBERS -> CLEAR", ACCENT_MINT),
+    ]
+    pw, ph = 111, 124
+    py = 22
+    gy = py + 104  # Floor line y=126
+
+    for i, (title, sub, col_t) in enumerate(beats):
+        px = 12 + i * (pw + 4)
+        draw_panel(arr, px, py, pw, ph)
+        draw_text(arr, px + 5, py + 5, title, col_t, scale=1)
+        draw_text(arr, px + 5, py + 13, sub, TEXT_MUTED, scale=1)
+        # Green fixed ground_y floor plane
+        draw_line(arr, px + 5, gy, px + pw - 6, gy, ACCENT_MINT, thickness=1)
+        if i == 0:
+            draw_text(arr, px + 6, gy + 5, "GROUND-Y FLOOR", ACCENT_MINT, scale=1)
+        elif i == 1:
+            draw_text(arr, px + 6, gy + 5, "RIM ON DETAIL", ACCENT_CORAL, scale=1)
+        elif i == 2:
+            draw_text(arr, px + 6, gy + 5, "CLAMP Y<=FLOOR", ACCENT_CYAN, scale=1)
+        else:
+            draw_text(arr, px + 6, gy + 5, "VFX-CLEAR DONE", TEXT_MUTED, scale=1)
+
+        cx = px + 36
+        if i == 0:
+            # Coiled fighter with blade raised high behind shoulder + micro-charge star + rear pushoff dust
+            draw_ellipse(arr, cx - 16, gy - 3, 5, 2, DUST_MID)
+            fill_rect(arr, cx - 7, gy - 27, 10, 14, SIL_NEAR_MID)
+            fill_rect(arr, cx - 7, gy - 27, 3, 14, SIL_NEAR_SHAD)
+            draw_ellipse(arr, cx - 2, gy - 33, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 5, gy - 13, cx - 11, gy - 1, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 1, gy - 13, cx + 6, gy - 1, SIL_NEAR_SHAD, 3)
+            # Raised sword
+            draw_line(arr, cx - 3, gy - 24, cx - 14, gy - 54, ACCENT_GOLD, 3)
+            draw_line(arr, cx - 3, gy - 24, cx - 13, gy - 52, TEXT_MAIN, 1)
+            # Micro-charge starburst at tip
+            tx, ty = cx - 14, gy - 55
+            draw_line(arr, tx - 8, ty, tx + 8, ty, ACCENT_GOLD, 1)
+            draw_line(arr, tx, ty - 8, tx, ty + 8, ACCENT_GOLD, 1)
+            draw_line(arr, tx - 5, ty - 5, tx + 5, ty + 5, ACCENT_CYAN, 1)
+            draw_line(arr, tx - 5, ty + 5, tx + 5, ty - 5, ACCENT_CYAN, 1)
+            fill_rect(arr, tx - 1, ty - 1, 3, 3, TEXT_MAIN)
+        elif i == 1:
+            # Lunged strike + white-hot crescent vfx_trail + white_pop + rim_flare on fighter front edge
+            draw_ellipse(arr, cx - 18, gy - 3, 6, 3, DUST_LIGHT)
+            fill_rect(arr, cx - 2, gy - 25, 11, 13, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 4, gy - 31, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx, gy - 12, cx - 12, gy - 1, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 6, gy - 12, cx + 14, gy - 1, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 8, gy - 20, cx + 32, gy - 16, ACCENT_GOLD, 3)
+            # Rim flare hugging the front silhouette contour (detail_overlay)
+            fill_rect(arr, cx + 8, gy - 34, 2, 6, ACCENT_GOLD)
+            fill_rect(arr, cx + 9, gy - 33, 1, 4, TEXT_MAIN)
+            fill_rect(arr, cx + 9, gy - 25, 2, 12, ACCENT_GOLD)
+            fill_rect(arr, cx + 10, gy - 24, 1, 8, TEXT_MAIN)
+            draw_line(arr, cx + 8, gy - 12, cx + 15, gy - 2, ACCENT_GOLD, 1)
+            # High-contrast crescent vfx_trail (cyan body + crisp white-hot leading edge)
+            draw_polygon(
+                arr,
+                [
+                    (cx + 8, gy - 60),
+                    (cx + 30, gy - 58),
+                    (cx + 52, gy - 38),
+                    (cx + 56, gy - 14),
+                    (cx + 40, gy - 15),
+                    (cx + 37, gy - 34),
+                    (cx + 22, gy - 47),
+                    (cx + 12, gy - 52),
+                ],
+                ACCENT_CYAN,
+            )
+            draw_polygon(
+                arr,
+                [
+                    (cx + 22, gy - 58),
+                    (cx + 34, gy - 55),
+                    (cx + 53, gy - 37),
+                    (cx + 56, gy - 14),
+                    (cx + 49, gy - 15),
+                    (cx + 46, gy - 35),
+                    (cx + 28, gy - 51),
+                ],
+                TEXT_MAIN,
+            )
+            # White-pop impact core + ring + cardinal glints at strike tip
+            wx, wy = cx + 48, gy - 17
+            draw_ellipse(arr, wx, wy, 9, 9, ACCENT_CORAL)
+            draw_ellipse(arr, wx, wy, 7, 7, PANEL_BG)
+            draw_ellipse(arr, wx, wy, 4, 4, TEXT_MAIN)
+            draw_line(arr, wx - 12, wy, wx - 9, wy, TEXT_MAIN, 1)
+            draw_line(arr, wx + 9, wy, wx + 12, wy, TEXT_MAIN, 1)
+            draw_line(arr, wx, wy - 12, wx, wy - 9, TEXT_MAIN, 1)
+            draw_line(arr, wx, wy + 9, wx, wy + 12, TEXT_MAIN, 1)
+        elif i == 2:
+            # Follow-through: Bayer-eroded chipped tail (erode 0.55) + velocity sparks + floor-clamped shockwave
+            fill_rect(arr, cx - 1, gy - 25, 11, 13, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 4, gy - 31, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx, gy - 12, cx - 11, gy - 1, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 6, gy - 12, cx + 13, gy - 1, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 8, gy - 19, cx + 28, gy - 12, ACCENT_GOLD, 2)
+            # Eroded chipped smear tail (deliberate stepped cutouts, not a flat sticker)
+            chip_pts = [
+                (cx + 24, gy - 54, 4, 3, ACCENT_CYAN),
+                (cx + 31, gy - 50, 5, 3, ACCENT_CYAN),
+                (cx + 38, gy - 43, 6, 4, ACCENT_CYAN),
+                (cx + 44, gy - 34, 5, 5, TEXT_MAIN),
+                (cx + 46, gy - 25, 4, 5, TEXT_MAIN),
+                (cx + 34, gy - 47, 3, 2, TEXT_MAIN),
+                (cx + 41, gy - 38, 3, 3, ACCENT_CYAN),
+                (cx + 39, gy - 29, 3, 2, ACCENT_CYAN),
+                (cx + 27, gy - 42, 2, 2, ACCENT_CYAN),
+                (cx + 33, gy - 33, 2, 2, ACCENT_CYAN),
+            ]
+            for bx, by, bw, bh, bcol in chip_pts:
+                fill_rect(arr, bx, by, bw, bh, bcol)
+            # Velocity-aligned 2x2 sparks radiating forward
+            for sx0, sy0, sx1, sy1, scol in (
+                (cx + 34, gy - 16, cx + 54, gy - 24, ACCENT_GOLD),
+                (cx + 36, gy - 12, cx + 58, gy - 14, TEXT_MAIN),
+                (cx + 32, gy - 10, cx + 52, gy - 6, ACCENT_CORAL),
+            ):
+                draw_line(arr, sx0, sy0, sx1, sy1, scol, 1)
+                fill_rect(arr, sx1 - 1, sy1 - 1, 2, 2, TEXT_MAIN)
+            # Flattened perspective ground shockwave strictly clamped to y <= gy
+            swx, swy = cx + 26, gy - 4
+            for deg in range(0, 360, 8):
+                rad = np.deg2rad(deg)
+                ox = int(round(swx + 24 * np.cos(rad)))
+                oy = int(round(swy + 3.5 * np.sin(rad)))
+                if oy <= gy:
+                    fill_rect(arr, ox, oy, 2, 1, ACCENT_CYAN if deg >= 180 else TEXT_MAIN)
+            # Upward stone debris chips above shockwave
+            fill_rect(arr, swx - 16, gy - 9, 2, 2, DUST_LIGHT)
+            fill_rect(arr, swx + 12, gy - 11, 2, 2, DUST_LIGHT)
+            fill_rect(arr, swx + 21, gy - 7, 2, 2, ACCENT_GOLD)
+        else:
+            # Recovery: clean silhouette returning to guard + tiny cooling embers
+            fill_rect(arr, cx - 4, gy - 27, 10, 14, SIL_NEAR_MID)
+            draw_ellipse(arr, cx + 1, gy - 33, 5, 5, SIL_NEAR_HI)
+            draw_line(arr, cx - 2, gy - 13, cx - 7, gy - 1, SIL_FAR_DARK, 3)
+            draw_line(arr, cx + 3, gy - 13, cx + 8, gy - 1, SIL_NEAR_SHAD, 3)
+            draw_line(arr, cx + 5, gy - 22, cx + 20, gy - 28, ACCENT_GOLD, 2)
+            # Tiny dissipating embers only
+            fill_rect(arr, cx + 30, gy - 38, 2, 2, ACCENT_GOLD)
+            fill_rect(arr, cx + 42, gy - 48, 2, 1, ACCENT_CORAL)
+            fill_rect(arr, cx + 38, gy - 28, 1, 1, TEXT_MAIN)
+            fill_rect(arr, cx + 48, gy - 34, 1, 1, ACCENT_GOLD)
+
+    # ------------------------------------------------------------------
+    # Bottom-Left Panel: Fixed Floor Plane ground_y (GOOD vs BAD)
+    # ------------------------------------------------------------------
+    bl_x, bl_y, bl_w, bl_h = 12, 152, 224, 108
+    draw_panel(arr, bl_x, bl_y, bl_w, bl_h)
+    draw_text(arr, bl_x + 6, bl_y + 6, "FIXED FLOOR PLANE (GROUND-Y)", ACCENT_MINT, scale=1)
+
+    # Divider between GOOD (left) and BAD (right)
+    div_x = bl_x + 126
+    draw_line(arr, div_x, bl_y + 18, div_x, bl_y + bl_h - 14, PANEL_BORDER, thickness=1)
+
+    floor_y = bl_y + 78  # y = 230
+    draw_line(arr, bl_x + 8, floor_y, div_x - 6, floor_y, ACCENT_MINT, thickness=1)
+    draw_line(arr, div_x + 6, floor_y, bl_x + bl_w - 8, floor_y, ACCENT_CORAL, thickness=1)
+
+    # GOOD subpanel: planted pose + upward hop pose (both max_y <= ground_y)
+    draw_text(arr, bl_x + 8, bl_y + 18, "GOOD: 0PX SINK", ACCENT_MINT, scale=1)
+    # Planted fighter on floor_y
+    gx1 = bl_x + 30
+    fill_rect(arr, gx1 - 4, floor_y - 24, 8, 12, SIL_NEAR_MID)
+    draw_ellipse(arr, gx1, floor_y - 29, 4, 4, SIL_NEAR_HI)
+    draw_line(arr, gx1 - 2, floor_y - 12, gx1 - 5, floor_y - 1, SIL_FAR_DARK, 2)
+    draw_line(arr, gx1 + 2, floor_y - 12, gx1 + 5, floor_y - 1, SIL_NEAR_SHAD, 2)
+    # Upward hop fighter lifted 12px above floor_y
+    gx2 = bl_x + 88
+    hop_y = floor_y - 12
+    fill_rect(arr, gx2 - 4, hop_y - 24, 8, 12, SIL_NEAR_MID)
+    draw_ellipse(arr, gx2, hop_y - 29, 4, 4, SIL_NEAR_HI)
+    draw_line(arr, gx2 - 2, hop_y - 12, gx2 - 6, hop_y - 3, SIL_FAR_DARK, 2)
+    draw_line(arr, gx2 + 2, hop_y - 12, gx2 + 6, hop_y - 4, SIL_NEAR_SHAD, 2)
+    # Upward green lift arrow
+    draw_line(arr, gx2, floor_y - 2, gx2, hop_y + 1, ACCENT_MINT, 1)
+    fill_rect(arr, gx2 - 1, hop_y + 2, 3, 1, ACCENT_MINT)
+    draw_text(arr, bl_x + 56, floor_y - 9, "UP OK", ACCENT_MINT, scale=1)
+    draw_text(arr, bl_x + 8, bl_y + 88, "HOP/RUN LIFT OK", TEXT_MAIN, scale=1)
+    draw_text(arr, bl_x + 8, bl_y + 96, "MAX-Y <= GROUND-Y", ACCENT_MINT, scale=1)
+
+    # BAD subpanel: +2px foot sink below ground_y flagged red
+    draw_text(arr, div_x + 6, bl_y + 18, "BAD: +2PX SINK", ACCENT_CORAL, scale=1)
+    bx = div_x + 48
+    fill_rect(arr, bx - 4, floor_y - 18, 8, 12, SIL_NEAR_MID)
+    draw_ellipse(arr, bx, floor_y - 23, 4, 4, SIL_NEAR_HI)
+    draw_line(arr, bx - 2, floor_y - 6, bx - 6, floor_y + 5, SIL_FAR_DARK, 2)
+    draw_line(arr, bx + 2, floor_y - 6, bx + 6, floor_y + 6, SIL_NEAR_SHAD, 2)
+    # Red penetration highlight strictly below floor_y
+    fill_rect(arr, bx - 8, floor_y + 1, 17, 6, (140, 32, 36, 255))
+    draw_line(arr, bx - 4, floor_y + 1, bx - 6, floor_y + 5, ACCENT_CORAL, 2)
+    draw_line(arr, bx + 4, floor_y + 1, bx + 6, floor_y + 6, ACCENT_CORAL, 2)
+    draw_rect_border(arr, bx - 10, floor_y + 1, 21, 8, ACCENT_CORAL)
+    draw_text(arr, div_x + 6, bl_y + 88, "DOWN PENETRATION", ACCENT_CORAL, scale=1)
+    draw_text(arr, div_x + 6, bl_y + 96, "T2 HARD FAIL", ACCENT_CORAL, scale=1)
+
+    # ------------------------------------------------------------------
+    # Bottom-Right Panel: 3-Sheet --split-vfx Depth Stack
+    # ------------------------------------------------------------------
+    br_x, br_y, br_w, br_h = 244, 152, 224, 108
+    draw_panel(arr, br_x, br_y, br_w, br_h)
+    draw_text(arr, br_x + 6, br_y + 6, "3-SHEET --SPLIT-VFX DEPTH STACK", ACCENT_CYAN, scale=1)
+
+    cards = [
+        ("VFX-BACK", "Z=-1 UNLIT", ACCENT_GOLD),
+        ("BODY+DETAIL", "Z=0 LIT+NRM", ACCENT_MINT),
+        ("VFX-FRONT", "Z=+1 UNLIT", ACCENT_CORAL),
+    ]
+    cw, ch = 62, 50
+    cy_card = br_y + 19
+    for idx_c, (cname, csub, ccol) in enumerate(cards):
+        cx_card = br_x + 8 + idx_c * 72
+        draw_panel(arr, cx_card, cy_card, cw, ch, bg=BG_DARK, border=ccol)
+        draw_text(arr, cx_card + 4, cy_card + 4, cname, ccol, scale=1)
+        draw_text(arr, cx_card + 4, cy_card + ch + 4, csub, TEXT_MUTED, scale=1)
+
+        mid_x = cx_card + cw // 2
+        mid_y = cy_card + 31
+        if idx_c == 0:
+            # vfx_back: rear energy crescent glow & pushoff dust behind fighter
+            draw_ellipse(arr, mid_x - 4, mid_y, 14, 11, (48, 66, 112, 255))
+            draw_ellipse(arr, mid_x, mid_y, 10, 8, BG_DARK)
+            draw_line(arr, mid_x - 16, mid_y + 8, mid_x + 12, mid_y - 10, ACCENT_GOLD, 2)
+            draw_ellipse(arr, mid_x - 14, mid_y + 11, 5, 2, DUST_MID)
+        elif idx_c == 1:
+            # body + detail_overlay + normal badge
+            fill_rect(arr, mid_x - 5, mid_y - 6, 10, 12, SIL_NEAR_MID)
+            draw_ellipse(arr, mid_x, mid_y - 11, 5, 4, SIL_NEAR_HI)
+            draw_line(arr, mid_x - 3, mid_y + 6, mid_x - 7, mid_y + 14, SIL_FAR_DARK, 2)
+            draw_line(arr, mid_x + 3, mid_y + 6, mid_x + 7, mid_y + 14, SIL_NEAR_SHAD, 2)
+            # rim_flare hugging body contour on detail_overlay
+            fill_rect(arr, mid_x + 4, mid_y - 13, 2, 5, ACCENT_GOLD)
+            fill_rect(arr, mid_x + 5, mid_y - 6, 2, 11, ACCENT_GOLD)
+            fill_rect(arr, mid_x + 6, mid_y - 5, 1, 7, TEXT_MAIN)
+            # mini tangent-normal swatch in corner
+            fill_rect(arr, cx_card + cw - 12, cy_card + 12, 9, 9, (128, 128, 255, 255))
+            fill_rect(arr, cx_card + cw - 11, cy_card + 13, 4, 4, (90, 175, 250, 255))
+        else:
+            # vfx_front: hot crescent trail + white_pop + sparks
+            draw_polygon(
+                arr,
+                [
+                    (mid_x - 14, mid_y - 15),
+                    (mid_x + 4, mid_y - 12),
+                    (mid_x + 18, mid_y + 4),
+                    (mid_x + 11, mid_y + 12),
+                    (mid_x + 5, mid_y - 2),
+                    (mid_x - 8, mid_y - 9),
+                ],
+                ACCENT_CYAN,
+            )
+            draw_line(arr, mid_x + 2, mid_y - 12, mid_x + 17, mid_y + 4, TEXT_MAIN, 2)
+            draw_ellipse(arr, mid_x + 12, mid_y + 7, 4, 4, TEXT_MAIN)
+            fill_rect(arr, mid_x + 19, mid_y - 2, 2, 2, ACCENT_GOLD)
+            fill_rect(arr, mid_x + 20, mid_y + 11, 2, 2, ACCENT_CORAL)
+
+        # Arrow between cards
+        if idx_c < 2:
+            ax0 = cx_card + cw + 2
+            ay0 = cy_card + ch // 2
+            draw_line(arr, ax0, ay0, ax0 + 6, ay0, TEXT_MAIN, 1)
+            fill_rect(arr, ax0 + 4, ay0 - 2, 1, 5, TEXT_MAIN)
+            fill_rect(arr, ax0 + 5, ay0 - 1, 1, 3, TEXT_MAIN)
+
+    draw_text(arr, br_x + 8, br_y + 88, "0PX COMPOSITE DIFF VS SHEET", TEXT_MAIN, scale=1)
+    draw_text(arr, br_x + 8, br_y + 96, "BODY-NORMAL + COMBAT EVENTS", ACCENT_CYAN, scale=1)
+
+    Image.fromarray(arr, "RGBA").save(out_path, "PNG")
+
+
 def generate_all(out_root: Path) -> List[Path]:
     targets = [
         (out_root / "Animation Principles" / "VR-001_run_8_6_4_torso_yaw.png", render_vr001),
@@ -665,6 +950,7 @@ def generate_all(out_root: Path) -> List[Path]:
         (out_root / "Background" / "VR-005_bg_3plane_atmospheric_depth.png", render_vr005),
         (out_root / "Animation Principles" / "VR-006_crunchy_attack_high_to_low_smear.png", render_vr006),
         (out_root / "Pixel Clusters Shading" / "VR-007_pixel_detail_density_and_normal_shading.png", render_vr007),
+        (out_root / "Animation Principles" / "VR-008_punchy_vfx_and_ground_lock.png", render_vr008),
     ]
     created: List[Path] = []
     for path, fn in targets:
@@ -675,7 +961,7 @@ def generate_all(out_root: Path) -> List[Path]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate VR-001..VR-007 MIT owner-original schematic PNGs.")
+    parser = argparse.ArgumentParser(description="Generate VR-001..VR-008 MIT owner-original schematic PNGs.")
     parser.add_argument(
         "--out-dir",
         type=Path,
