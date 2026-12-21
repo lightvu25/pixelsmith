@@ -21,6 +21,7 @@ from pixelsmith.body_lock import lock_body_layers, verify_body_lock
 from pixelsmith.grid import TRANSPARENT, Grid
 from pixelsmith.inbetween import _resolve_single_frame_state
 from pixelsmith.layers import save_segments_grid, verify_isolated_layer_replay
+from pixelsmith.motion_plan import MOTION_PLAN_SCHEMA, MotionPlanError, validate_motion_plan
 from pixelsmith.palette import load_palette
 from pixelsmith.qa import evaluate_anim_qa
 from pixelsmith.rig25d import draft_rig25d_animation, init_rig25d
@@ -655,4 +656,73 @@ def test_m1_anchor_vfx_trail_rim_flare_and_ground_clamp(tmp_path: Path):
     assert not (fr[2].grid.data[26:, :] >= 0).any()
     # rim_flare with --over illuminated right-facing edge of body (x=17, y=10..25)
     assert (fr[2].m1_state.part_grid[12:21, 17] == vfx_idx).any()
+
+
+def test_validate_motion_plan_rejects_patch_only_vfx_primitives_on_vfx_emit():
+    """vfx_emit only supports VFX_EMIT_PRIMITIVES; patch-only primitives must fail closed-schema validation."""
+    for bad_prim in ("trail", "impact_flash", "shockwave", "sparks"):
+        mp_top = {
+            "schema": MOTION_PLAN_SCHEMA,
+            "execution_profile": "character_action",
+            "operators": [
+                {
+                    "id": f"op_{bad_prim}",
+                    "kind": "vfx_emit",
+                    "primitive": bad_prim,
+                    "colors": ["c", "b"],
+                    "center": [16.0, 16.0],
+                    "radius": 6.0,
+                }
+            ],
+        }
+        with pytest.raises(MotionPlanError) as ei:
+            validate_motion_plan(mp_top)
+        assert ei.value.code == "invalid-spec-field"
+
+        # Also rejected inside per-frame frame_params overrides
+        mp_fp = {
+            "schema": MOTION_PLAN_SCHEMA,
+            "execution_profile": "character_action",
+            "operators": [
+                {
+                    "id": f"op_fp_{bad_prim}",
+                    "kind": "vfx_emit",
+                    "primitive": "impact",
+                    "colors": ["c", "b"],
+                    "frame_params": {
+                        "f1": {"primitive": bad_prim, "center": [16.0, 16.0], "radius": 6.0},
+                    },
+                }
+            ],
+        }
+        with pytest.raises(MotionPlanError) as ei_fp:
+            validate_motion_plan(mp_fp)
+        assert ei_fp.value.code == "invalid-spec-field"
+
+
+def test_rim_flare_illuminates_both_facing_rim1_and_rim2_on_straight_edge_leaving_back_unlit():
+    """rim_flare lights both 1px rim1 and 2px rim2 along straight vertical edges while back-facing edge stays unlit."""
+    bm = np.zeros((32, 32), dtype=bool)
+    bm[8:24, 8:18] = True  # 16x10 vertical rectangle: left edge x=8, right edge x=17, inner right rim x=16
+
+    out = render_impact_flash(
+        32,
+        32,
+        center=(22.0, 16.0),
+        radius=10.0,
+        style="rim_flare",
+        colors=(12, 11),
+        body_mask=bm,
+    )
+    # Facing outer rim1 (x=17) illuminated with hot core color 12
+    assert (out[10:22, 17] >= 0).all()
+    assert 12 in set(np.unique(out[10:22, 17]).tolist())
+    # Facing 2nd-pixel inner rim2 (x=16) illuminated with secondary rim color 11 on straight vertical edge
+    assert (out[13:20, 16] == 11).all()
+    # Back-facing left edge (x=8) and interior deep pixels (x=10..15) stay completely unlit
+    assert not (out[:, 8] >= 0).any()
+    assert not (out[10:22, 10:16] >= 0).any()
+    # Zero leakage outside body_mask
+    assert np.all(bm[out >= 0])
+
 

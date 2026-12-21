@@ -11,13 +11,16 @@ import numpy as np
 from .grid import TRANSPARENT, Grid
 from .palette import CHARSET
 
-VFX_PRIMITIVES: Tuple[str, ...] = (
+VFX_EMIT_PRIMITIVES: Tuple[str, ...] = (
     "smear_arc",
     "smear_fan",
     "swoosh",
     "speed_lines",
     "impact",
     "dust",
+)
+VFX_PRIMITIVES: Tuple[str, ...] = (
+    *VFX_EMIT_PRIMITIVES,
     "trail",
     "impact_flash",
     "shockwave",
@@ -1033,8 +1036,9 @@ def render_impact_flash(
         pad_r1 = np.pad(rim1, 1, constant_values=False)
         rim2 = bm & (~rim1) & (pad_r1[:-2, 1:-1] | pad_r1[2:, 1:-1] | pad_r1[1:-1, :-2] | pad_r1[1:-1, 2:])
 
-        # Outward silhouette normal via 3x3 Sobel gradient on (~bm)
-        bg = np.pad((~bm).astype(np.float64), 1, constant_values=1.0)
+        # Outward silhouette normal via 3x3 Sobel gradient on (~bm + 0.5 * rim1) so rim2
+        # along straight vertical/horizontal edges inherits the exact outward normal.
+        bg = np.pad((~bm).astype(np.float64) + 0.5 * rim1.astype(np.float64), 1, constant_values=1.0)
         gx = (
             (bg[:-2, 2:] + 2.0 * bg[1:-1, 2:] + bg[2:, 2:])
             - (bg[:-2, :-2] + 2.0 * bg[1:-1, :-2] + bg[2:, :-2])

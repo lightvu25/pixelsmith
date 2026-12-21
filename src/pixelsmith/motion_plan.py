@@ -22,7 +22,7 @@ from .anatomy import (
 )
 from .masks import validate_mask_spec_structure
 from .palette import CHARSET
-from .vfx_ops import VFX_DUST_DIRECTIONS, VFX_PRIMITIVES
+from .vfx_ops import VFX_DUST_DIRECTIONS, VFX_EMIT_PRIMITIVES
 
 MOTION_PLAN_SCHEMA = "pixelsmith-motion-plan/1"
 
@@ -994,8 +994,8 @@ def validate_motion_plan(
                     )
 
             def _validate_vfx_fields(cfg: Dict[str, Any], ctx_lbl: str) -> None:
-                if "primitive" in cfg and cfg["primitive"] not in VFX_PRIMITIVES:
-                    raise MotionPlanError(f"{ctx_lbl}.primitive must be one of {VFX_PRIMITIVES}", code="invalid-spec-field")
+                if "primitive" in cfg and cfg["primitive"] not in VFX_EMIT_PRIMITIVES:
+                    raise MotionPlanError(f"{ctx_lbl}.primitive must be one of {VFX_EMIT_PRIMITIVES}", code="invalid-spec-field")
                 if "colors" in cfg:
                     cols = cfg["colors"]
                     if not isinstance(cols, list) or not cols:
