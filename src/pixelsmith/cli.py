@@ -32,6 +32,7 @@ from .anim import (
     build_with_resolved,
     keys_only,
     load_spec,
+    render_beat_strip,
     resolve_frames,
     resolve_frames_with_motion_context,
     resolve_frames_with_trace,
@@ -617,6 +618,31 @@ def cmd_anim_lock_body(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_anim_beat_strip(a: argparse.Namespace) -> int:
+    spec = load_spec(a.spec, workspace_root=a.workspace_root)
+    if spec.motion_plan_spec is not None or any(fs.override_patch is not None for fs in spec.frames):
+        frames, _mctx = resolve_frames_with_motion_context(spec, trace_enabled=False)
+    else:
+        frames = resolve_frames(spec)
+    rep = render_beat_strip(
+        spec,
+        frames,
+        a.output,
+        scale=int(a.scale),
+        max_frames=int(a.max_frames),
+        workspace_root=a.workspace_root,
+    )
+    if a.json:
+        _print(json.dumps(rep, indent=2))
+    else:
+        gy_s = f"ground_y={rep['ground_y']}" if rep["ground_y"] is not None else "ground_y=none"
+        _print(
+            f"beat-strip ({len(rep['selected_frames'])} frame(s), x{rep['scale']}, "
+            f"{gy_s}, penetration_frames={rep['penetration_frames']}) -> {rep['out_path']}"
+        )
+    return 0
+
+
 def cmd_anim_build(a: argparse.Namespace) -> int:
     decision, vp_path = _resolve_anim_profile(a)
     spec_sig = inspect_spec_for_routing(a.spec) if decision is not None else {}
@@ -643,6 +669,8 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
         export_scale=int(getattr(a, "export_scale", 1)),
         normal_maps=getattr(a, "normal_maps", None),
         normal_y_convention=getattr(a, "normal_y_convention", None),
+        split_vfx=bool(getattr(a, "split_vfx", False)),
+        combat_events=bool(getattr(a, "combat_events", False)),
     )
     if decision is not None:
         esc = f" (escalated from {decision.requested_profile}: {'; '.join(decision.escalations)})" if decision.escalations else ""
@@ -655,7 +683,24 @@ def cmd_anim_build(a: argparse.Namespace) -> int:
     )
     kind = "key frames (sketch pass)" if a.keys_only else "frames"
     _print(f"built {summary['frames']} {kind} -> {summary['out_dir']}")
-    for k in ("gif", "contact", "diff", "mc_diff", "sheet", "normal_sheet", "json", "manifest", "layers_dir", "aseprite", "trace_ops"):
+    for k in (
+        "gif",
+        "contact",
+        "diff",
+        "mc_diff",
+        "sheet",
+        "normal_sheet",
+        "split_vfx_back",
+        "split_body",
+        "split_vfx_front",
+        "body_normal_sheet",
+        "combat_events",
+        "json",
+        "manifest",
+        "layers_dir",
+        "aseprite",
+        "trace_ops",
+    ):
         if summary["files"].get(k):
             extra = (
                 f" (pingpong preview, {summary['gif_frames']} frames)"
@@ -2249,7 +2294,17 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--export-scale", type=int, default=1, help="integer nearest-neighbor scale >= 1 for additive export_{K}x/ sidecars (default 1)")
     x.add_argument("--normal-maps", action="store_true", default=None, help="emit per-frame and packed-sheet _normal.png tangent-space normal maps")
     x.add_argument("--normal-y-convention", choices=["opengl", "directx"], default=None, help="normal map green-channel convention (opengl +Y up or directx -Y down)")
+    x.add_argument("--split-vfx", action="store_true", help="emit 3 depth-split sheets (_vfx_back, _body, _vfx_front) plus _body_normal.png when --normal-maps is enabled (requires M2 layers.json)")
+    x.add_argument("--combat-events", action="store_true", help="emit <name>_combat_events.json with ground_pivot_norm_unity, hit frames, and VFX layer metadata")
     x.set_defaults(func=cmd_anim_build)
+    x = asub.add_parser("beat-strip", help="render a combat beat-strip PNG with ground_y floor line, penetration alerts, and anchor dots")
+    x.add_argument("spec", help="animation spec.json (or animation directory)")
+    x.add_argument("-o", "--output", required=True, help="output PNG path")
+    x.add_argument("--scale", type=int, default=3, help="nearest-neighbor pixel scale (default 3)")
+    x.add_argument("--max-frames", type=int, default=8, help="maximum representative frames to include (default 8)")
+    x.add_argument("--workspace-root", help="trusted workspace root directory for containment checks")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(func=cmd_anim_beat_strip)
     x = asub.add_parser("retime", help="ease and hold frame durations (pixels are not touched)")
     x.add_argument("spec")
     x.add_argument("--fps", type=float, help="constant frame rate")

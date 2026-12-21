@@ -50,7 +50,30 @@ _MANIFEST_TOP_REQ = {
     "layers",
     "frames",
 }
-_MANIFEST_TOP_OPT = {"pivot_norm_unity", "normal_sheet"}
+_MANIFEST_TOP_OPT = {"pivot_norm_unity", "normal_sheet", "split_vfx", "body_normal_sheet", "combat_events"}
+_MANIFEST_SPLIT_VFX_REQ = {"vfx_back", "body", "vfx_front"}
+_COMBAT_EVENTS_TOP_REQ = {
+    "schema",
+    "name",
+    "canvas_size",
+    "ground_y",
+    "ground_offset_from_bottom_px",
+    "ground_pivot_norm_unity",
+    "hit_frames",
+    "vfx_layers",
+    "frames",
+}
+_COMBAT_EVENTS_FRAME_REQ = {
+    "index",
+    "id",
+    "duration_ms",
+    "kind",
+    "events",
+    "hitstop_ms",
+    "impact_xy",
+    "recoil_px",
+    "screen_shake",
+}
 _MANIFEST_SIZE_REQ = {"w", "h"}
 _MANIFEST_LAYER_REQ = {"id", "name", "z", "visible", "opacity"}
 _MANIFEST_FRAME_REQ = {"index", "id", "kind", "duration_ms", "events", "flattened_png", "layer_pngs"}
@@ -85,7 +108,15 @@ def png_bytes(img: Image.Image) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def build_manifest_dict(spec: Any, frames: Sequence[Any], *, normal_maps: bool = False) -> Dict[str, Any]:
+def build_manifest_dict(
+    spec: Any,
+    frames: Sequence[Any],
+    *,
+    normal_maps: bool = False,
+    split_vfx: bool = False,
+    body_normal_sheet: Optional[bool] = None,
+    combat_events: bool = False,
+) -> Dict[str, Any]:
     """Build a closed pixelsmith-layer-manifest/1 dictionary from resolved M2 frames."""
     lspec = spec.layers_spec
     if lspec is None:
@@ -133,6 +164,17 @@ def build_manifest_dict(spec: Any, frames: Sequence[Any], *, normal_maps: bool =
     }
     if normal_maps:
         manifest["normal_sheet"] = f"{spec.name}_normal.png"
+    if split_vfx:
+        manifest["split_vfx"] = {
+            "vfx_back": f"{spec.name}_vfx_back.png",
+            "body": f"{spec.name}_body.png",
+            "vfx_front": f"{spec.name}_vfx_front.png",
+        }
+        include_bn = bool(normal_maps) if body_normal_sheet is None else bool(body_normal_sheet)
+        if include_bn:
+            manifest["body_normal_sheet"] = f"{spec.name}_body_normal.png"
+    if combat_events:
+        manifest["combat_events"] = f"{spec.name}_combat_events.json"
     return validate_manifest_dict(manifest)
 
 
@@ -252,6 +294,28 @@ def validate_manifest_dict(raw: Any) -> Dict[str, Any]:
 
     if "normal_sheet" in obj and obj["normal_sheet"] is not None:
         validate_rel_posix_syntax(obj["normal_sheet"], max_leading_up=0, err_cls=SpecError)
+
+    if "split_vfx" in obj:
+        sv_obj = check_closed_keys(
+            obj["split_vfx"],
+            _MANIFEST_SPLIT_VFX_REQ,
+            set(),
+            "manifest.split_vfx",
+            err_cls=SpecError,
+        )
+        for sv_key in ("vfx_back", "body", "vfx_front"):
+            validate_rel_posix_syntax(sv_obj[sv_key], max_leading_up=0, err_cls=SpecError)
+
+    if "body_normal_sheet" in obj:
+        validate_rel_posix_syntax(obj["body_normal_sheet"], max_leading_up=0, err_cls=SpecError)
+        if "split_vfx" not in obj:
+            raise SpecError(
+                "invalid-spec-field: manifest.body_normal_sheet requires manifest.split_vfx",
+                code="invalid-spec-field",
+            )
+
+    if "combat_events" in obj:
+        validate_rel_posix_syntax(obj["combat_events"], max_leading_up=0, err_cls=SpecError)
 
     raw_frames = obj["frames"]
     if not isinstance(raw_frames, list) or not raw_frames:
@@ -439,6 +503,122 @@ def _verify_manifest_and_images_with_reader(manifest_bytes: bytes, read_rel_byte
                     f"normal-map-parity-mismatch: unused padding cell {idx_pad} in {m['normal_sheet']!r} != {TRANSPARENT_NORMAL_RGBA}",
                     code="normal-map-parity-mismatch",
                 )
+    if "split_vfx" in m:
+        sv = m["split_vfx"]
+        canon_rel = f"{m['name']}.png"
+        validate_rel_posix_syntax(canon_rel, max_leading_up=0, err_cls=SpecError)
+        canon_bytes = read_rel_bytes(canon_rel)
+        vb_bytes = read_rel_bytes(sv["vfx_back"])
+        bd_bytes = read_rel_bytes(sv["body"])
+        vf_bytes = read_rel_bytes(sv["vfx_front"])
+        try:
+            with (
+                Image.open(io.BytesIO(canon_bytes)) as cim,
+                Image.open(io.BytesIO(vb_bytes)) as vbim,
+                Image.open(io.BytesIO(bd_bytes)) as bdim,
+                Image.open(io.BytesIO(vf_bytes)) as vfim,
+            ):
+                canon_im = cim.convert("RGBA")
+                vb_im = vbim.convert("RGBA")
+                bd_im = bdim.convert("RGBA")
+                vf_im = vfim.convert("RGBA")
+        except Exception as exc:
+            raise SpecError(
+                f"split-vfx-composite-mismatch: unreadable split_vfx or canonical sheet PNG ({exc})",
+                code="split-vfx-composite-mismatch",
+            ) from exc
+        sw, sh = canon_im.size
+        for lbl, im_part in (("vfx_back", vb_im), ("body", bd_im), ("vfx_front", vf_im)):
+            if im_part.size != (sw, sh):
+                raise SpecError(
+                    f"grid-dimension-mismatch: split_vfx.{lbl} size {im_part.size} != canonical {canon_rel!r} size {(sw, sh)}",
+                    code="grid-dimension-mismatch",
+                )
+        n_frames = len(flat_rgba_by_idx)
+        if sh < h or sw < w or (sh % h) != 0 or (sw % w) != 0:
+            raise SpecError(
+                f"grid-dimension-mismatch: canonical sheet {canon_rel!r} size {sw}x{sh} is not a multiple of frame size {w}x{h}",
+                code="grid-dimension-mismatch",
+            )
+        cols = sw // w
+        rows = sh // h
+        if cols * rows < n_frames:
+            raise SpecError(
+                f"grid-dimension-mismatch: canonical sheet {canon_rel!r} grid {cols}x{rows} cannot hold {n_frames} frames",
+                code="grid-dimension-mismatch",
+            )
+        canon_rgba = np.asarray(canon_im, dtype=np.uint8)
+        bd_rgba = np.asarray(bd_im, dtype=np.uint8)
+        for idx_c, d_rgba in enumerate(flat_rgba_by_idx):
+            r_c, c_c = idx_c // cols, idx_c % cols
+            cell = canon_rgba[r_c * h : (r_c + 1) * h, c_c * w : (c_c + 1) * w]
+            if np.any(cell != d_rgba):
+                raise SpecError(
+                    f"split-vfx-composite-mismatch: canonical sheet {canon_rel!r} cell {idx_c} differs from flattened frame {idx_c}",
+                    code="split-vfx-composite-mismatch",
+                )
+        for idx_pad in range(n_frames, cols * rows):
+            r_c, c_c = idx_pad // cols, idx_pad % cols
+            pad_cell = canon_rgba[r_c * h : (r_c + 1) * h, c_c * w : (c_c + 1) * w]
+            if np.any(pad_cell != 0):
+                raise SpecError(
+                    f"split-vfx-composite-mismatch: unused padding cell {idx_pad} in {canon_rel!r} is non-transparent",
+                    code="split-vfx-composite-mismatch",
+                )
+        comp_sv = Image.alpha_composite(Image.alpha_composite(vb_im, bd_im), vf_im)
+        comp_sv_rgba = np.asarray(comp_sv, dtype=np.uint8)
+        diff_sv = (comp_sv_rgba != canon_rgba).any(axis=-1)
+        if diff_sv.any():
+            diff_px = int(diff_sv.sum())
+            max_cdiff = int(np.abs(comp_sv_rgba.astype(np.int16) - canon_rgba.astype(np.int16)).max())
+            raise SpecError(
+                f"split-vfx-composite-mismatch: vfx_back->body->vfx_front differs from {canon_rel!r} "
+                f"by {diff_px} px (max channel diff {max_cdiff})",
+                code="split-vfx-composite-mismatch",
+            )
+        if "body_normal_sheet" in m:
+            from .normal_map import verify_normal_map_parity
+
+            bn_rel = m["body_normal_sheet"]
+            bn_bytes = read_rel_bytes(bn_rel)
+            try:
+                with Image.open(io.BytesIO(bn_bytes)) as bnim:
+                    bn_rgba = np.array(bnim.convert("RGBA"), dtype=np.uint8)
+            except Exception as exc:
+                raise SpecError(
+                    f"normal-map-parity-mismatch: unreadable body_normal_sheet {bn_rel!r} ({exc})",
+                    code="normal-map-parity-mismatch",
+                ) from exc
+            par_bn = verify_normal_map_parity(bd_rgba, bn_rgba, label=bn_rel)
+            if par_bn:
+                raise SpecError(
+                    f"normal-map-parity-mismatch: {par_bn[0]['message']}",
+                    code="normal-map-parity-mismatch",
+                )
+    if "combat_events" in m:
+        ce_rel = m["combat_events"]
+        ce_bytes = read_rel_bytes(ce_rel)
+        try:
+            ce_obj = json.loads(ce_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise SpecError(
+                f"invalid-spec-field: invalid combat_events JSON {ce_rel!r} ({exc})",
+                code="invalid-spec-field",
+            ) from exc
+        check_no_approval_keys(ce_obj, err_cls=SpecError)
+        ce_norm = check_closed_keys(ce_obj, _COMBAT_EVENTS_TOP_REQ, set(), ce_rel, err_cls=SpecError)
+        if ce_norm["schema"] != "pixelsmith-combat-events/1":
+            raise SpecError(
+                f"invalid-spec-field: {ce_rel!r} must have schema 'pixelsmith-combat-events/1'",
+                code="invalid-spec-field",
+            )
+        if not isinstance(ce_norm["frames"], list) or len(ce_norm["frames"]) != len(m["frames"]):
+            raise SpecError(
+                f"invalid-spec-field: {ce_rel!r} frame count must match manifest ({len(m['frames'])})",
+                code="invalid-spec-field",
+            )
+        for idx_ce, f_ce in enumerate(ce_norm["frames"]):
+            check_closed_keys(f_ce, _COMBAT_EVENTS_FRAME_REQ, set(), f"{ce_rel}.frames[{idx_ce}]", err_cls=SpecError)
     return {
         "ok": True,
         "schema": m["schema"],
@@ -1183,6 +1363,9 @@ def write_layered_bundle_in_session(
     diff_bytes: Optional[bytes] = None,
     normal_frame_bytes: Optional[Sequence[bytes]] = None,
     normal_sheet_bytes: Optional[bytes] = None,
+    split_vfx_bytes: Optional[Dict[str, bytes]] = None,
+    body_normal_sheet_bytes: Optional[bytes] = None,
+    combat_events_bytes: Optional[bytes] = None,
 ) -> None:
     """Write flattened + layered PNGs, manifest, and sheet artifacts via an already-open session."""
     lspec = spec.layers_spec
@@ -1190,7 +1373,20 @@ def write_layered_bundle_in_session(
         raise SpecError("layers_spec is required for layered export", code="invalid-spec-field")
 
     has_normals = normal_frame_bytes is not None and normal_sheet_bytes is not None
-    manifest_dict = build_manifest_dict(spec, frames, normal_maps=has_normals)
+    has_split_vfx = split_vfx_bytes is not None
+    if has_split_vfx and split_vfx_bytes is not None:
+        check_closed_keys(split_vfx_bytes, _MANIFEST_SPLIT_VFX_REQ, set(), "split_vfx_bytes", err_cls=SpecError)
+    has_body_normal = has_split_vfx and body_normal_sheet_bytes is not None
+    has_combat_events = combat_events_bytes is not None
+
+    manifest_dict = build_manifest_dict(
+        spec,
+        frames,
+        normal_maps=has_normals,
+        split_vfx=has_split_vfx,
+        body_normal_sheet=has_body_normal,
+        combat_events=has_combat_events,
+    )
     manifest_bytes = serialize_manifest(manifest_dict)
 
     for idx, fr in enumerate(frames):
@@ -1207,6 +1403,14 @@ def write_layered_bundle_in_session(
     session.write_atomic_bytes((), f"{spec.name}.png", sheet_png_bytes)
     if has_normals and normal_sheet_bytes is not None:
         session.write_atomic_bytes((), f"{spec.name}_normal.png", normal_sheet_bytes)
+    if has_split_vfx and split_vfx_bytes is not None:
+        session.write_atomic_bytes((), f"{spec.name}_vfx_back.png", split_vfx_bytes["vfx_back"])
+        session.write_atomic_bytes((), f"{spec.name}_body.png", split_vfx_bytes["body"])
+        session.write_atomic_bytes((), f"{spec.name}_vfx_front.png", split_vfx_bytes["vfx_front"])
+    if has_body_normal and body_normal_sheet_bytes is not None:
+        session.write_atomic_bytes((), f"{spec.name}_body_normal.png", body_normal_sheet_bytes)
+    if has_combat_events and combat_events_bytes is not None:
+        session.write_atomic_bytes((), f"{spec.name}_combat_events.json", combat_events_bytes)
     session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
     session.write_atomic_bytes((), f"{spec.name}.gif", gif_bytes)
     session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_bytes)

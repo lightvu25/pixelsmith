@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -83,6 +86,7 @@ DEFAULT_CHECKS = {
 
 STYLES = ("sketch", "limited", "smooth", "snappy")
 PIPELINE_MODES: Tuple[str, ...] = ("pure_2d", "hybrid_3d_2d")
+COMBAT_EVENTS_SCHEMA = "pixelsmith-combat-events/1"
 
 # Animation styles. Each one changes how an animation is scaffolded (see templates.py)
 # and which checks apply. Explicit values in a spec's `checks` always win.
@@ -1373,6 +1377,492 @@ def _resolve_body_only_normal_bytes(
     return frame_norm_bytes, sheet_png_bytes
 
 
+def _is_hit_event(events: Sequence[str]) -> bool:
+    return any("hit" in str(ev).lower() or "impact" in str(ev).lower() for ev in events)
+
+
+def _classify_split_vfx_layers(lspec: Any) -> Tuple[List[Any], List[Any], List[Any]]:
+    """Classify visible M2 layers into `(vfx_back, body_plus_detail, vfx_front)` for 3-sheet `--split-vfx`.
+
+    Verifies strictly non-interleaved depth order so `alpha_composite(vfx_back -> body -> vfx_front)`
+    is guaranteed 0px identical to the canonical flattened sheet.
+    """
+    from .ground import is_detail_overlay_layer
+
+    vis_asc = [ld for ld in lspec.layers if ld.visible]
+    body_group: List[Any] = []
+    vfx_layers: List[Any] = []
+    for ld in vis_asc:
+        if is_detail_overlay_layer(ld.id) or not _is_m2_vfx_layer(ld, lspec):
+            body_group.append(ld)
+        else:
+            vfx_layers.append(ld)
+
+    if not body_group:
+        return [], [], vfx_layers
+
+    min_bg_z = min(ld.z for ld in body_group)
+    max_bg_z = max(ld.z for ld in body_group)
+    vfx_back = [ld for ld in vfx_layers if ld.z < min_bg_z]
+    vfx_front = [ld for ld in vfx_layers if ld.z > max_bg_z]
+    interleaved = [ld for ld in vfx_layers if min_bg_z < ld.z < max_bg_z]
+    if interleaved:
+        raise SpecError(
+            f"split-vfx requires non-interleaved depth order; ephemeral VFX layer(s) "
+            f"{[ld.id for ld in interleaved]} fall inside body depth range [{min_bg_z}..{max_bg_z}]",
+            code="invalid-spec-field",
+        )
+    return vfx_back, body_group, vfx_front
+
+
+def _build_split_vfx_sheet_bytes(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    columns: Optional[int],
+) -> Dict[str, bytes]:
+    """Pack `<name>_vfx_back.png`, `<name>_body.png`, `<name>_vfx_front.png` with canonical sheet geometry."""
+    lspec = spec.layers_spec
+    if lspec is None:
+        raise SpecError("split-vfx requires an M2 layered spec (layers.json)", code="invalid-spec-field")
+
+    vfx_back_layers, body_group_layers, vfx_front_layers = _classify_split_vfx_layers(lspec)
+    g0 = frames[0].grid
+    w, h = g0.width, g0.height
+    cols = columns or len(frames)
+    rows = (len(frames) + cols - 1) // cols
+
+    def _pack_group(group_layers: Sequence[Any]) -> bytes:
+        sheet = Image.new("RGBA", (cols * w, rows * h), (0, 0, 0, 0))
+        if group_layers:
+            for i, rf in enumerate(frames):
+                m2 = rf.m2_state
+                if m2 is None:
+                    raise SpecError(
+                        f"frame {rf.spec.id!r}: missing m2_state for --split-vfx export",
+                        code="invalid-spec-field",
+                    )
+                c_arr = np.full((h, w), TRANSPARENT, dtype=np.int16)
+                for ld in group_layers:
+                    lc = m2.layer_colors[ld.id]
+                    op = lc >= 0
+                    if op.any():
+                        c_arr[op] = lc[op]
+                cell_im = Grid(c_arr, rf.grid.palette).to_image(1)
+                sheet.alpha_composite(cell_im, ((i % cols) * w, (i // cols) * h))
+        return png_bytes(sheet)
+
+    return {
+        "vfx_back": _pack_group(vfx_back_layers),
+        "body": _pack_group(body_group_layers),
+        "vfx_front": _pack_group(vfx_front_layers),
+    }
+
+
+def build_combat_events_dict(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    *,
+    ground_y: Optional[int],
+) -> Dict[str, Any]:
+    """Build closed `pixelsmith-combat-events/1` JSON metadata with ground-aligned Unity pivot & hit frames."""
+    from .ground import compute_ground_pivot_norm_unity
+
+    if not frames:
+        raise SpecError("build_combat_events_dict requires at least one frame", code="invalid-spec-field")
+
+    g0 = frames[0].grid
+    w, h = int(g0.width), int(g0.height)
+    gy_int: Optional[int] = int(ground_y) if ground_y is not None else None
+    ground_offset_px: Optional[int] = (h - 1 - gy_int) if gy_int is not None else None
+    ground_pivot: Optional[List[float]] = (
+        compute_ground_pivot_norm_unity(h, gy_int) if gy_int is not None else None
+    )
+
+    vfx_layers_meta: List[Dict[str, Any]] = []
+    if spec.layers_spec is not None:
+        vb_ls, _body_ls, detail_ld, vf_ls, mid_ls = _classify_m2_layers(spec.layers_spec)
+        role_entries: List[Tuple[int, Dict[str, Any]]] = []
+        for ld in vb_ls:
+            role_entries.append((int(ld.z), {"id": str(ld.id), "role": "vfx_back", "z": int(ld.z)}))
+        if detail_ld is not None:
+            role_entries.append((int(detail_ld.z), {"id": str(detail_ld.id), "role": "detail_overlay", "z": int(detail_ld.z)}))
+        for ld in vf_ls:
+            role_entries.append((int(ld.z), {"id": str(ld.id), "role": "vfx_front", "z": int(ld.z)}))
+        for ld in mid_ls:
+            if detail_ld is not None and ld.id == detail_ld.id:
+                continue
+            role_entries.append((int(ld.z), {"id": str(ld.id), "role": "vfx_mid", "z": int(ld.z)}))
+        role_entries.sort(key=lambda pair: pair[0])
+        vfx_layers_meta = [entry for _z, entry in role_entries]
+
+    anc_frames = spec.anchors_data.get("frames") if isinstance(spec.anchors_data, dict) else None
+    hit_frames: List[int] = []
+    frame_entries: List[Dict[str, Any]] = []
+    for idx, rf in enumerate(frames):
+        evs = [str(ev) for ev in rf.spec.events]
+        is_hit = _is_hit_event(evs)
+        if is_hit:
+            hit_frames.append(int(idx))
+
+        impact_xy: Optional[List[float]] = None
+        hitstop_ms = 0
+        recoil_px = 0.0
+        screen_shake = 0.0
+
+        if is_hit:
+            hitstop_ms = int(rf.spec.duration_ms)
+            screen_shake = round(min(1.0, max(0.25, float(rf.spec.duration_ms) / 240.0)), 3)
+            recoil_px = 2.0
+            if isinstance(anc_frames, dict):
+                af = anc_frames.get(rf.spec.id)
+                pts = af.get("points") if isinstance(af, dict) else None
+                wt = pts.get("weapon_tip") if isinstance(pts, dict) else None
+                if isinstance(wt, dict) and wt.get("visible", True) is not False and "x" in wt and "y" in wt:
+                    impact_xy = [round(float(wt["x"]), 2), round(float(wt["y"]), 2)]
+                    vx = float(wt.get("vx", 0.0))
+                    vy = float(wt.get("vy", 0.0))
+                    spd = math.hypot(vx, vy)
+                    if spd > 0.0:
+                        recoil_px = round(min(6.0, max(1.0, spd * 0.25)), 2)
+
+        frame_entries.append({
+            "index": int(idx),
+            "id": str(rf.spec.id),
+            "duration_ms": int(rf.spec.duration_ms),
+            "kind": str(rf.spec.kind),
+            "events": evs,
+            "hitstop_ms": hitstop_ms,
+            "impact_xy": impact_xy,
+            "recoil_px": recoil_px,
+            "screen_shake": screen_shake,
+        })
+
+    return {
+        "schema": COMBAT_EVENTS_SCHEMA,
+        "name": str(spec.name),
+        "canvas_size": [w, h],
+        "ground_y": gy_int,
+        "ground_offset_from_bottom_px": ground_offset_px,
+        "ground_pivot_norm_unity": ground_pivot,
+        "hit_frames": hit_frames,
+        "vfx_layers": vfx_layers_meta,
+        "frames": frame_entries,
+    }
+
+
+def _validate_beat_strip_out_path(out_path: str | Path, w_root: Optional[Path]) -> Path:
+    """Validate writable beat-strip PNG path with strict symlink/junction and optional workspace containment checks."""
+    from .normal_map import _validate_writable_out_path
+
+    raw_str = os.fspath(out_path)
+    if not raw_str or "\x00" in raw_str:
+        raise SpecError(f"invalid-relative-path: invalid output path {out_path!r}", code="invalid-relative-path")
+    outp = Path(raw_str)
+    if not outp.is_absolute():
+        cur = Path.cwd()
+        for part in outp.parts:
+            if part == ".":
+                continue
+            if part == "..":
+                if cur.exists() and is_symlink_or_junction(cur):
+                    raise SpecError(
+                        f"path-escapes-trusted-root: symlink/junction {cur}",
+                        code="path-escapes-trusted-root",
+                    )
+                cur = cur.parent
+            else:
+                cur = cur / part
+                if is_symlink_or_junction(cur):
+                    raise SpecError(
+                        f"path-escapes-trusted-root: symlink/junction {cur}",
+                        code="path-escapes-trusted-root",
+                    )
+
+    out_abs = _validate_writable_out_path(outp, w_root)
+    if w_root is None:
+        # Walk every ancestor checking for symlinks/junctions (exempting macOS /tmp and /var system symlinks)
+        cur = out_abs
+        while True:
+            skip_mac_sys = sys.platform == "darwin" and str(cur) in ("/tmp", "/var")
+            if not skip_mac_sys and is_symlink_or_junction(cur):
+                raise SpecError(
+                    f"path-escapes-trusted-root: symlink/junction {cur}",
+                    code="path-escapes-trusted-root",
+                )
+            if cur == cur.parent:
+                break
+            cur = cur.parent
+    return out_abs
+
+
+def _write_atomic_png_bytes(out_abs: Path, data: bytes, w_root: Optional[Path]) -> None:
+    """Atomically write PNG bytes to a validated path with post-mkdir symlink/containment recheck."""
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+    res_parent = out_abs.parent.resolve(strict=True)
+    if is_symlink_or_junction(out_abs.parent) or (w_root is not None and not res_parent.is_relative_to(w_root)):
+        raise SpecError(
+            f"path-escapes-trusted-root: output parent {out_abs.parent} escapes trusted root",
+            code="path-escapes-trusted-root",
+        )
+    dst = res_parent / out_abs.name
+    if is_symlink_or_junction(dst):
+        raise SpecError(f"path-escapes-trusted-root: symlink/junction target {dst}", code="path-escapes-trusted-root")
+    fd, tmp_name = tempfile.mkstemp(dir=str(res_parent), prefix=f".{out_abs.name}.", suffix=".tmp")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if is_symlink_or_junction(dst):
+            raise SpecError(
+                f"path-escapes-trusted-root: symlink/junction target {dst}",
+                code="path-escapes-trusted-root",
+            )
+        os.replace(tmp_path, dst)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _select_beat_strip_indices(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    pen_counts: Sequence[int],
+    max_frames: int,
+) -> List[int]:
+    """Select up to `max_frames` representative frame indices in chronological order."""
+    n = len(frames)
+    cap = min(max_frames, n)
+    if n <= cap:
+        return list(range(n))
+
+    selected: List[int] = []
+    chosen: set[int] = set()
+
+    def _add(idx: int) -> None:
+        if len(selected) < cap and idx not in chosen and 0 <= idx < n:
+            chosen.add(idx)
+            selected.append(idx)
+
+    # 1. Always include f0
+    _add(0)
+    # 2. Hit / impact event frames
+    for i, rf in enumerate(frames):
+        if _is_hit_event(rf.spec.events):
+            _add(i)
+    # 3. Any ground-penetrating frames (highest penetration count first)
+    pen_ranked = sorted(
+        (i for i in range(n) if pen_counts[i] > 0),
+        key=lambda i: (-pen_counts[i], i),
+    )
+    for i in pen_ranked:
+        _add(i)
+    # 4. Any other event frames
+    for i, rf in enumerate(frames):
+        if rf.spec.events:
+            _add(i)
+    # 5. Final frame
+    _add(n - 1)
+
+    # 6. Peak-velocity frames from anchors_data (weapon_tip first, else max anchor speed)
+    anc_frames = spec.anchors_data.get("frames") if isinstance(spec.anchors_data, dict) else None
+    if isinstance(anc_frames, dict):
+        vel_scores: List[Tuple[float, int]] = []
+        for i, rf in enumerate(frames):
+            af = anc_frames.get(rf.spec.id)
+            pts = af.get("points") if isinstance(af, dict) else None
+            if not isinstance(pts, dict):
+                continue
+            spd = 0.0
+            wt = pts.get("weapon_tip")
+            if isinstance(wt, dict):
+                spd = math.hypot(float(wt.get("vx", 0.0)), float(wt.get("vy", 0.0)))
+            else:
+                for pt in pts.values():
+                    if isinstance(pt, dict):
+                        spd = max(spd, math.hypot(float(pt.get("vx", 0.0)), float(pt.get("vy", 0.0))))
+            if spd > 0.0:
+                vel_scores.append((spd, i))
+        vel_scores.sort(key=lambda pair: (-pair[0], pair[1]))
+        for _spd, i in vel_scores:
+            _add(i)
+
+    # 7 & 8. Key frames and peak pixel-change frames vs previous frame
+    deltas = [0] + [int((frames[i].grid.data != frames[i - 1].grid.data).sum()) for i in range(1, n)]
+    key_ranked = sorted((i for i in range(n) if frames[i].spec.kind == "key"), key=lambda i: (-deltas[i], i))
+    for i in key_ranked:
+        _add(i)
+    chg_ranked = sorted(range(n), key=lambda i: (-deltas[i], i))
+    for i in chg_ranked:
+        _add(i)
+
+    return sorted(selected)
+
+
+def render_beat_strip(
+    spec: AnimSpec,
+    frames: Sequence[ResolvedFrame],
+    out_path: str | Path,
+    *,
+    scale: int = 3,
+    max_frames: int = 8,
+    workspace_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Render a crisp nearest-neighbor combat beat-strip PNG with `ground_y` line, penetration alerts, and anchor dots."""
+    from .ground import _ground_opaque_mask, resolve_ground_y
+
+    if not is_int_strict(scale) or int(scale) < 1:
+        raise SpecError(f"scale must be an integer >= 1, got {scale!r}", code="invalid-spec-field")
+    if not is_int_strict(max_frames) or int(max_frames) < 1:
+        raise SpecError(f"max_frames must be an integer >= 1, got {max_frames!r}", code="invalid-spec-field")
+    if not frames:
+        raise SpecError("render_beat_strip requires at least one frame", code="invalid-spec-field")
+
+    w_root: Optional[Path] = None
+    if workspace_root is not None:
+        w_root = establish_trusted_workspace_root(spec.path, workspace_root=workspace_root, err_cls=SpecError)
+    out_abs = _validate_beat_strip_out_path(out_path, w_root)
+
+    sc = int(scale)
+    cap = int(max_frames)
+    g0 = frames[0].grid
+    w, h = int(g0.width), int(g0.height)
+    gy = resolve_ground_y(spec, frames)
+
+    masks: List[np.ndarray] = [_ground_opaque_mask(rf, spec) for rf in frames]
+    pen_counts: List[int] = []
+    for mask in masks:
+        if gy is not None and gy + 1 < h:
+            pen_counts.append(int(mask[gy + 1 :, :].sum()))
+        else:
+            pen_counts.append(0)
+
+    sel_indices = _select_beat_strip_indices(spec, frames, pen_counts, cap)
+    n_sel = len(sel_indices)
+
+    cell_w = w * sc
+    cell_h = h * sc
+    pad = 8
+    top_h = 26
+    bot_h = 16
+    W = n_sel * (cell_w + pad) + pad
+    H = top_h + cell_h + bot_h + pad * 2
+
+    canvas = Image.new("RGBA", (W, H), (18, 21, 28, 255))
+    draw = ImageDraw.Draw(canvas)
+    font = _font()
+
+    # Build reusable neutral dark checkerboard tile for cell backdrop
+    chk_block = max(4, sc)
+    yy_c, xx_c = np.mgrid[0:cell_h, 0:cell_w]
+    chk_parity = ((yy_c // chk_block) + (xx_c // chk_block)) & 1
+    chk_arr = np.empty((cell_h, cell_w, 4), dtype=np.uint8)
+    chk_arr[chk_parity == 0] = (28, 32, 42, 255)
+    chk_arr[chk_parity == 1] = (36, 41, 53, 255)
+    chk_tile = Image.fromarray(chk_arr, mode="RGBA")
+
+    anc_frames = spec.anchors_data.get("frames") if isinstance(spec.anchors_data, dict) else None
+    anc_dot_colors = (
+        ("weapon_tip", (255, 210, 40, 255)),
+        ("foot_l", (60, 190, 255, 255)),
+        ("foot_r", (255, 110, 200, 255)),
+    )
+
+    pen_frames_count = 0
+    for pos, idx in enumerate(sel_indices):
+        rf = frames[idx]
+        mask = masks[idx]
+        pen_px = pen_counts[idx]
+        if pen_px > 0:
+            pen_frames_count += 1
+
+        cx = pad + pos * (cell_w + pad)
+        cy = pad
+        spr_y = cy + top_h
+
+        # Top header label (frame_id + duration_ms, event tags / kind)
+        draw.text((cx, cy), f"{rf.spec.id} {rf.spec.duration_ms}ms", fill=(225, 232, 245, 255), font=font)
+        if rf.spec.events:
+            ev_txt = ",".join(str(e) for e in rf.spec.events)
+            ev_col = (255, 210, 70, 255) if _is_hit_event(rf.spec.events) else (120, 215, 240, 255)
+            draw.text((cx, cy + 12), ev_txt, fill=ev_col, font=font)
+        else:
+            draw.text((cx, cy + 12), str(rf.spec.kind), fill=(135, 145, 168, 255), font=font)
+
+        # Cell checkerboard backdrop + sprite
+        canvas.alpha_composite(chk_tile, (cx, spr_y))
+        canvas.alpha_composite(rf.grid.to_image(sc), (cx, spr_y))
+
+        # Highlight every penetrating pixel (y > ground_y) in bright red
+        if gy is not None and pen_px > 0 and gy + 1 < h:
+            rel_ys, xs = np.nonzero(mask[gy + 1 :, :])
+            ys = rel_ys + (gy + 1)
+            ov = Image.new("RGBA", (cell_w, cell_h), (0, 0, 0, 0))
+            ov_draw = ImageDraw.Draw(ov)
+            for py_i, px_i in zip(ys.tolist(), xs.tolist()):
+                x0 = px_i * sc
+                y0 = py_i * sc
+                ov_draw.rectangle([x0, y0, x0 + sc - 1, y0 + sc - 1], fill=(255, 32, 32, 220))
+            canvas.alpha_composite(ov, (cx, spr_y))
+
+        # Horizontal 1px ground_y floor reference line across full cell
+        if gy is not None:
+            line_y = spr_y + (gy + 1) * sc - 1
+            line_col = (255, 40, 40, 255) if pen_px > 0 else (48, 220, 140, 255)
+            draw.line([(cx, line_y), (cx + cell_w - 1, line_y)], fill=line_col, width=1)
+
+        # Optional anchor trajectory dots (weapon_tip, foot_l, foot_r)
+        if isinstance(anc_frames, dict):
+            af = anc_frames.get(rf.spec.id)
+            pts = af.get("points") if isinstance(af, dict) else None
+            if isinstance(pts, dict):
+                dot_r = max(1, sc // 2)
+                for pname, dcol in anc_dot_colors:
+                    pt = pts.get(pname)
+                    if not isinstance(pt, dict) or pt.get("visible", True) is False:
+                        continue
+                    if "x" not in pt or "y" not in pt:
+                        continue
+                    ax = cx + int(round((float(pt["x"]) + 0.5) * sc - 0.5))
+                    ay = spr_y + int(round((float(pt["y"]) + 0.5) * sc - 0.5))
+                    ax = max(cx, min(cx + cell_w - 1, ax))
+                    ay = max(spr_y, min(spr_y + cell_h - 1, ay))
+                    draw.rectangle(
+                        [ax - dot_r, ay - dot_r, ax + dot_r, ay + dot_r],
+                        fill=dcol,
+                        outline=(15, 18, 24, 255),
+                    )
+
+        # Subtle cell border (bright red if cell has penetration)
+        border_col = (255, 48, 48, 255) if pen_px > 0 else (64, 72, 92, 255)
+        draw.rectangle([cx - 1, spr_y - 1, cx + cell_w, spr_y + cell_h], outline=border_col, width=1)
+
+        # Bottom footer label
+        foot_y = spr_y + cell_h + 3
+        if pen_px > 0:
+            draw.text((cx, foot_y), f"PEN:{pen_px}px", fill=(255, 64, 64, 255), font=font)
+        elif gy is not None:
+            draw.text((cx, foot_y), f"gy={gy} OK", fill=(90, 210, 140, 255), font=font)
+        else:
+            draw.text((cx, foot_y), f"#{idx}", fill=(140, 150, 170, 255), font=font)
+
+    out_buf = io.BytesIO()
+    canvas.convert("RGB").save(out_buf, format="PNG")
+    _write_atomic_png_bytes(out_abs, out_buf.getvalue(), w_root)
+
+    return {
+        "out_path": str(out_path),
+        "selected_frames": [frames[i].spec.id for i in sel_indices],
+        "ground_y": gy,
+        "penetration_frames": pen_frames_count,
+        "scale": sc,
+    }
+
+
 def sheet_json(
     spec: AnimSpec,
     frames: List[ResolvedFrame],
@@ -1381,6 +1871,9 @@ def sheet_json(
     *,
     normal_maps: bool = False,
     normal_y_convention: str = "opengl",
+    split_vfx: bool = False,
+    combat_events: bool = False,
+    ground_y: Optional[int] = None,
 ) -> dict:
     g0 = frames[0].grid
     sw, sh, cols = size
@@ -1420,6 +1913,22 @@ def sheet_json(
             "name": "_NormalMap",
             "file": norm_sheet_name,
         }
+    if ground_y is not None:
+        from .ground import compute_ground_pivot_norm_unity
+
+        ps_meta["groundY"] = int(ground_y)
+        ps_meta["groundPivotNormUnity"] = compute_ground_pivot_norm_unity(g0.height, int(ground_y))
+    if split_vfx:
+        sv_meta: Dict[str, Any] = {
+            "vfxBack": f"{spec.name}_vfx_back.png",
+            "body": f"{spec.name}_body.png",
+            "vfxFront": f"{spec.name}_vfx_front.png",
+        }
+        if normal_maps:
+            sv_meta["bodyNormal"] = f"{spec.name}_body_normal.png"
+        ps_meta["splitVfx"] = sv_meta
+    if combat_events:
+        ps_meta["combatEvents"] = f"{spec.name}_combat_events.json"
     return {
         "frames": entries,
         "meta": {
@@ -1446,6 +1955,8 @@ def _write_anim_export_scale_sidecars_in_session(
     *,
     normal_frame_bytes: Optional[Sequence[bytes]] = None,
     normal_sheet_bytes: Optional[bytes] = None,
+    split_vfx_bytes: Optional[Dict[str, bytes]] = None,
+    body_normal_sheet_bytes: Optional[bytes] = None,
 ) -> None:
     """Write additive nearest-neighbor upscaled PNG/GIF sidecars under export_{K}x/."""
     sub = f"export_{export_scale}x" if export_scale > 1 else None
@@ -1469,6 +1980,20 @@ def _write_anim_export_scale_sidecars_in_session(
         session.write_atomic_bytes(
             (sub,), f"{spec.name}_normal.png", scale_png_bytes_nearest(normal_sheet_bytes, export_scale)
         )
+    if split_vfx_bytes is not None:
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_vfx_back.png", scale_png_bytes_nearest(split_vfx_bytes["vfx_back"], export_scale)
+        )
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_body.png", scale_png_bytes_nearest(split_vfx_bytes["body"], export_scale)
+        )
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_vfx_front.png", scale_png_bytes_nearest(split_vfx_bytes["vfx_front"], export_scale)
+        )
+    if body_normal_sheet_bytes is not None:
+        session.write_atomic_bytes(
+            (sub,), f"{spec.name}_body_normal.png", scale_png_bytes_nearest(body_normal_sheet_bytes, export_scale)
+        )
     k_gif_buf = io.BytesIO()
     write_gif(frames, k_gif_buf, export_scale, spec.loop, direction=spec.direction)
     session.write_atomic_bytes((sub,), f"{spec.name}.gif", k_gif_buf.getvalue())
@@ -1488,6 +2013,8 @@ def build_with_resolved(
     export_scale: int = 1,
     normal_maps: Optional[bool] = None,
     normal_y_convention: Optional[str] = None,
+    split_vfx: bool = False,
+    combat_events: bool = False,
 ) -> Tuple[dict, AnimSpec, List[ResolvedFrame], Optional[dict]]:
     """Resolve frames once, write all outputs, and return (summary, spec, built_frames, cached_lint_report).
 
@@ -1498,6 +2025,8 @@ def build_with_resolved(
     if require_lock:
         verify_anatomy_lock(spec_path, workspace_root=workspace_root)
     spec = load_spec(spec_path, workspace_root=workspace_root)
+    if split_vfx and spec.layers_spec is None:
+        raise SpecError("split-vfx requires an M2 layered spec (layers.json)", code="invalid-spec-field")
     eff_normal_maps = spec.normal_maps if normal_maps is None else bool(normal_maps)
     from .normal_map import normalize_y_convention
     eff_norm_conv = normalize_y_convention(
@@ -1536,9 +2065,29 @@ def build_with_resolved(
             spec, frames, columns=columns, y_convention=eff_norm_conv
         )
 
+    sheet_ground_y: Optional[int] = None
+    combat_events_bytes: Optional[bytes] = None
+    combat_events_path: Optional[Path] = (out / f"{spec.name}_combat_events.json") if combat_events else None
+    if combat_events or spec.ground_y is not None or spec.ground_policy == "fixed_floor":
+        from .ground import resolve_ground_y
+
+        sheet_ground_y = resolve_ground_y(spec, frames)
+    if combat_events:
+        ce_dict = build_combat_events_dict(spec, frames, ground_y=sheet_ground_y)
+        combat_events_bytes = (json.dumps(ce_dict, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
     if spec.layers_spec is not None:
         if hide_layers and only_keys:
             raise SpecError("--hide-layer cannot be combined with --keys-only", code="invalid-spec-field")
+
+        split_vfx_bytes: Optional[Dict[str, bytes]] = None
+        body_norm_sheet_bytes: Optional[bytes] = None
+        if split_vfx:
+            split_vfx_bytes = _build_split_vfx_sheet_bytes(spec, frames, columns)
+            if eff_normal_maps:
+                _bn_frames, body_norm_sheet_bytes = _resolve_body_only_normal_bytes(
+                    spec, frames, columns=columns, y_convention=eff_norm_conv
+                )
 
         sheet_buf = io.BytesIO()
         size = write_sheet(frames, sheet_buf, columns)
@@ -1550,6 +2099,9 @@ def build_with_resolved(
                 size,
                 normal_maps=eff_normal_maps,
                 normal_y_convention=eff_norm_conv,
+                split_vfx=split_vfx,
+                combat_events=combat_events,
+                ground_y=sheet_ground_y,
             ),
             indent=2,
         ).encode("utf-8")
@@ -1581,6 +2133,9 @@ def build_with_resolved(
                 diff_bytes=diff_bytes,
                 normal_frame_bytes=norm_frame_bytes,
                 normal_sheet_bytes=norm_sheet_bytes,
+                split_vfx_bytes=split_vfx_bytes,
+                body_normal_sheet_bytes=body_norm_sheet_bytes,
+                combat_events_bytes=combat_events_bytes,
             )
             if ase_bytes is not None:
                 session.write_atomic_bytes((), f"{spec.name}.aseprite", ase_bytes)
@@ -1656,6 +2211,8 @@ def build_with_resolved(
                 exp_scale,
                 normal_frame_bytes=norm_frame_bytes,
                 normal_sheet_bytes=norm_sheet_bytes,
+                split_vfx_bytes=split_vfx_bytes,
+                body_normal_sheet_bytes=body_norm_sheet_bytes,
             )
             session.verify_isolated_export()
 
@@ -1666,6 +2223,8 @@ def build_with_resolved(
             "export_scale": exp_scale,
             "normal_maps": eff_normal_maps,
             "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
+            "split_vfx": bool(split_vfx),
+            "combat_events": bool(combat_events),
             "out_dir": str(out),
             "hidden_out_dir": str(hidden_out_dir) if hidden_out_dir else None,
             "replay_findings": replay_findings,
@@ -1673,6 +2232,11 @@ def build_with_resolved(
             "files": {
                 "sheet": str(sheet_png),
                 "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
+                "split_vfx_back": str(out / f"{spec.name}_vfx_back.png") if split_vfx else None,
+                "split_body": str(out / f"{spec.name}_body.png") if split_vfx else None,
+                "split_vfx_front": str(out / f"{spec.name}_vfx_front.png") if split_vfx else None,
+                "body_normal_sheet": str(out / f"{spec.name}_body_normal.png") if (split_vfx and eff_normal_maps) else None,
+                "combat_events": str(combat_events_path) if combat_events_path else None,
                 "json": str(out / f"{spec.name}.json"),
                 "gif": str(out / f"{spec.name}.gif"),
                 "contact": str(out / f"{spec.name}_contact.png"),
@@ -1703,6 +2267,9 @@ def build_with_resolved(
             size,
             normal_maps=eff_normal_maps,
             normal_y_convention=eff_norm_conv,
+            split_vfx=False,
+            combat_events=combat_events,
+            ground_y=sheet_ground_y,
         ),
         indent=2,
     ).encode("utf-8")
@@ -1739,6 +2306,8 @@ def build_with_resolved(
         session.write_atomic_bytes((), f"{spec.name}.png", sheet_buf.getvalue())
         if norm_sheet_bytes is not None:
             session.write_atomic_bytes((), f"{spec.name}_normal.png", norm_sheet_bytes)
+        if combat_events_bytes is not None:
+            session.write_atomic_bytes((), f"{spec.name}_combat_events.json", combat_events_bytes)
         session.write_atomic_bytes((), f"{spec.name}.json", sheet_meta_bytes)
         session.write_atomic_bytes((), f"{spec.name}.gif", gif_buf.getvalue())
         session.write_atomic_bytes((), f"{spec.name}_contact.png", contact_buf.getvalue())
@@ -1774,6 +2343,8 @@ def build_with_resolved(
         "export_scale": exp_scale,
         "normal_maps": eff_normal_maps,
         "normal_y_convention": eff_norm_conv if eff_normal_maps else None,
+        "split_vfx": False,
+        "combat_events": bool(combat_events),
         "out_dir": str(out),
         "hidden_out_dir": None,
         "replay_findings": replay_findings,
@@ -1781,6 +2352,11 @@ def build_with_resolved(
         "files": {
             "sheet": str(sheet_png),
             "normal_sheet": str(norm_sheet_path) if norm_sheet_path else None,
+            "split_vfx_back": None,
+            "split_body": None,
+            "split_vfx_front": None,
+            "body_normal_sheet": None,
+            "combat_events": str(combat_events_path) if combat_events_path else None,
             "json": str(out / f"{spec.name}.json"),
             "gif": str(out / f"{spec.name}.gif"),
             "contact": str(out / f"{spec.name}_contact.png"),
@@ -1813,6 +2389,8 @@ def build(
     export_scale: int = 1,
     normal_maps: Optional[bool] = None,
     normal_y_convention: Optional[str] = None,
+    split_vfx: bool = False,
+    combat_events: bool = False,
 ) -> dict:
     """Resolve frames and write all outputs. Returns a summary with paths.
 
@@ -1832,5 +2410,7 @@ def build(
         export_scale=export_scale,
         normal_maps=normal_maps,
         normal_y_convention=normal_y_convention,
+        split_vfx=split_vfx,
+        combat_events=combat_events,
     )
     return summary

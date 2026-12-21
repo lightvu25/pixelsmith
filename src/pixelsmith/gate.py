@@ -948,7 +948,7 @@ def _evaluate_character_suite_target(
                 f"path-escapes-trusted-root: symlink/junction {clip_vp}",
                 code="path-escapes-trusted-root",
             )
-        eff_vp_override = None if clip_vp.is_file() else visual_plan_path
+        eff_vp_override = clip_vp if clip_vp.is_file() else visual_plan_path
         try:
             sub_reports.append(
                 _evaluate_animation_target(
@@ -1567,6 +1567,111 @@ def _verify_out_normal_maps(
             msg0 = str(issues[0].get("message", f"{norm_p.name} failed parity check"))
             findings.append(("normal-map-parity-mismatch", f"{spec_name}: {msg0}"))
             return findings
+
+    # Verify optional 3-sheet --split-vfx composite parity and _body_normal.png alpha parity (root & export_*x/)
+    split_dirs: List[Path] = [out_dir]
+    if out_dir.is_dir():
+        for child in sorted(out_dir.iterdir(), key=lambda p: p.name):
+            if child.is_dir() and child.name.startswith("export_") and child.name.endswith("x"):
+                split_dirs.append(child)
+
+    for s_dir in split_dirs:
+        vb_p = s_dir / f"{spec_name}_vfx_back.png"
+        bd_p = s_dir / f"{spec_name}_body.png"
+        vf_p = s_dir / f"{spec_name}_vfx_front.png"
+        bn_p = s_dir / f"{spec_name}_body_normal.png"
+        cn_p = s_dir / f"{spec_name}.png"
+        rel_lbl = f"{s_dir.name}/" if s_dir != out_dir else ""
+
+        if required and bd_p.is_file() and not bn_p.is_file():
+            findings.append(
+                (
+                    "missing-normal-maps",
+                    f"{spec_name}: {rel_lbl}{bd_p.name} present with normal_maps required, but {rel_lbl}{bn_p.name} is missing.",
+                )
+            )
+            return findings
+
+        if bn_p.is_file() and not bd_p.is_file():
+            findings.append(
+                (
+                    "normal-map-parity-mismatch",
+                    f"{spec_name}: {rel_lbl}{bn_p.name} present without matching {rel_lbl}{bd_p.name}.",
+                )
+            )
+            return findings
+
+        if bd_p.is_file() and bn_p.is_file():
+            try:
+                with Image.open(bd_p) as b_im:
+                    bd_rgba = np.array(b_im.convert("RGBA"), dtype=np.uint8)
+                with Image.open(bn_p) as bn_im:
+                    bn_rgba = np.array(bn_im.convert("RGBA"), dtype=np.uint8)
+            except Exception as exc:
+                findings.append(
+                    (
+                        "normal-map-parity-mismatch",
+                        f"{spec_name}: failed to read {rel_lbl}{bn_p.name} for parity check: {exc}",
+                    )
+                )
+                return findings
+            b_issues = verify_normal_map_parity(bd_rgba, bn_rgba, label=f"{rel_lbl}{bn_p.name}")
+            if b_issues:
+                msg0 = str(b_issues[0].get("message", f"{rel_lbl}{bn_p.name} failed parity check"))
+                findings.append(("normal-map-parity-mismatch", f"{spec_name}: {msg0}"))
+                return findings
+
+        split_present = [p for p in (vb_p, bd_p, vf_p) if p.is_file()]
+        if split_present:
+            if len(split_present) != 3 or not cn_p.is_file():
+                findings.append(
+                    (
+                        "split-vfx-composite-mismatch",
+                        f"{spec_name}: incomplete 3-sheet split-VFX set under {rel_lbl or 'out/'}.",
+                    )
+                )
+                return findings
+            try:
+                with (
+                    Image.open(vb_p) as im_vb,
+                    Image.open(bd_p) as im_bd,
+                    Image.open(vf_p) as im_vf,
+                    Image.open(cn_p) as im_cn,
+                ):
+                    vb_im = im_vb.convert("RGBA")
+                    bd_im = im_bd.convert("RGBA")
+                    vf_im = im_vf.convert("RGBA")
+                    cn_im = im_cn.convert("RGBA")
+            except Exception as exc:
+                findings.append(
+                    (
+                        "split-vfx-composite-mismatch",
+                        f"{spec_name}: failed to read split-VFX sheets under {rel_lbl or 'out/'}: {exc}",
+                    )
+                )
+                return findings
+            if vb_im.size != cn_im.size or bd_im.size != cn_im.size or vf_im.size != cn_im.size:
+                findings.append(
+                    (
+                        "split-vfx-composite-mismatch",
+                        f"{spec_name}: split-VFX sheet dimensions disagree with {rel_lbl}{cn_p.name}.",
+                    )
+                )
+                return findings
+            comp_arr = np.asarray(
+                Image.alpha_composite(Image.alpha_composite(vb_im, bd_im), vf_im),
+                dtype=np.uint8,
+            )
+            cn_arr = np.asarray(cn_im, dtype=np.uint8)
+            diff_px = int((comp_arr != cn_arr).any(axis=-1).sum())
+            if diff_px > 0:
+                findings.append(
+                    (
+                        "split-vfx-composite-mismatch",
+                        f"{spec_name}: {rel_lbl}vfx_back->body->vfx_front differs from {rel_lbl}{cn_p.name} by {diff_px} px.",
+                    )
+                )
+                return findings
 
     return findings
 
