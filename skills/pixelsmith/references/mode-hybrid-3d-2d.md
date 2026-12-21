@@ -22,8 +22,23 @@ All three Pass-1 paths emit an editable M2 animation project with `ground_policy
 | User input | Pass-1 command | How it works |
 |---|---|---|
 | **Existing 2D master sprite** | `pixelsmith rig draft rig.json --action attack --out anims/attack --skin-master master.pgrid --part-map map.json --backend auto --normal-maps` | Drives the hand-crafted 2D master via `base: "f0"` `method rotsprite` patches (zero cumulative pixel melt) and extracts `anchors.json`. |
-| **Text prompt / procedural rig** | `pixelsmith rig init rig.json --archetype humanoid --size 64x64`<br>`pixelsmith rig check rig.json`<br>`pixelsmith rig draft rig.json --action attack --out anims/attack --frames 14 --backend auto --normal-maps` | Unified `pixelsmith-rig25d/1` rig with `attachments` (`blade`, `staff`, `shield`, `cape`, `horn`, `pauldron`) and `style_3d` (`outline`, `cel_bands`, `surface_detail`). Runs on Blender `>= 4.2` or falls back to `python_25d`. |
-| **User-supplied 3D model** | `pixelsmith render3d ingest MODEL.glb -o anims/attack --size 64x64 --frames 12 --normal-maps` | Headless Blender 3-pass orthographic ingest for `.blend`, `.glb`, `.gltf`, or `.fbx` into 4 clean un-holed layers (`vfx_back`, `body`, `detail_overlay`, `vfx_front`) + `anchors.json` + exact 3D normals. |
+| **Text prompt / procedural rig** | `pixelsmith rig init rig.json --archetype humanoid --size 64x64`<br>`pixelsmith rig check rig.json`<br>`pixelsmith rig draft rig.json --action attack --out anims/attack --frames 14 --backend auto --normal-maps` | Unified `pixelsmith-rig25d/1` rig with `attachments` (`blade`, `staff`, `shield`, `cape`, `horn`, `pauldron`) and `style_3d` (`outline`, `cel_bands`, `surface_detail`, `joint_shading`). Runs on Blender `>= 4.2` or falls back to `python_25d`. |
+| **User-supplied 3D model** | `pixelsmith render3d ingest MODEL.glb -o anims/attack --size 64x64 --frames 12 --normal-maps --joint-shading seamless` | Headless Blender 3-pass orthographic ingest for `.blend`, `.glb`, `.gltf`, or `.fbx` into 4 clean un-holed layers (`vfx_back`, `body`, `detail_overlay`, `vfx_front`) + `anchors.json` + exact 3D normals (`--joint-shading seamless|articulated`, default `seamless`). |
+
+### Seamless Joint Shading (`joint_shading`, default `"seamless"`)
+
+Organic characters and imported `.blend`/`.glb`/`.gltf`/`.fbx` meshes default to `joint_shading: "seamless"` across every character archetype (`humanoid`, `heavy_boss`, `quadruped`, `slime_blob`) and `render3d ingest`. Set `"articulated"` explicitly only for mechanical/robotic joints (`rig25d.style_3d.joint_shading`, `rig25d.surface_detail.joint_shading`—setting both to conflicting values fails validation—or `--joint-shading articulated` on `pixelsmith render3d ingest`).
+
+What `"seamless"` does across all three Pass-1 engines:
+- **`python_25d` (`rig25d.py`):** Renders 2-bone limbs with C¹ 2D-SDF polynomial smooth-min fusion (`nz >= 0.25` rim floor), disables internal `rim_out` and transverse crease bands in favor of longitudinal `u_chain` form detail, honors explicit `style_3d.cel_bands` and `cel_only`/`surface_detail=False` (`flat_cel`), skips same-plane `limbs_front <-> torso_core` socket AO (while preserving `limbs_back` AO), and runs a 1px torso-to-near-limb normal join **before** rasterizing attachments.
+- **Blender `draft_rig` (`render_pixel_rig.py`):** Builds fixed-topology 11-ring UV-mapped welded smooth limb tubes with outward right-handed winding (`segs=12`), smooth organic torso/head meshes (keeping attachments crisp/flat), non-swimming cylindrical-UV (limbs) / Object-space (torso/head) Voronoi cel shading without `TexBrick`/`LayerWeight` joint rings, honors explicit vs. omitted `cel_bands`, and resets `matrix_world` before 3-pass floor `lift`.
+- **Blender `render3d ingest` (`render_pixel_rig.py`) + Bridge (`blender_bridge.py`):** Deduplicates shared `Mesh` datablocks, removes `"custom_normal"` attributes, safely welds split flat faces (`bmesh.ops.remove_doubles(dist=1e-5)` when `shape_keys is None`), applies `< 55°` edge smoothing, and runs pre-outline/pre-hole-fill normal-only continuity filtering strictly gated by `dot(N_a, N_b) >= cos(55°)` and CIE Lab proximity (`hypot(Δa*, Δb*) <= 16.0`, `|ΔL*| <= 24.0` same part / `18.0` cross part—no unconditional `same Part-ID` bypass).
+
+### Custom AI-Agent Blender Scripting Rules (DO / DON'T)
+
+- **DO** build organic limbs as welded continuous smooth-shaded tubes (`poly.use_smooth = True`), drive cel shading from smooth normals in unified character space, and clear `custom_normal` + weld split vertices before `< 55°` smoothing on `.glb` imports.
+- **DON'T** stack separate flat-shaded frustums + loose joint sphere caps + local `TexBrick` / `LayerWeight` Fresnel cuffs around knees, elbows, or shoulders.
+- **DO** preserve depth and material separation between near vs. far limbs and distinct materials or attachments (bone spikes, weapons, shields).
 
 Inspect the Pass-1 body motion first with `pixelsmith anim beat-strip anims/attack/spec.json -o /tmp/pass1_beat_strip.png --scale 3` to verify silhouette, timing, and `0px` floor penetration before locking.
 

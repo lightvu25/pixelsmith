@@ -1450,3 +1450,42 @@ def test_blender_ingest_smoothing_shape_keys_guard_and_shared_mesh_dedup():
     assert data["has_cn_prop_before"] is True
     assert data["has_cn_prop_after"] is False
     assert data["sh_verts_after"] < data["sh_verts_split"]
+
+
+def test_skill_references_document_seamless_joint_shading_rules():
+    from conftest import ROOT
+    from test_prompts import bad_commands
+
+    refs_dir = ROOT / "skills" / "pixelsmith" / "references"
+    ref_names = (
+        "mode-hybrid-3d-2d.md",
+        "palette-and-shading.md",
+        "pixel-art-failure-modes.md",
+    )
+    for name in ref_names:
+        doc = (refs_dir / name).read_text(encoding="utf-8")
+        low = doc.lower()
+        assert "joint_shading" in doc, f"{name} missing joint_shading"
+        assert '"seamless"' in doc and "default" in low, f"{name} missing default \"seamless\""
+        assert '"articulated"' in doc, f"{name} missing \"articulated\" opt-out"
+        assert "--joint-shading" in doc, f"{name} missing --joint-shading CLI flag"
+        assert "welded" in low and "smooth" in low and ("limb" in low or "tube" in low), (
+            f"{name} missing welded smooth limb tube rule"
+        )
+        assert "sphere cap" in low and ("fresnel" in low or "layerweight" in low or "cuff" in low), (
+            f"{name} missing no sphere caps / Fresnel cuffs rule"
+        )
+        assert ("near" in low and "far" in low) and ("material" in low or "attachment" in low), (
+            f"{name} missing near-vs-far & distinct-material separation rule"
+        )
+
+    all_modified_docs = [
+        *(refs_dir / name for name in ref_names),
+        ROOT / "README.md",
+        ROOT / "CHANGELOG.md",
+        ROOT / "prompts" / "context.md",
+    ]
+    for path in all_modified_docs:
+        assert path.is_file(), f"missing doc {path}"
+        assert bad_commands(path.read_text(encoding="utf-8")) == [], f"bad CLI command in {path.name}"
+
