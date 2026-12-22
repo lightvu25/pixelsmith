@@ -132,24 +132,41 @@ Requires **Python 3.12+** (`Pillow>=10.0` and `numpy>=1.24` install automaticall
 pip install pixelsmith-<version>-py3-none-any.whl
 pixelsmith --version
 
-# 2. Extract the AI agent skill ZIP into your agent's skills folder
+# 2. Extract the AI agent skill ZIP (pixelsmith + 7 sibling /ps-* skills) into your skills folder
 unzip pixelsmith-skill-v<version>.zip -d ~/.claude/skills/   # Claude Code
 unzip pixelsmith-skill-v<version>.zip -d .agent/skills/      # Gemini / Antigravity
+# PowerShell: Expand-Archive -Path pixelsmith-skill-v<version>.zip -DestinationPath $HOME\.claude\skills\
 ```
 
-> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md`, `references/`, and the 8 bundled MIT pose/motion/craft schematics (`VR-001..VR-008`); install the CLI wheel above so your agent can run `pixelsmith` commands.
+> `pixelsmith-skill-v<version>.zip` contains `pixelsmith/` (`SKILL.md`, `references/`, and the 8 bundled MIT pose/motion/craft schematics `VR-001..VR-008`) plus 7 sibling `/ps-*` slash-command skills (`ps-prepare`, `ps-draft`, `ps-build`, `ps-vfx`, `ps-comment`, `ps-review`, `ps-export`) — one unzip installs all 8 side-by-side. Install the CLI wheel above so your agent can run `pixelsmith` commands.
 
 ### From Source
 
 ```bash
 git clone https://github.com/lightvu25/pixelsmith.git && cd pixelsmith
 pip install -e ".[dev]"
-cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
+mkdir -p ~/.claude/skills && cp -r skills/* ~/.claude/skills/
 ```
+
+PowerShell: `Copy-Item -Recurse skills\* $HOME\.claude\skills\`
 
 ---
 
 ## Quick Start
+
+### Slash Commands (`/ps-*`)
+
+| Command | Stage | Purpose |
+|---|---|---|
+| `/ps-prepare` | Plan | Prepares a `work_order.json`, `brief.json`, and `visual_plan.json` with one batched question set (2 hard stops; no sprites). |
+| `/ps-draft` | Pass 1 | Drafts a master sprite and Pass-1 animation motion preview for approval (forbids `lock-body` before approval). |
+| `/ps-build` | Complete | Completes in-betweens, Pass-2 VFX, retiming, review gating, and showcase preview after `/ps-draft` approval. |
+| `/ps-vfx` | VFX | Adds or refines 2D VFX and `rim_flare` overlays without mutating locked Pass-1 body layers. |
+| `/ps-comment` | Revise | Applies scoped revisions from user feedback (pose, joint, timing, floor drift, or VFX) with snapshot diffing and fresh validation. |
+| `/ps-review` | Audit | Runs a 100% read-only QA audit covering ground lock, suite parity, body lock, normal/VFX parity, and Tier-4 status. |
+| `/ps-export` | Ship | Builds canonical native `1x` engine/handoff exports, showcase GIFs, 3-form scene packages, and delivery reports. |
+
+> Follows the portable sibling `skills/<name>/SKILL.md` convention across Antigravity, Claude Code, Cursor, Codex, and Gemini CLI (live IDE `/` menu UX and multi-turn stop-gate compliance remain `PENDING_HUMAN_REVIEW`).
 
 ### Example Agent Prompts
 
