@@ -25,7 +25,13 @@ _SHELL_SEPS = frozenset({"&&", "||", ";", "|"})
 _FENCED_RE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.S)
 _INLINE_RE = re.compile(r"`([^`\n]+)`")
 _MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-_BACKTICK_REL_RE = re.compile(r"\.\.(?:/|\\)[^\s`'\"),;>]*")
+_BACKTICK_PATH_RE = re.compile(
+    r"(?:\.\.(?:/|\\)[^\s`'\"),;>]*)"
+    r"|(?:(?<![A-Za-z0-9_])[A-Za-z]:[/\\][^\s`'\"),;>]*)"
+    r"|(?:file:[^\s`'\"),;>]*)"
+    r"|(?:(?<![A-Za-z0-9_.:/\\-])[/\\][^\s`'\"),;>/\\][^\s`'\"),;>]*)"
+)
+_NEG_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 
 
 def _parse_block_scalar(lines: list[str], start: int, style: str) -> tuple[str, int]:
@@ -65,21 +71,54 @@ def _parse_block_scalar(lines: list[str], start: int, style: str) -> tuple[str, 
 
 
 def _unquote_scalar(val: str) -> str:
-    """Unquote a single- or double-quoted YAML scalar."""
+    """Unquote a single- or double-quoted YAML scalar, rejecting unescaped interior quotes."""
     if val[0] == '"':
         if len(val) < 2 or not val.endswith('"'):
             raise ValueError(f"unterminated double-quoted scalar: {val!r}")
         inner = val[1:-1]
-        return (
-            inner.replace(r"\\", "\x00")
-            .replace(r"\"", '"')
-            .replace(r"\n", "\n")
-            .replace(r"\t", "\t")
-            .replace("\x00", "\\")
-        )
+        out: list[str] = []
+        i = 0
+        while i < len(inner):
+            ch = inner[i]
+            if ch == "\\":
+                if i + 1 >= len(inner):
+                    raise ValueError(f"dangling escape in double-quoted scalar: {val!r}")
+                nxt = inner[i + 1]
+                out.append({"\\": "\\", '"': '"', "n": "\n", "t": "\t"}.get(nxt, "\\" + nxt))
+                i += 2
+            elif ch == '"':
+                raise ValueError(f"unescaped interior quote in double-quoted scalar: {val!r}")
+            else:
+                out.append(ch)
+                i += 1
+        return "".join(out)
     if len(val) < 2 or not val.endswith("'"):
         raise ValueError(f"unterminated single-quoted scalar: {val!r}")
-    return val[1:-1].replace("''", "'")
+    inner = val[1:-1]
+    out = []
+    i = 0
+    while i < len(inner):
+        if inner[i] == "'":
+            if i + 1 < len(inner) and inner[i + 1] == "'":
+                out.append("'")
+                i += 2
+            else:
+                raise ValueError(f"unescaped interior quote in single-quoted scalar: {val!r}")
+        else:
+            out.append(inner[i])
+            i += 1
+    return "".join(out)
+
+
+def _strip_frontmatter(text: str) -> str:
+    """Return document body after leading YAML frontmatter, if closed."""
+    lines = text.splitlines()
+    if not lines or lines[0].rstrip() != "---":
+        return text
+    close = next((idx for idx in range(1, len(lines)) if lines[idx].rstrip() == "---"), None)
+    if close is None:
+        return text
+    return "\n".join(lines[close + 1 :])
 
 
 def parse_skill_frontmatter(text: str) -> dict[str, str]:
@@ -138,6 +177,9 @@ def _resolve_command_parser(tokens: list[str]) -> tuple[argparse.ArgumentParser 
             parser = choices[tok]
             parts.append(tok)
             idx += 1
+        elif tok.startswith("-") and tok != "-":
+            # Let option validation check flags passed directly to this parser level.
+            return parser, idx, " ".join(parts)
         else:
             return None, idx, " ".join(parts)
     return parser, idx, " ".join(parts)
@@ -160,6 +202,10 @@ def _split_shell_segments(tokens: list[str]) -> list[list[str]]:
 
 def _is_placeholder(tok: str) -> bool:
     return tok.startswith("<") and tok.endswith(">")
+
+
+def _looks_like_option(tok: str) -> bool:
+    return tok.startswith("-") and tok != "-" and not _NEG_NUM_RE.match(tok)
 
 
 def _validate_invocation_tokens(tokens: list[str]) -> list[str]:
@@ -216,10 +262,22 @@ def _validate_invocation_tokens(tokens: list[str]) -> list[str]:
                 errors.append(f"{label}: unknown flag {opt_name}")
             elif not has_eq:
                 nargs = opt_nargs.get(opt_name)
-                if nargs is None and i + 1 < len(args):
-                    i += 1
+                if nargs is None:
+                    nxt = args[i + 1] if i + 1 < len(args) else None
+                    if nxt is not None and not _looks_like_option(nxt):
+                        i += 1
+                    elif nxt is not None or len(args) > 1:
+                        errors.append(f"{label}: option {opt_name} missing value")
                 elif isinstance(nargs, int) and nargs > 0:
-                    i += nargs
+                    consumed = 0
+                    for k in range(1, nargs + 1):
+                        nxt = args[i + k] if i + k < len(args) else None
+                        if nxt is None or _looks_like_option(nxt):
+                            if nxt is not None or len(args) > 1:
+                                errors.append(f"{label}: option {opt_name} missing value")
+                            break
+                        consumed += 1
+                    i += consumed
             i += 1
             continue
         has_positional = True
@@ -241,7 +299,9 @@ def _validate_command_line(line: str) -> list[str]:
     if cleaned.startswith("$ "):
         cleaned = cleaned[2:].strip()
     try:
-        tokens = shlex.split(cleaned, comments=True)
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
     except ValueError:
         return []
     errors: list[str] = []
@@ -255,7 +315,7 @@ def validate_cli_flags_and_required(body: str) -> list[str]:
     """Validate pixelsmith commands, flags, and required options in fenced and inline code."""
     errors: list[str] = list(bad_commands(body))
     for block in _FENCED_RE.findall(body):
-        joined = re.sub(r"\\\r?\n[ \t]*", " ", block)
+        joined = re.sub(r"\\[ \t]*\r?\n[ \t]*", " ", block)
         for line in joined.splitlines():
             errors.extend(_validate_command_line(line))
     without_fences = _FENCED_RE.sub("", body)
@@ -272,7 +332,7 @@ def validate_cross_skill_links(text: str, skill_dir: Path, pixelsmith_dir: Path)
         if target and target not in candidates:
             candidates.append(target)
     for span in _INLINE_RE.findall(text):
-        for match in _BACKTICK_REL_RE.findall(span):
+        for match in _BACKTICK_PATH_RE.findall(span):
             cleaned = match.rstrip(".,;:")
             if cleaned and cleaned not in candidates:
                 candidates.append(cleaned)
@@ -283,13 +343,15 @@ def validate_cross_skill_links(text: str, skill_dir: Path, pixelsmith_dir: Path)
         lower = raw.lower()
         if lower.startswith(("http://", "https://", "mailto:")) or raw.startswith("#"):
             continue
+        if lower.startswith("file:"):
+            errors.append(f"file:// URL disallowed in cross-skill link: {raw}")
+            continue
+        if raw.startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:", raw)):
+            errors.append(f"absolute path or drive letter disallowed in cross-skill link: {raw}")
+            continue
         has_dotdot = ".." in raw
-        is_abs = raw.startswith("/") or bool(re.match(r"^[A-Za-z]:", raw))
         if "\\" in raw and (has_dotdot or "pixelsmith" in lower):
             errors.append(f"non-POSIX backslash in cross-skill link: {raw}")
-            continue
-        if is_abs and (has_dotdot or "pixelsmith" in lower):
-            errors.append(f"absolute path or drive letter disallowed in cross-skill link: {raw}")
             continue
         if not has_dotdot:
             continue
@@ -343,8 +405,9 @@ def validate_slash_skill_doc(
         if not fm["description"].strip():
             errors.append("frontmatter description must be non-empty")
 
-    errors.extend(validate_cli_flags_and_required(text))
-    errors.extend(validate_cross_skill_links(text, skill_md.parent, pixelsmith_dir))
+    body = _strip_frontmatter(text)
+    errors.extend(validate_cli_flags_and_required(body))
+    errors.extend(validate_cross_skill_links(body, skill_md.parent, pixelsmith_dir))
     return errors
 
 
@@ -392,6 +455,9 @@ def test_validator_frontmatter_positive_and_negative():
         "---\nname: ps-prepare\ndescription: ''\n---\n",
         "---\nname: ps-prepare\ndescription: >-\n  \n  \n---\n",
         "---\nname: ps-prepare\nnot-a-kv-line\ndescription: ok\n---\n",
+        "---\nname: ps-prepare\ndescription: first\ndescription: second\n---\n",
+        '---\nname: ps-prepare\ndescription: "foo"bar"\n---\n',
+        "---\nname: ps-prepare\ndescription: 'foo'bar'\n---\n",
     ]
     for raw in bad_cases:
         with pytest.raises(ValueError):
@@ -424,6 +490,7 @@ Use `pixelsmith anim beat-strip` or `pixelsmith anim beat-strip --scale` in pros
 
 ```bash
 pixelsmith scene build scene.json -o out --qa
+pixelsmith anim beat-strip SPEC --output=out/strip.png --scale=3 --max-frames=12
 pixelsmith anim beat-strip SPEC -o out/strip.png --scale 3 --max-frames 12
 pixelsmith rig draft rig.json \\
   --action attack \\
@@ -431,6 +498,10 @@ pixelsmith rig draft rig.json \\
   --backend auto \\
   --normal-maps
 pixelsmith scene build --help
+pixelsmith anim --help
+pixelsmith scene build scene.json -o out;pixelsmith anim beat-strip SPEC -o s.png
+pixelsmith scene build scene.json -o out&&pixelsmith anim beat-strip SPEC -o s.png
+pixelsmith scene build scene.json -o out|pixelsmith anim beat-strip SPEC -o s.png
 ```
 """
     assert validate_cli_flags_and_required(valid_doc) == []
@@ -445,9 +516,33 @@ pixelsmith scene build --help
         "missing required option" in e and "-o/--out" in e
         for e in validate_cli_flags_and_required("`pixelsmith scene build scene.json --qa`")
     )
+    missing_val_errs = validate_cli_flags_and_required("`pixelsmith scene build scene.json --out --qa`")
+    assert any("option --out missing value" in e for e in missing_val_errs), missing_val_errs
+    assert any("missing required option" in e or "option --out missing value" in e for e in missing_val_errs)
+
+    bogus_after_o = validate_cli_flags_and_required("`pixelsmith scene build scene.json -o --bogus-after-o`")
+    assert any("option -o missing value" in e for e in bogus_after_o), bogus_after_o
+    assert any("unknown flag --bogus-after-o" in e for e in bogus_after_o), bogus_after_o
+
+    assert any(
+        "unknown flag --bogus" in e
+        for e in validate_cli_flags_and_required("`pixelsmith --bogus`")
+    )
+    assert any(
+        "unknown flag --bogus" in e
+        for e in validate_cli_flags_and_required("`pixelsmith anim --bogus`")
+    )
+
+    chained_bad = "`pixelsmith scene build scene.json -o out;pixelsmith anim beat-strip spec.json --bad-semi`"
+    assert any("--bad-semi" in e for e in validate_cli_flags_and_required(chained_bad))
+    chained_and_bad = "`pixelsmith scene build scene.json -o out&&pixelsmith anim beat-strip spec.json --bad-and`"
+    assert any("--bad-and" in e for e in validate_cli_flags_and_required(chained_and_bad))
+    chained_pipe_bad = "`pixelsmith scene build scene.json -o out|pixelsmith anim beat-strip spec.json --bad-pipe`"
+    assert any("--bad-pipe" in e for e in validate_cli_flags_and_required(chained_pipe_bad))
+
     multiline_bad = """
 ```bash
-pixelsmith anim beat-strip spec.json -o out.png \\
+pixelsmith anim beat-strip spec.json -o out.png \\   
   --bad-multiline-flag
 ```
 """
@@ -499,9 +594,51 @@ def test_validator_cross_skill_links(tmp_path: Path):
         for e in validate_cross_skill_links("See [a](C:/skills/pixelsmith/SKILL.md).", skill_dir, pm_dir)
     )
     assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links("See [u](/etc/passwd).", skill_dir, pm_dir)
+    )
+    assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links(r"See `C:\skills\pixelsmith\SKILL.md`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links("See `/etc/passwd`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "file:// URL disallowed" in e
+        for e in validate_cross_skill_links("See [f](file:///etc/passwd).", skill_dir, pm_dir)
+    )
+    assert any(
+        "file:// URL disallowed" in e
+        for e in validate_cross_skill_links("See `file:///tmp/secret.txt`.", skill_dir, pm_dir)
+    )
+    assert any(
         "escapes pixelsmith directory" in e
         for e in validate_cross_skill_links("See [e](../pixelsmith/../ps-sample/SKILL.md).", skill_dir, pm_dir)
     )
+
+
+def test_validator_cross_skill_links_rejects_escaping_symlink(tmp_path: Path, monkeypatch):
+    outside = tmp_path / "outside.md"
+    outside.write_text("# Outside\n", encoding="utf-8")
+    pm_dir = tmp_path / "pixelsmith"
+    pm_dir.mkdir()
+    skill_dir = tmp_path / "ps-sample"
+    skill_dir.mkdir()
+    link = pm_dir / "escape.md"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        link.write_text("# Placeholder\n", encoding="utf-8")
+        orig = Path.resolve
+        monkeypatch.setattr(
+            Path,
+            "resolve",
+            lambda self, strict=False: outside if self == (skill_dir / "../pixelsmith/escape.md") else orig(self, strict=strict),
+        )
+    errs = validate_cross_skill_links("See [s](../pixelsmith/escape.md).", skill_dir, pm_dir)
+    assert any("escapes pixelsmith directory" in e for e in errs), errs
 
 
 def test_validator_slash_skill_doc_end_to_end(tmp_path: Path):
@@ -544,3 +681,20 @@ def test_validator_slash_skill_doc_end_to_end(tmp_path: Path):
     assert any("does not match expected 'ps-sample'" in e for e in errs), errs
     assert any("--bogus-flag" in e for e in errs), errs
     assert any("missing cross-skill link target" in e for e in errs), errs
+
+    # Frontmatter name must match ps-[a-z]+ even when expected_name matches it.
+    bad_name = "---\nname: ps-bad_1\ndescription: Invalid name format.\n---\n"
+    skill_md.write_text(bad_name, encoding="utf-8")
+    name_errs = validate_slash_skill_doc(skill_md, "ps-bad_1", pm_dir)
+    assert any("must match ps-[a-z]+" in e for e in name_errs), name_errs
+
+    # Frontmatter text must not trigger CLI/link validators.
+    fm_with_examples = (
+        "---\n"
+        "name: ps-sample\n"
+        "description: Mention `pixelsmith frobnicate x` and `/etc/passwd` safely.\n"
+        "---\n"
+        "Read [core](../pixelsmith/SKILL.md).\n"
+    )
+    skill_md.write_text(fm_with_examples, encoding="utf-8")
+    assert validate_slash_skill_doc(skill_md, "ps-sample", pm_dir) == []
