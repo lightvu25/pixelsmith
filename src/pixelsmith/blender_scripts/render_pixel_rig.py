@@ -268,11 +268,12 @@ def _make_diffuse_material(
     mr.clamp = True
     mr.inputs["From Min"].default_value = -1.0
     mr.inputs["From Max"].default_value = 1.0
-    mr.inputs["To Min"].default_value = max(0.02, min(0.45, (0.12 if is_articulated else 0.14) + shade_bias))
-    mr.inputs["To Max"].default_value = max(0.58, min(0.98, 0.90 + shade_bias))
+    mr.inputs["To Min"].default_value = max(0.02, min(0.45, (0.12 if is_articulated else 0.06) + shade_bias))
+    mr.inputs["To Max"].default_value = max(0.58, min(0.98, (0.90 if is_articulated else 0.95) + shade_bias))
     nt.links.new(dot.outputs["Value"], mr.inputs["Value"])
 
-    shade_socket = mr.outputs["Result"]
+    base_shade_socket = mr.outputs["Result"]
+    shade_socket = base_shade_socket
 
     if surface_detail and detail_preset != "none":
         tc = nt.nodes.new("ShaderNodeTexCoord")
@@ -354,12 +355,12 @@ def _make_diffuse_material(
 
             shade_socket = add3.outputs["Value"]
         else:
-            # Seamless organic cellular modulation calibrated on Blender 5.3.1 (Step 0 c6):
-            # 3D Euclidean Voronoi F1 centered at 0.55 on seam-free cylindrical UV (limbs) or Object (torso/head).
-            vor = nt.nodes.new("ShaderNodeTexVoronoi")
-            vor.voronoi_dimensions = "3D"
-            vor.feature = "F1"
-            vor.distance = "EUCLIDEAN"
+            # Seamless organic modulation (T2_wide): clamped anisotropic 3D noise so macro
+            # directional light (dot(N, L)) always dominates, plus subtle lit-side-only rim lift.
+            noise = nt.nodes.new("ShaderNodeTexNoise")
+            noise.noise_dimensions = "3D"
+            noise.inputs["Detail"].default_value = 1.5
+            noise.inputs["Roughness"].default_value = 0.47
             if use_uv_coords:
                 sep = nt.nodes.new("ShaderNodeSeparateXYZ")
                 nt.links.new(tc.outputs["UV"], sep.inputs["Vector"])
@@ -375,35 +376,56 @@ def _make_diffuse_material(
                 nt.links.new(mul_2pi.outputs["Value"], sin_u.inputs[0])
                 mul_v = nt.nodes.new("ShaderNodeMath")
                 mul_v.operation = "MULTIPLY"
-                mul_v.inputs[1].default_value = 2.6
+                mul_v.inputs[1].default_value = 3.2
                 nt.links.new(sep.outputs["Y"], mul_v.inputs[0])
                 comb = nt.nodes.new("ShaderNodeCombineXYZ")
                 nt.links.new(cos_u.outputs["Value"], comb.inputs["X"])
                 nt.links.new(sin_u.outputs["Value"], comb.inputs["Y"])
                 nt.links.new(mul_v.outputs["Value"], comb.inputs["Z"])
-                vor.inputs["Scale"].default_value = 3.4 * detail_scale
-                nt.links.new(comb.outputs["Vector"], vor.inputs["Vector"])
-                base_amp = 0.90
+                noise.inputs["Scale"].default_value = 6.5 * detail_scale
+                nt.links.new(comb.outputs["Vector"], noise.inputs["Vector"])
+                base_amp = 0.23
             else:
-                vor.inputs["Scale"].default_value = 4.4 * detail_scale
-                nt.links.new(tc.outputs["Object"], vor.inputs["Vector"])
-                base_amp = 1.05
-            amp = base_amp * (0.45 if detail_preset == "slime_translucent" else 1.0)
+                mp = nt.nodes.new("ShaderNodeMapping")
+                mp.vector_type = "POINT"
+                mp.inputs["Scale"].default_value = (0.68, 0.68, 2.4)
+                nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+                noise.inputs["Scale"].default_value = 7.5 * detail_scale
+                nt.links.new(mp.outputs["Vector"], noise.inputs["Vector"])
+                base_amp = 0.19
+            amp = base_amp * (0.55 if detail_preset == "slime_translucent" else 1.0)
 
-            vor_ctr = nt.nodes.new("ShaderNodeMath")
-            vor_ctr.operation = "SUBTRACT"
-            vor_ctr.inputs[1].default_value = 0.55
-            nt.links.new(vor.outputs["Distance"], vor_ctr.inputs[0])
-            vor_wt = nt.nodes.new("ShaderNodeMath")
-            vor_wt.operation = "MULTIPLY"
-            vor_wt.inputs[1].default_value = amp
-            nt.links.new(vor_ctr.outputs["Value"], vor_wt.inputs[0])
-            add_vor = nt.nodes.new("ShaderNodeMath")
-            add_vor.operation = "ADD"
-            add_vor.use_clamp = True
-            nt.links.new(shade_socket, add_vor.inputs[0])
-            nt.links.new(vor_wt.outputs["Value"], add_vor.inputs[1])
-            shade_socket = add_vor.outputs["Value"]
+            mr_n = nt.nodes.new("ShaderNodeMapRange")
+            mr_n.clamp = True
+            mr_n.inputs["From Min"].default_value = 0.28
+            mr_n.inputs["From Max"].default_value = 0.72
+            mr_n.inputs["To Min"].default_value = -amp
+            mr_n.inputs["To Max"].default_value = amp
+            nt.links.new(noise.outputs["Fac"], mr_n.inputs["Value"])
+
+            add_n = nt.nodes.new("ShaderNodeMath")
+            add_n.operation = "ADD"
+            add_n.use_clamp = True
+            nt.links.new(base_shade_socket, add_n.inputs[0])
+            nt.links.new(mr_n.outputs["Result"], add_n.inputs[1])
+
+            lw = nt.nodes.new("ShaderNodeLayerWeight")
+            lw.inputs["Blend"].default_value = 0.25
+            rim_wt = nt.nodes.new("ShaderNodeMath")
+            rim_wt.operation = "MULTIPLY"
+            rim_wt.inputs[1].default_value = 0.06
+            nt.links.new(lw.outputs["Fresnel"], rim_wt.inputs[0])
+            rim_lit = nt.nodes.new("ShaderNodeMath")
+            rim_lit.operation = "MULTIPLY"
+            nt.links.new(rim_wt.outputs["Value"], rim_lit.inputs[0])
+            nt.links.new(base_shade_socket, rim_lit.inputs[1])
+
+            add_r = nt.nodes.new("ShaderNodeMath")
+            add_r.operation = "ADD"
+            add_r.use_clamp = True
+            nt.links.new(add_n.outputs["Value"], add_r.inputs[0])
+            nt.links.new(rim_lit.outputs["Value"], add_r.inputs[1])
+            shade_socket = add_r.outputs["Value"]
 
     # Stepped CONSTANT ColorRamp locked to palette ramp RGBs
     stops_rgb = [tuple(int(c) for c in col) for col in ramp_rgb]
@@ -1460,18 +1482,20 @@ def _apply_ingest_seamless_smoothing(mesh_objs: Sequence[Any], angle_deg: float 
             me.attributes.remove(me.attributes["custom_normal"])
 
         bm = bmesh.new()
-        bm.from_mesh(me)
-        if me.shape_keys is None:
-            bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
-        for f in bm.faces:
-            f.smooth = True
-        for e in bm.edges:
-            if len(e.link_faces) == 2:
-                e.smooth = e.calc_face_angle(0.0) < angle_rad
-            else:
-                e.smooth = False
-        bm.to_mesh(me)
-        bm.free()
+        try:
+            bm.from_mesh(me)
+            if me.shape_keys is None:
+                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+            for f in bm.faces:
+                f.smooth = True
+            for e in bm.edges:
+                if len(e.link_faces) == 2:
+                    e.smooth = e.calc_face_angle(0.0) < angle_rad
+                else:
+                    e.smooth = False
+            bm.to_mesh(me)
+        finally:
+            bm.free()
         me.update()
 
 

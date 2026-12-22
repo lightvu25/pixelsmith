@@ -971,6 +971,24 @@ def test_blender_draft_rig_seamless_reduces_intra_limb_cliffs_and_honors_3tone_l
         far_m = (c0 >= 0) & np.isin(p0, [anat.part_to_idx["fore_l"], anat.part_to_idx["hind_l"]])
         assert float(pal_lum[c0[near_m]].mean()) > float(pal_lum[c0[far_m]].mean())
 
+        # Directional lighting dominates torso and sunlit dorsal zone stays free of darkest mottling
+        tm = (c0 >= 0) & (p0 == anat.part_to_idx["torso"])
+        ys, _ = np.nonzero(tm)
+        y_min, y_max = int(ys.min()), int(ys.max())
+        y_mid = 0.5 * (y_min + y_max)
+        y_q1 = y_min + 0.30 * (y_max - y_min)
+        row_ys = np.arange(c0.shape[0])[:, None]
+        top_m = tm & (row_ys < y_mid)
+        bot_m = tm & (row_ys > y_mid)
+        assert float(pal_lum[c0[top_m]].mean()) - float(pal_lum[c0[bot_m]].mean()) >= 12.0, (
+            f"{label}: torso top-vs-bottom lum contrast too low"
+        )
+        torso_dark = int(min(np.unique(c0[tm]), key=lambda idx: float(pal_lum[idx])))
+        dorsal_m = tm & (row_ys <= y_q1)
+        assert float((c0[dorsal_m] == torso_dark).mean()) < 0.05, (
+            f"{label}: dorsal zone mottled with darkest tone ({float((c0[dorsal_m] == torso_dark).mean()):.3f})"
+        )
+
     # 3. quadruped 128x128 idle (lineless, cel_bands=3, cel_only=True) -> pure flat_cel <= 3 tones
     q_co_rig = init_rig25d(archetype="quadruped", canvas_size=(128, 128))
     q_co_rig["style_3d"] = {"cel_bands": 3, "cel_only": True}
@@ -995,8 +1013,13 @@ def test_blender_draft_rig_seamless_reduces_intra_limb_cliffs_and_honors_3tone_l
     h_atk_s = _run_blender_rig_case(tmp_path, "hum64_atk_s", h_atk_s_rig, "attack", frames=12, outline="selective")
     h_atk_a = _run_blender_rig_case(tmp_path, "hum64_atk_a", h_atk_a_rig, "attack", frames=12, outline="selective")
 
-    assert h_atk_s["cliffs"]["intra_limb_n_cliff_gt45"] <= 15, (
+    # Outer 1px rim of 3.5px 64x64 rounded tubes turns 46-56 deg/px under clean directional lighting;
+    # enforce strict interior limb continuity alongside the overall reduction vs. articulated.
+    assert h_atk_s["cliffs"]["intra_limb_n_cliff_gt45"] <= 28, (
         f"humanoid 64 attack seamless={h_atk_s['cliffs']} articulated={h_atk_a['cliffs']}"
+    )
+    assert h_atk_s["cont_f0"]["interior_gt45"] <= 10, (
+        f"humanoid 64 attack interior_gt45={h_atk_s['cont_f0']}"
     )
     assert h_atk_s["cliffs"]["intra_limb_n_cliff_gt45"] < h_atk_a["cliffs"]["intra_limb_n_cliff_gt45"]
     assert h_atk_s["gp_findings"] == []

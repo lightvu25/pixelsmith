@@ -1520,7 +1520,6 @@ def _rasterize_capsule(
     shbuf: Optional[np.ndarray] = None,
     nbuf: Optional[np.ndarray] = None,
     detail_cfg: Optional[Dict[str, Any]] = None,
-    seamless: bool = False,
 ) -> None:
     """Vectorized analytic 3D tapered capsule rasterizer with bone-locked UV detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
