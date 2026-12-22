@@ -36,7 +36,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `anim.py` | spec loading, frame resolution (key / in-between frames built by patching), sheet/GIF/contact/diff/JSON exports, `keys_only`, `STYLES`, `STYLE_CHECKS`, `--export-scale`, `--split-vfx`, `--combat-events`, `beat-strip` |
 | `animlint.py` | animation checks, `reversal_frames`, `ground-plane-penetration`, `lint_png_frames` for loose PNG frames |
 | `aseprite_io.py` | binary `.aseprite` writer & importer (`import-aseprite`, `--aseprite`) |
-| `blender_bridge.py` | optional Blender `>= 4.2` auto-detector (`backend detect`), 3-pass orthographic ingest (`render3d ingest`), normal/outline quantizer & 4-layer M2 packager (paired with packaged `blender_scripts/render_pixel_rig.py`) |
+| `blender_bridge.py` | optional Blender `>= 4.2` auto-detector (`backend detect`), 3-pass orthographic ingest (`render3d ingest --joint-shading seamless\|articulated`), pre-outline angle/Lab-gated seamless normal continuity pass, normal/outline quantizer & 4-layer M2 packager (paired with packaged `blender_scripts/render_pixel_rig.py`) |
 | `body_lock.py` | 2-Stage Body Lock (`anim lock-body`), SHA-256 Pass-1 body digest guard (`locked-body-layer-mutated`) & collision-free Pass-2 overlay isolation |
 | `brief.py` | `brief.json` settings: set/ask/check/show/prompt/fill (`pipeline_mode`, `motion_backend`, `ground_policy`) |
 | `choreo.py` | Choreography V1 (`pixelsmith-choreography/1`), action-specific QA & key-pose silhouette strips |
@@ -68,7 +68,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `repair.py` | Level-1 layer scope locks & Level-2 `FrameSpec.base` DAG regression verification (`pixelsmith-repair-scope/1`) |
 | `retime.py` | rewrite `duration_ms` only: `--hold-extremes`, `--curve`, `--fps` |
 | `review_pack.py` | self-contained HTML look-round & scene review packs + hash-bound `acceptance.json` |
-| `rig25d.py` | 2.5D/3D rig schema (`pixelsmith-rig25d/1`), 4 archetype presets, `attachments`/`style_3d`, non-clamping IK, `--backend auto|blender|python_25d` M2 emitter (`pixelsmith rig init|check|draft`) |
+| `rig25d.py` | 2.5D/3D rig schema (`pixelsmith-rig25d/1`), 4 archetype presets, `attachments`/`style_3d` (default `joint_shading: "seamless"` with C¹ 2D-SDF limb fusion, `"articulated"` opt-out), non-clamping IK, `--backend auto|blender|python_25d` M2 emitter (`pixelsmith rig init|check|draft`) |
 | `rotate.py` | deterministic palette-locked pixel-art pivot rotation (`method rotsprite`) and joint seam welding (`rotate_part` / `rotate_segment`) |
 | `safety.py` | workspace trust-root boundary & isolated export session guards |
 | `scene.py` | declarative multi-layer scenes (`pixelsmith-scene/1`) and unified scene QA/build |
@@ -78,7 +78,7 @@ for**, and (b) several animation *types/styles* (for example "sketch").
 | `vfx_ops.py` | deterministic anchor-tracked 4-beat VFX primitives (`vfx_smear_arc`, `vfx_smear_fan` with `erode`/`hot_edge`, `vfx_trail`, `vfx_impact_flash`, `vfx_shockwave`, `vfx_sparks`, `vfx_swoosh`, `vfx_impact`, `vfx_dust`, `vfx_clear`) |
 | `visual_plan.py` | 9-domain visual coherence plans (`pixelsmith-visual-plan/1`) and master acceptance gate |
 
-Other pieces: `src/pixelsmith/blender_scripts/render_pixel_rig.py` (packaged zero-compositor Blender `4.2+`/`5.x` 3-pass worker), `skills/pixelsmith/` (`SKILL.md` <= 110 lines plus `references/` and `VR-001..VR-008`), `unity/` (gitignored local C# importer files),
+Other pieces: `src/pixelsmith/blender_scripts/render_pixel_rig.py` (packaged zero-compositor Blender `4.2+`/`5.x` 3-pass worker with welded smooth limb tubes, non-swimming clamped anisotropic cel shaders, and `< 55°` `.glb` ingest smoothing), `skills/pixelsmith/` (`SKILL.md` <= 110 lines plus `references/` and `VR-001..VR-008`) and sibling slash-command skills `skills/ps-*/` (`ps-prepare` .. `ps-export`), `unity/` (gitignored local C# importer files),
 `examples/` (`slime/`, `player/`, `player_rigged/`, `tree_enemy/`, `tree_enemy_remediated/`, `cyberpunk_neon_background/`, `golden_hour_valley/`, `greenhouse_demo/`, `clockwork_console_demo/`, `golden_pure_2d_slash/`, `golden_hybrid_combat/`),
 `evals/` (synthetic corpora `corpus/` including `held_out/`, `held_out_v15/`, `held_out_v16/`, `short_prompt_cases.json`, `short_prompt_bench.py`, `blind_pack.py`, `blind_pack_9axis.py`, `score_9axis.py`, `collect.py`, `score_ratings.py`, `benchmark_v3/`),
 `tests/`, `.github/workflows/ci.yml` and `release.yml`.

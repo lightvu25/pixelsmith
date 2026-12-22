@@ -54,6 +54,18 @@ Run `pixelsmith anim beat-strip SPEC -o /tmp/beat_strip.png --scale 3` to inspec
 - **Hero-Frame-0 Showcases & Packages:** Assemble reels via `pixelsmith showcase TARGET -o OUT_DIR --verify` (`--normal-side-by-side` for diffuse + normal). Verify M1/M2 (`pixelsmith anatomy check --strict`, `pixelsmith layers check --strict`, `pixelsmith anatomy lock`, `pixelsmith layers check-manifest`), scenes (`pixelsmith plan check --strict`, `pixelsmith scene build --qa`, `pixelsmith scene review-pack`), and 3-form handoff (`pixelsmith package verify OUT`).
 - **Definition-of-Done Gate:** Run `pixelsmith gate TARGET --profile deliver` (`--build`, `--report VALIDATION_REPORT.md`, `--require-human-acceptance`; otherwise Tier-4 stays `PENDING_HUMAN_REVIEW`).
 
+## Slash Commands (`/ps-*` sibling skills)
+
+| Command | Stage | Purpose |
+|---|---|---|
+| `/ps-prepare` | Plan | Compile work order, brief & visual plan (2 hard stops; no sprites). |
+| `/ps-draft` | Pass 1 | Draft master sprite & Pass-1 motion preview for approval (no `lock-body`). |
+| `/ps-build` | Complete | Run in-betweens, Pass-2 VFX, retiming, gate & showcase after approval. |
+| `/ps-vfx` | VFX | Add/refine 2D VFX & rim-flare overlays without mutating locked body layers. |
+| `/ps-comment` | Revise | Apply scoped user-feedback edits with snapshot diff & fresh validation. |
+| `/ps-review` | Audit | 100% read-only QA audit (ground/body/normal/VFX parity, Tier-4 status). |
+| `/ps-export` | Ship | Native `1x` exports, showcases, 3-form scene packages & delivery report. |
+
 ## Be honest about limits
 
 Automated QA proves deterministic contracts (`ground_y`, body-lock SHA-256, palette, compositing, normal/Aseprite parity), not live 60Hz artistic feel—inspect native `1x`, zoomed PNGs, and `anim beat-strip`, and let the human approve live `.gif` playback. Unity C#/shader wiring and Aseprite GUI editing are external. Standalone strict artifacts outside a repo require `--workspace-root DIR`.

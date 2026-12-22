@@ -37,7 +37,7 @@
 ## What's New in v1.6.0
 
 - **Dual-Mode Stage-0 Router & Hard `ground_y` Floor Lock:** `pixelsmith spec compile` emits an upfront, non-blocking choice between **Mode 1 (`pure_2d`)** and **Mode 2 (`hybrid_3d_2d`)** for animated characters (scenes/tilesets/UI/VFX stay `pure_2d`). `ground_policy: "fixed_floor"` enforces **`0px` downward penetration** (`max_y <= ground_y`) across all non-VFX body layers + `detail_overlay` while allowing upward jumps/lifts (`ground-plane-penetration`, multi-clip `suite-ground-plane-mismatch`, `VR-008`).
-- **Flexible Blender `>= 4.2` / Pure-Python Hybrid Bridge (`backend detect`, `render3d ingest`, `rig draft --backend`):** Auto-detects optional headless Blender (verified locally on Blender `5.3.1`) for zero-compositor 3-pass orthographic Diffuse + View-Space Normal + Part-ID rendering from unified `rig.json` (`attachments`, `style_3d`) or `.blend`/`.glb`/`.gltf`/`.fbx` models—falling back seamlessly to pure-Python `python_25d` with zero hard Blender dependency.
+- **Flexible Blender `>= 4.2` / Pure-Python Hybrid Bridge (`backend detect`, `render3d ingest`, `rig draft --backend`):** Auto-detects optional headless Blender (verified locally on Blender `5.3.1` on Windows) for zero-compositor 3-pass orthographic Diffuse + View-Space Normal + Part-ID rendering from unified `rig.json` (`attachments`, `style_3d`) or `.blend`/`.glb`/`.gltf`/`.fbx` models—falling back seamlessly to pure-Python `python_25d` with zero hard Blender dependency. Defaults to **`joint_shading: "seamless"`** (`--joint-shading seamless|articulated` on `render3d ingest`, explicit `"articulated"` opt-out for mechanical joints) with C¹ 2D-SDF limb fusion (`python_25d`), welded 11-ring smooth limb tubes + non-swimming cel shaders (`draft_rig`), `.glb` `custom_normal` clearing + `< 55°` smoothing (`render3d ingest`), and pre-outline angle/Lab-gated normal continuity (`blender_bridge.py`).
 - **2-Stage Body Lock & Anchor-Tracked 4-Beat 2D VFX (`anim lock-body`, `pixelsmith-anchors/1`):** Freezes Pass-1 body layers with per-(frame, layer) SHA-256 digests (`locked-body-layer-mutated`), provisions collision-free `vfx_back` / `detail_overlay` / `vfx_front` overlays, tracks `@weapon_tip` / `@foot_r` / `@ground_y` anchors via `vfx_trail`, `vfx_impact_flash` (`white_pop`, `rim_flare`, `star_burst`), floor-clamped `vfx_shockwave`, `vfx_sparks`, and Bayer `erode` / `hot_edge`, while preserving exact Pass-1 body normals via `body_sha256` reconciliation.
 - **Combat Beat-Strip, 3-Sheet `--split-vfx`, `--combat-events` & Golden Recipes:** Adds `pixelsmith anim beat-strip` (annotated floor/anchor/VFX strip), atomic 3-sheet `--split-vfx` export (`_vfx_back`, `_body` + `_body_normal.png`, `_vfx_front` at `0px` composite diff), `--combat-events` (`pixelsmith-combat-events/1` with `ground_pivot_norm_unity`), runnable Golden Recipes ([`examples/golden_pure_2d_slash/`](examples/golden_pure_2d_slash/), [`examples/golden_hybrid_combat/`](examples/golden_hybrid_combat/)), and unseen synthetic validation corpus `evals/corpus/held_out_v16/` (`6/6` precision & recall).
 
@@ -132,24 +132,41 @@ Requires **Python 3.12+** (`Pillow>=10.0` and `numpy>=1.24` install automaticall
 pip install pixelsmith-<version>-py3-none-any.whl
 pixelsmith --version
 
-# 2. Extract the AI agent skill ZIP into your agent's skills folder
+# 2. Extract the AI agent skill ZIP (pixelsmith + 7 sibling /ps-* skills) into your skills folder
 unzip pixelsmith-skill-v<version>.zip -d ~/.claude/skills/   # Claude Code
 unzip pixelsmith-skill-v<version>.zip -d .agent/skills/      # Gemini / Antigravity
+# PowerShell: Expand-Archive -Path pixelsmith-skill-v<version>.zip -DestinationPath $HOME\.claude\skills\
 ```
 
-> `pixelsmith-skill-v<version>.zip` contains only `SKILL.md`, `references/`, and the 8 bundled MIT pose/motion/craft schematics (`VR-001..VR-008`); install the CLI wheel above so your agent can run `pixelsmith` commands.
+> `pixelsmith-skill-v<version>.zip` contains `pixelsmith/` (`SKILL.md`, `references/`, and the 8 bundled MIT pose/motion/craft schematics `VR-001..VR-008`) plus 7 sibling `/ps-*` slash-command skills (`ps-prepare`, `ps-draft`, `ps-build`, `ps-vfx`, `ps-comment`, `ps-review`, `ps-export`) — one unzip installs all 8 side-by-side. Install the CLI wheel above so your agent can run `pixelsmith` commands.
 
 ### From Source
 
 ```bash
 git clone https://github.com/lightvu25/pixelsmith.git && cd pixelsmith
 pip install -e ".[dev]"
-cp -r skills/pixelsmith ~/.claude/skills/pixelsmith
+mkdir -p ~/.claude/skills && cp -r skills/* ~/.claude/skills/
 ```
+
+PowerShell: `Copy-Item -Recurse skills\* $HOME\.claude\skills\`
 
 ---
 
 ## Quick Start
+
+### Slash Commands (`/ps-*`)
+
+| Command | Stage | Purpose |
+|---|---|---|
+| `/ps-prepare` | Plan | Prepares a `work_order.json`, `brief.json`, and `visual_plan.json` with one batched question set (2 hard stops; no sprites). |
+| `/ps-draft` | Pass 1 | Drafts a master sprite and Pass-1 animation motion preview for approval (forbids `lock-body` before approval). |
+| `/ps-build` | Complete | Completes in-betweens, Pass-2 VFX, retiming, review gating, and showcase preview after `/ps-draft` approval. |
+| `/ps-vfx` | VFX | Adds or refines 2D VFX and `rim_flare` overlays without mutating locked Pass-1 body layers. |
+| `/ps-comment` | Revise | Applies scoped revisions from user feedback (pose, joint, timing, floor drift, or VFX) with snapshot diffing and fresh validation. |
+| `/ps-review` | Audit | Runs a 100% read-only QA audit covering ground lock, suite parity, body lock, normal/VFX parity, and Tier-4 status. |
+| `/ps-export` | Ship | Builds canonical native `1x` engine/handoff exports, showcase GIFs, 3-form scene packages, and delivery reports. |
+
+> Follows the portable sibling `skills/<name>/SKILL.md` convention across Antigravity, Claude Code, Cursor, Codex, and Gemini CLI (live IDE `/` menu UX and multi-turn stop-gate compliance remain `PENDING_HUMAN_REVIEW`).
 
 ### Example Agent Prompts
 
@@ -173,7 +190,7 @@ pixelsmith anim draft anims/attack/spec.json --curve ease-in-out --arc-lift 2
 
 # Mode 2 (hybrid_3d_2d): procedural rig or 3D model ingest -> SHA-256 Body Lock -> Pass-2 VFX
 pixelsmith rig init hero_rig.json --archetype humanoid && pixelsmith rig draft hero_rig.json --action attack --out anims/attack --backend auto --normal-maps
-pixelsmith render3d ingest hero.glb -o anims/attack --size 64x64 --frames 12 --normal-maps
+pixelsmith render3d ingest hero.glb -o anims/attack --size 64x64 --frames 12 --normal-maps --joint-shading seamless
 pixelsmith anim lock-body anims/attack/spec.json
 
 # Inspect beat-strip, build split-VFX + normals + combat events + .aseprite, and run deliver gate

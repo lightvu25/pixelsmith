@@ -2054,6 +2054,7 @@ def cmd_render3d_ingest(a: argparse.Namespace) -> int:
         frames=a.frames,
         camera_view=a.camera_view,
         outline=a.outline,
+        joint_shading=a.joint_shading,
         ground_y=a.ground_y,
         normal_maps=bool(a.normal_maps),
         normal_y_convention=a.normal_y_convention,
@@ -2773,6 +2774,7 @@ def build_parser() -> argparse.ArgumentParser:
     x.add_argument("--frames", type=int, default=12, help="number of frames to sample (default 12)")
     x.add_argument("--camera-view", choices=["side", "3/4"], default="side", help="orthographic camera angle (default side)")
     x.add_argument("--outline", choices=list(_blender_bridge.BLENDER_OUTLINE_MODES), default="selective", help="interior pixel outline style (default selective)")
+    x.add_argument("--joint-shading", choices=list(_blender_bridge.BLENDER_JOINT_SHADING_MODES), default="seamless", help="joint shading mode (default seamless)")
     x.add_argument("--ground-y", type=int, default=None, help="fixed floor row index (0 <= ground_y < height)")
     x.add_argument("--normal-maps", action="store_true", default=True, help="emit pixel-exact tangent-space normal maps (default on)")
     x.add_argument("--no-normal-maps", dest="normal_maps", action="store_false", help="disable normal map cache generation")

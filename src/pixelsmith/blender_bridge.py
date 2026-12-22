@@ -72,6 +72,7 @@ NORMAL_CACHE_SCHEMA = "pixelsmith-normal-cache/1"
 
 BLENDER_OUTLINE_MODES: Tuple[str, ...] = ("selective", "single_color", "lineless")
 BLENDER_FORM_MODES: Tuple[str, ...] = ("volumetric_2d", "flat_cel")
+BLENDER_JOINT_SHADING_MODES: Tuple[str, ...] = ("seamless", "articulated")
 BLENDER_CAMERA_VIEWS: Tuple[str, ...] = ("side", "3/4")
 SUPPORTED_3D_EXTENSIONS: Tuple[str, ...] = (".blend", ".glb", ".gltf", ".fbx")
 CYCLIC_ACTIONS = frozenset({"idle", "walk", "run"})
@@ -425,6 +426,145 @@ def normalize_blender_normal_rgba(
         out[empty_raw, 2] = FLAT_NORMAL_RGBA[2]
         out[empty_raw, 3] = FLAT_NORMAL_RGBA[3]
     return out
+
+
+def _apply_seamless_joint_continuity_pass(
+    c_grid_pre_outline: np.ndarray,
+    p_grid: np.ndarray,
+    norm_rgba: np.ndarray,
+    palette_rgb: Sequence[RGB],
+    *,
+    y_convention: str = "opengl",
+    joint_shading: str = "seamless",
+) -> None:
+    """Smooth compatible tangent normals in place across same-material joints (normal-only mutation).
+
+    Runs strictly pre-outline and pre-hole-fill (`C3`). Enforces Lab chroma/lightness and 55-degree
+    normal-angle gating on every 3x3 neighbor pair with zero unconditional same-Part-ID bypass (`B1`).
+    """
+    if not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
+            code="invalid-spec-field",
+        )
+    try:
+        conv = normalize_y_convention(y_convention)
+    except ValueError as exc:
+        raise BlenderBridgeError(str(exc), code="invalid-spec-field") from exc
+    if joint_shading == "articulated":
+        return
+
+    op = (c_grid_pre_outline >= 0) & (norm_rgba[..., 3] >= 128)
+    if not op.any():
+        return
+    if not palette_rgb:
+        raise BlenderBridgeError("invalid-spec-field: palette_rgb must be non-empty", code="invalid-spec-field")
+
+    h, w = op.shape
+    nx = (norm_rgba[..., 0].astype(np.float32) / 255.0) * 2.0 - 1.0
+    ny = (norm_rgba[..., 1].astype(np.float32) / 255.0) * 2.0 - 1.0
+    if conv == "directx":
+        ny = -ny
+    nz = (norm_rgba[..., 2].astype(np.float32) / 255.0) * 2.0 - 1.0
+
+    mag = np.sqrt(nx * nx + ny * ny + nz * nz)
+    valid_n = mag > 1e-6
+    inv_mag = np.where(valid_n, 1.0 / np.where(valid_n, mag, 1.0), 0.0).astype(np.float32)
+    nx = np.where(op & valid_n, nx * inv_mag, 0.0).astype(np.float32)
+    ny = np.where(op & valid_n, ny * inv_mag, 0.0).astype(np.float32)
+    nz = np.where(op & valid_n, nz * inv_mag, 1.0).astype(np.float32)
+
+    pal_arr = np.asarray(palette_rgb, dtype=np.uint8).reshape(-1, 3)
+    pal_lab = srgb_to_lab(pal_arr).astype(np.float32)
+    safe_idx = np.clip(c_grid_pre_outline, 0, len(pal_lab) - 1)
+    pix_lab = pal_lab[safe_idx]
+    l_map = pix_lab[..., 0]
+    a_map = pix_lab[..., 1]
+    b_map = pix_lab[..., 2]
+
+    sx = np.where(op, 2.0 * nx, 0.0).astype(np.float32)
+    sy = np.where(op, 2.0 * ny, 0.0).astype(np.float32)
+    sz = np.where(op, 2.0 * nz, 0.0).astype(np.float32)
+    has_diff = np.zeros((h, w), dtype=bool)
+    cos_max = math.cos(math.radians(55.0))
+
+    offsets = (
+        (-1, 0, 1.0),
+        (1, 0, 1.0),
+        (0, -1, 1.0),
+        (0, 1, 1.0),
+        (-1, -1, 0.5),
+        (-1, 1, 0.5),
+        (1, -1, 0.5),
+        (1, 1, 0.5),
+    )
+    for dy, dx, wt in offsets:
+        y0c = max(0, -dy)
+        y1c = h - max(0, dy)
+        x0c = max(0, -dx)
+        x1c = w - max(0, dx)
+        if y1c <= y0c or x1c <= x0c:
+            continue
+        sl_c = (slice(y0c, y1c), slice(x0c, x1c))
+        sl_n = (slice(y0c + dy, y1c + dy), slice(x0c + dx, x1c + dx))
+
+        nx_n, ny_n, nz_n = nx[sl_n], ny[sl_n], nz[sl_n]
+        dot_n = nx[sl_c] * nx_n + ny[sl_c] * ny_n + nz[sl_c] * nz_n
+        da = a_map[sl_n] - a_map[sl_c]
+        db = b_map[sl_n] - b_map[sl_c]
+        dl = l_map[sl_n] - l_map[sl_c]
+        same_part = (p_grid[sl_c] >= 0) & (p_grid[sl_c] == p_grid[sl_n])
+        l_cap = np.where(same_part, 24.0, 18.0)
+
+        compat = (
+            op[sl_c]
+            & op[sl_n]
+            & (dot_n >= cos_max)
+            & (np.hypot(da, db) <= 16.0)
+            & (np.abs(dl) <= l_cap)
+        )
+        if not compat.any():
+            continue
+
+        raw_c = norm_rgba[sl_c]
+        raw_n = norm_rgba[sl_n]
+        diff_rgb = (
+            (raw_n[..., 0] != raw_c[..., 0])
+            | (raw_n[..., 1] != raw_c[..., 1])
+            | (raw_n[..., 2] != raw_c[..., 2])
+        )
+        has_diff[sl_c] |= compat & diff_rgb
+
+        w_mask = np.where(compat, wt, 0.0).astype(np.float32)
+        sx[sl_c] += w_mask * nx_n
+        sy[sl_c] += w_mask * ny_n
+        sz[sl_c] += w_mask * nz_n
+
+    smag = np.sqrt(sx * sx + sy * sy + sz * sz)
+    s_valid = op & (smag > 1e-6)
+    s_inv = np.where(s_valid, 1.0 / np.where(s_valid, smag, 1.0), 0.0).astype(np.float32)
+    rx = np.where(s_valid, sx * s_inv, nx)
+    ry = np.where(s_valid, sy * s_inv, ny)
+    rz = np.maximum(0.0, np.where(s_valid, sz * s_inv, nz)).astype(np.float32)
+
+    rmag = np.sqrt(rx * rx + ry * ry + rz * rz)
+    r_valid = op & (rmag > 1e-6)
+    r_inv = np.where(r_valid, 1.0 / np.where(r_valid, rmag, 1.0), 0.0).astype(np.float32)
+    rx = np.where(r_valid, rx * r_inv, 0.0)
+    ry = np.where(r_valid, ry * r_inv, 0.0)
+    rz = np.where(r_valid, rz * r_inv, 1.0)
+
+    gy_vec = -ry if conv == "directx" else ry
+    enc_r = np.rint(np.clip(rx * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8)
+    enc_g = np.rint(np.clip(gy_vec * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8)
+    enc_b = np.maximum(np.uint8(128), np.rint(np.clip(rz * 0.5 + 0.5, 0.0, 1.0) * 255.0).astype(np.uint8))
+
+    write_mask = op & (has_diff | (norm_rgba[..., 3] != 255) | (norm_rgba[..., 2] < 128))
+    if write_mask.any():
+        norm_rgba[write_mask, 0] = enc_r[write_mask]
+        norm_rgba[write_mask, 1] = enc_g[write_mask]
+        norm_rgba[write_mask, 2] = enc_b[write_mask]
+        norm_rgba[write_mask, 3] = 255
 
 
 def _build_selective_outline_lut(palette_rgb: Sequence[RGB]) -> Tuple[np.ndarray, int]:
@@ -1243,6 +1383,7 @@ def quantize_blender_passes_to_m2_project(
     palette_spec: str,
     outline_mode: str = "selective",
     form_mode: str = "volumetric_2d",
+    joint_shading: str = "seamless",
     ground_y: int,
     action: str,
     out_dir: Path,
@@ -1275,6 +1416,11 @@ def quantize_blender_passes_to_m2_project(
     if not isinstance(form_mode, str) or form_mode not in BLENDER_FORM_MODES:
         raise BlenderBridgeError(
             f"invalid-spec-field: form_mode must be one of {BLENDER_FORM_MODES}, got {form_mode!r}",
+            code="invalid-spec-field",
+        )
+    if not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
             code="invalid-spec-field",
         )
     try:
@@ -1458,6 +1604,19 @@ def quantize_blender_passes_to_m2_project(
         if opaque.any():
             c_grid[opaque] = nearest_indices(da[..., :3][opaque], palette_rgb)
 
+        p_grid = _map_partid_frame(pid_arrs[k], opaque, legend_rgb)
+        norm_rgba = normalize_blender_normal_rgba(norm_raw_arrs[k], opaque, y_convention=norm_conv)
+        # C3: Run normal-only continuity pass strictly pre-outline and pre-hole-fill
+        # so selective and lineless outlines produce bit-identical normals.
+        _apply_seamless_joint_continuity_pass(
+            c_grid,
+            p_grid,
+            norm_rgba,
+            palette_rgb,
+            y_convention=norm_conv,
+            joint_shading=joint_shading,
+        )
+
         # Interior-only outline: preserves `opaque` mask with 0px silhouette / floor drift
         c_grid = apply_selective_pixel_outline(c_grid, palette_rgb, mode=outline_mode)
         post_op = c_grid >= 0
@@ -1466,9 +1625,6 @@ def quantize_blender_passes_to_m2_project(
                 f"internal-error: outline altered silhouette mask on frame {fid}",
                 code="normal-map-parity-mismatch",
             )
-
-        p_grid = _map_partid_frame(pid_arrs[k], post_op, legend_rgb)
-        norm_rgba = normalize_blender_normal_rgba(norm_raw_arrs[k], post_op, y_convention=norm_conv)
 
         # Fill small enclosed Part-ID holes & clean isolated 1px interior specks (0px silhouette/normal drift!)
         _fill_enclosed_part_holes(c_grid, p_grid, norm_rgba, len(body_part_names))
@@ -2160,6 +2316,7 @@ def _build_draft_rig_job_payload(
     poses: Sequence[Dict[str, Any]],
     ground_y: int,
     camera_view: str,
+    joint_shading: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Tuple[int, int, int]]]:
     """Pre-solve `pixelsmith-rig25d/1` 3D kinematics into a self-contained job JSON for Blender."""
     from .kinematics import solve_two_bone_2d
@@ -2167,6 +2324,7 @@ def _build_draft_rig_job_payload(
         _dedup_keep_order,
         _primary_driver_limb,
         _resolve_attachment_mount,
+        _resolve_joint_shading,
         _resolve_surface_detail_cfg,
         _rot_yaw_lean,
     )
@@ -2402,6 +2560,7 @@ def _build_draft_rig_job_payload(
         })
 
     sd_cfg = _resolve_surface_detail_cfg(rig)
+    eff_joint_shading = joint_shading if joint_shading is not None else _resolve_joint_shading(rig)
     job = {
         "mode": "draft_rig",
         "action": action,
@@ -2409,6 +2568,7 @@ def _build_draft_rig_job_payload(
         "canvas_size": [w_c, h_c],
         "ground_y": ground_y,
         "camera_view": camera_view,
+        "joint_shading": eff_joint_shading,
         "style_3d": dict(rig.get("style_3d") or {}),
         "detail_preset": str(sd_cfg.get("preset", "armored")),
         "part_ramps": part_ramps,
@@ -2429,6 +2589,7 @@ def draft_blender_rig(
     normal_maps: bool = True,
     normal_y_convention: str = "opengl",
     outline: str = "selective",
+    joint_shading: Optional[str] = None,
     camera_view: str = "side",
     blender_path: Optional[str | Path] = None,
     timeout_sec: int = 180,
@@ -2438,6 +2599,7 @@ def draft_blender_rig(
     from .rig25d import (
         Rig25DError,
         _frame_durations_with_ease,
+        _resolve_joint_shading,
         _resolve_procedural_ground_y,
         sample_action_poses,
         validate_rig25d,
@@ -2451,6 +2613,11 @@ def draft_blender_rig(
     if outline not in BLENDER_OUTLINE_MODES:
         raise BlenderBridgeError(
             f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if joint_shading is not None and (not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES):
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
             code="invalid-spec-field",
         )
     if not is_int_strict(timeout_sec) or int(timeout_sec) < 1:
@@ -2475,6 +2642,7 @@ def draft_blender_rig(
 
     val_rep = validate_rig25d(raw_rig)
     rig = val_rep["rig"]
+    _eff_joint_shading = joint_shading if joint_shading is not None else _resolve_joint_shading(rig)
     if not isinstance(action, str) or action not in rig["actions"]:
         raise Rig25DError(
             f"unknown action {action!r}; available: {sorted(rig['actions'])}",
@@ -2505,6 +2673,7 @@ def draft_blender_rig(
         poses=poses,
         ground_y=ground_y,
         camera_view=camera_view,
+        joint_shading=_eff_joint_shading,
     )
     diff_frames, norm_frames, pid_frames, raw_anchors, _meta = _run_blender_worker_and_read_passes(
         str(bl_info["path"]),
@@ -2527,6 +2696,7 @@ def draft_blender_rig(
         palette_spec=pal_spec_str,
         outline_mode=outline,
         form_mode=form_mode,
+        joint_shading=_eff_joint_shading,
         ground_y=ground_y,
         action=action,
         out_dir=out_p,
@@ -2556,6 +2726,7 @@ def ingest_blender_asset(
     frames: int = 12,
     camera_view: str = "side",
     outline: str = "selective",
+    joint_shading: str = "seamless",
     ground_y: Optional[int] = None,
     normal_maps: bool = True,
     normal_y_convention: str = "opengl",
@@ -2572,6 +2743,11 @@ def ingest_blender_asset(
     if outline not in BLENDER_OUTLINE_MODES:
         raise BlenderBridgeError(
             f"invalid-spec-field: outline must be one of {BLENDER_OUTLINE_MODES}, got {outline!r}",
+            code="invalid-spec-field",
+        )
+    if not isinstance(joint_shading, str) or joint_shading not in BLENDER_JOINT_SHADING_MODES:
+        raise BlenderBridgeError(
+            f"invalid-spec-field: joint_shading must be one of {BLENDER_JOINT_SHADING_MODES}, got {joint_shading!r}",
             code="invalid-spec-field",
         )
     if (
@@ -2642,6 +2818,7 @@ def ingest_blender_asset(
         "ground_y": eff_ground_y,
         "frames": n_frames,
         "camera_view": camera_view,
+        "joint_shading": joint_shading,
         "palette_rgb": [[int(c[0]), int(c[1]), int(c[2])] for c in pal_rgb],
     }
     diff_frames, norm_frames, pid_frames, raw_anchors, meta = _run_blender_worker_and_read_passes(
@@ -2678,6 +2855,7 @@ def ingest_blender_asset(
         palette_spec=palette,
         outline_mode=outline,
         form_mode="volumetric_2d",
+        joint_shading=joint_shading,
         ground_y=eff_ground_y,
         action=resolved_action,
         out_dir=out_p,

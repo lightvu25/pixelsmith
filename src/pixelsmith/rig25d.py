@@ -9,7 +9,7 @@ import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
@@ -62,6 +62,7 @@ SURFACE_DETAIL_PRESETS: Tuple[str, ...] = (
     "slime_translucent",
     "none",
 )
+JOINT_SHADING_MODES: Tuple[str, ...] = ("seamless", "articulated")
 _ARCHETYPE_AUTO_SURFACE: Dict[str, str] = {
     "humanoid": "armored",
     "heavy_boss": "chitin_plates",
@@ -76,9 +77,9 @@ class Rig25DError(SpecError):
 
 _RIG_TOP_REQ = {"schema", "archetype", "canvas_size", "palette", "proportions", "ik_chains", "actions"}
 _RIG_TOP_OPT = {"notes", "surface_detail", "ground_y", "style_3d", "attachments"}
-_SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides"}
+_SURFACE_DETAIL_OPT = {"preset", "ao_strength", "rim_highlight", "uv_lock", "part_overrides", "joint_shading"}
 _SURFACE_PART_OVERRIDE_OPT = {"preset", "bands", "joint_accent", "grit"}
-_STYLE_3D_OPT = {"outline", "cel_bands", "surface_detail", "cel_only", "camera_elevation_deg", "light_dir"}
+_STYLE_3D_OPT = {"outline", "cel_bands", "surface_detail", "cel_only", "camera_elevation_deg", "light_dir", "joint_shading"}
 _STYLE_3D_OUTLINES = ("selective", "single_color", "lineless")
 _ATTACHMENT_REQ = {"id", "mount", "shape", "length_px", "width_px"}
 _ATTACHMENT_OPT = {"angle_offset_deg", "offset_px", "color_indices", "anchors"}
@@ -711,6 +712,14 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
                     code="invalid-field-type",
                 )
             sd_norm["uv_lock"] = sd_raw["uv_lock"]
+        if "joint_shading" in sd_raw:
+            js_sd = sd_raw["joint_shading"]
+            if not isinstance(js_sd, str) or js_sd not in JOINT_SHADING_MODES:
+                raise Rig25DError(
+                    f"invalid-spec-field: surface_detail.joint_shading must be one of {JOINT_SHADING_MODES}, got {js_sd!r}",
+                    code="invalid-spec-field",
+                )
+            sd_norm["joint_shading"] = js_sd
         if "part_overrides" in sd_raw:
             po_raw = sd_raw["part_overrides"]
             if not isinstance(po_raw, dict):
@@ -791,7 +800,17 @@ def validate_rig25d(raw: Any) -> Dict[str, Any]:
             if ld_vec[0] * ld_vec[0] + ld_vec[1] * ld_vec[1] + ld_vec[2] * ld_vec[2] <= 1e-12:
                 raise Rig25DError("invalid-spec-field: style_3d.light_dir cannot be zero vector", code="invalid-spec-field")
             s3_norm["light_dir"] = ld_vec
+        if "joint_shading" in s3_raw:
+            js_s3 = s3_raw["joint_shading"]
+            if not isinstance(js_s3, str) or js_s3 not in JOINT_SHADING_MODES:
+                raise Rig25DError(
+                    f"invalid-spec-field: style_3d.joint_shading must be one of {JOINT_SHADING_MODES}, got {js_s3!r}",
+                    code="invalid-spec-field",
+                )
+            s3_norm["joint_shading"] = js_s3
         rig_norm["style_3d"] = s3_norm
+
+    _resolve_joint_shading(rig_norm)
 
     if "attachments" in raw:
         atts_raw = raw["attachments"]
@@ -1041,7 +1060,33 @@ def _dedup_keep_order(seq: Sequence[int]) -> List[int]:
     return out
 
 
-def _build_material_ramps(palette_hex: Sequence[str]) -> Dict[str, List[int]]:
+def _resolve_joint_shading(rig: Mapping[str, Any]) -> str:
+    """Resolve effective joint shading mode (`seamless` default, or `articulated`)."""
+    s3 = rig.get("style_3d")
+    sd = rig.get("surface_detail")
+    s3_js = s3.get("joint_shading") if isinstance(s3, Mapping) else None
+    sd_js = sd.get("joint_shading") if isinstance(sd, Mapping) else None
+    if s3_js is not None and sd_js is not None and s3_js != sd_js:
+        raise Rig25DError(
+            f"invalid-spec-field: conflicting joint_shading between style_3d ({s3_js!r}) and surface_detail ({sd_js!r})",
+            code="invalid-spec-field",
+        )
+    val = s3_js if s3_js is not None else sd_js
+    if val is None:
+        return "seamless"
+    if not isinstance(val, str) or val not in JOINT_SHADING_MODES:
+        raise Rig25DError(
+            f"invalid-spec-field: joint_shading must be one of {JOINT_SHADING_MODES}, got {val!r}",
+            code="invalid-spec-field",
+        )
+    return val
+
+
+def _build_material_ramps(
+    palette_hex: Sequence[str],
+    *,
+    cel_bands: Optional[int] = None,
+) -> Dict[str, List[int]]:
     """Select deterministic palette-locked ramps sorted by CIE Lab L*."""
     pal_rgb = [parse_hex(hx) for hx in palette_hex]
     n = len(pal_rgb)
@@ -1049,44 +1094,57 @@ def _build_material_ramps(palette_hex: Sequence[str]) -> Dict[str, List[int]]:
     order = sorted(range(n), key=lambda idx: (float(lab[idx, 0]), idx))
     if n == 1:
         single = [order[0]]
-        return {"torso": single, "head": single, "limb_fg": single, "limb_bg": single, "vfx": single}
-    if n == 2:
+        ramps = {"torso": single, "head": single, "limb_fg": single, "limb_bg": single, "vfx": single}
+    elif n == 2:
         dark, bright = order[0], order[1]
-        return {
+        ramps = {
             "torso": [dark, bright],
             "head": [dark, bright],
             "limb_fg": [bright],
             "limb_bg": [dark],
             "vfx": [bright, dark],
         }
-    if n == 3:
-        return {
+    elif n == 3:
+        ramps = {
             "torso": [order[0], order[1], order[2]],
             "head": [order[0], order[1], order[2]],
             "limb_fg": [order[1], order[2]],
             "limb_bg": [order[0]],
             "vfx": [order[2], order[1]],
         }
-
-    def _q(frac: float) -> int:
-        return order[min(n - 1, max(0, int(round(frac * (n - 1)))))]
-
-    if n >= 6:
-        limb_bg = _dedup_keep_order([order[0], _q(0.14), _q(0.30)])
-        limb_fg = _dedup_keep_order([order[0], _q(0.46), _q(0.72), order[n - 1]])
     else:
-        limb_bg = _dedup_keep_order([order[0], _q(0.18)])
-        limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
-    torso = _dedup_keep_order([order[0], _q(0.28), _q(0.56), _q(0.84)])
-    head = _dedup_keep_order([order[0], _q(0.38), _q(0.68), _q(0.92)])
-    vfx = _dedup_keep_order([_q(0.78), order[n - 1]])
-    return {
-        "torso": torso,
-        "head": head,
-        "limb_fg": limb_fg,
-        "limb_bg": limb_bg,
-        "vfx": vfx,
-    }
+        def _q(frac: float) -> int:
+            return order[min(n - 1, max(0, int(round(frac * (n - 1)))))]
+
+        if n >= 6:
+            limb_bg = _dedup_keep_order([order[0], _q(0.14), _q(0.30)])
+            limb_fg = _dedup_keep_order([order[0], _q(0.46), _q(0.72), order[n - 1]])
+        else:
+            limb_bg = _dedup_keep_order([order[0], _q(0.18)])
+            limb_fg = _dedup_keep_order([_q(0.48), _q(0.74), order[n - 1]])
+        torso = _dedup_keep_order([order[0], _q(0.28), _q(0.56), _q(0.84)])
+        head = _dedup_keep_order([order[0], _q(0.38), _q(0.68), _q(0.92)])
+        vfx = _dedup_keep_order([_q(0.78), order[n - 1]])
+        ramps = {
+            "torso": torso,
+            "head": head,
+            "limb_fg": limb_fg,
+            "limb_bg": limb_bg,
+            "vfx": vfx,
+        }
+
+    if cel_bands is not None:
+        max_stops = max(1, int(cel_bands))
+        for k in ("torso", "head", "limb_fg", "limb_bg"):
+            r = ramps[k]
+            if len(r) > max_stops:
+                if max_stops == 1:
+                    ramps[k] = [r[len(r) // 2]]
+                else:
+                    ramps[k] = _dedup_keep_order(
+                        [r[int(round(j * (len(r) - 1) / (max_stops - 1)))] for j in range(max_stops)]
+                    )
+    return ramps
 
 
 def _rot_yaw_lean(
@@ -1113,25 +1171,31 @@ def _resolve_surface_detail_cfg(rig: Dict[str, Any], part_name: Optional[str] = 
     w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
     arch = str(rig["archetype"])
     raw = rig.get("surface_detail") or {}
-    preset = str(raw.get("preset", "auto"))
+    s3 = rig.get("style_3d") or {}
+    is_cel_only = bool(s3.get("cel_only", False)) or (s3.get("surface_detail") is False)
+    joint_shading = _resolve_joint_shading(rig)
+    is_seamless = joint_shading == "seamless"
+    preset = "none" if is_cel_only else str(raw.get("preset", "auto"))
     if preset == "auto":
         preset = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored") if max(w_c, h_c) >= 48 else "none"
-    ao_default = 0.30 if max(w_c, h_c) >= 64 else (0.16 if max(w_c, h_c) >= 48 else 0.0)
+    ao_default = 0.0 if is_cel_only else (0.30 if max(w_c, h_c) >= 64 else (0.16 if max(w_c, h_c) >= 48 else 0.0))
     cfg: Dict[str, Any] = {
         "preset": preset,
         "ao_strength": float(raw.get("ao_strength", ao_default)),
         "rim_highlight": bool(raw.get("rim_highlight", preset != "none")),
         "uv_lock": bool(raw.get("uv_lock", True)),
         "bands": 4,
-        "joint_accent": True,
+        "joint_accent": not is_seamless,
         "grit": 0.25,
+        "joint_shading": joint_shading,
+        "cel_bands": s3.get("cel_bands"),
     }
     if part_name and isinstance(raw.get("part_overrides"), dict):
         po = raw["part_overrides"].get(part_name)
         if isinstance(po, dict):
             for k, v in po.items():
                 if k == "preset" and v == "auto":
-                    cfg["preset"] = _ARCHETYPE_AUTO_SURFACE.get(arch, "armored")
+                    cfg["preset"] = "none" if is_cel_only else _ARCHETYPE_AUTO_SURFACE.get(arch, "armored")
                 else:
                     cfg[k] = v
     return cfg
@@ -1146,6 +1210,8 @@ def _eval_uv_detail_vec(
     bands: int = 4,
     joint_accent: bool = True,
     grit: float = 0.25,
+    seamless: bool = False,
+    cel_bands: Optional[int] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute UV-locked `(shade_delta, bump_u, bump_v)` producing 2x2-coherent anatomical clusters."""
     zeros = np.zeros_like(u, dtype=np.float32)
@@ -1154,14 +1220,43 @@ def _eval_uv_detail_vec(
 
     # Snap UV slightly so adjacent pixels form coherent 2x2+ pixel clusters rather than 1px static
     if shape_kind == "capsule":
-        # u in [0, 1] along bone, v in [-1, 1] around bone circumference
+        # u in [0, 1] along bone (or u_chain in seamless mode), v in [-1, 1] around bone circumference
         s_q = np.floor(u * 10.0) / 10.0
         v_q = np.floor((v + 1.0) * 6.0) / 6.0 - 1.0
         delta = np.zeros_like(u, dtype=np.float32)
         bu = np.zeros_like(u, dtype=np.float32)
         bv = np.zeros_like(u, dtype=np.float32)
 
-        if preset == "armored":
+        if seamless:
+            if preset == "armored":
+                flute = np.sin(v_q * math.pi * 3.0)
+                long_wave = np.sin(s_q * math.pi * 3.0)
+                delta = 0.24 * flute + 0.18 * long_wave
+                bu = 0.06 * np.cos(u * math.pi * 2.0)
+                bv = 0.10 * np.cos(v_q * math.pi * 3.0)
+            elif preset == "chitin_plates":
+                ridge = np.cos(v_q * math.pi * 3.0)
+                plate_wave = np.sin(s_q * math.pi * 4.0 + 0.35 * np.abs(v_q))
+                delta = 0.22 * ridge + 0.20 * plate_wave
+                bu = 0.06 * np.cos(u * math.pi * 2.5)
+                bv = 0.10 * np.sin(v_q * math.pi * 2.5)
+            elif preset == "organic_muscle":
+                tendon = np.sin(v_q * math.pi * 3.5 + s_q * 1.4)
+                belly = np.sin(s_q * math.pi * 2.0)
+                delta = 0.22 * tendon + 0.10 * belly
+                bu = 0.05 * np.cos(u * math.pi * 2.0)
+                bv = 0.10 * np.cos(v_q * math.pi * 3.5)
+            elif preset == "cloth_draped":
+                fold = np.sin((u * 3.0 + v_q * 2.0) * math.pi)
+                delta = 0.20 * fold
+                bu = 0.06 * np.cos((u * 3.0 + v_q * 2.0) * math.pi)
+                bv = 0.08 * fold
+            else:  # slime_translucent
+                bubble = (np.sin(s_q * math.pi * 5.0) * np.cos(v_q * math.pi * 3.0)) > 0.42
+                delta = np.where(bubble, 0.26, -0.06 * np.sin(u * math.pi * 3.0))
+                bu = np.where(bubble, 0.08, 0.0)
+                bv = np.where(bubble, 0.08, 0.0)
+        elif preset == "armored":
             # Joint cuffs & greave plate seams + longitudinal armor bevel flute
             cuff = ((u >= 0.08) & (u <= 0.22)) | ((u >= 0.44) & (u <= 0.58)) | ((u >= 0.78) & (u <= 0.92))
             seam = (np.abs(u - 0.23) < 0.045) | (np.abs(u - 0.59) < 0.045) | (np.abs(u - 0.77) < 0.045)
@@ -1231,7 +1326,18 @@ def _eval_uv_detail_vec(
         ribs = np.sin(v_q * math.pi * 3.5) * np.cos(u_q * math.pi * 2.5)
         dorsal = (v > 0.30) & (np.abs(u) < 0.45)
         fur_band = (np.abs(v - 0.15) < 0.09) | (np.abs(v + 0.30) < 0.09)
-        delta = 0.24 * ribs + np.where(dorsal, 0.18, 0.0) + np.where(fur_band, -0.22, 0.0)
+        if cel_bands is not None and int(cel_bands) <= 3:
+            u_t = np.floor((u + 1.0) * 8.0)
+            v_t = np.floor((v + 1.0) * 7.0)
+            tuft = np.sin(u_t * 1.9 + v_t * 2.3) * np.cos(v_t * 1.7 - u_t * 1.1)
+            delta = (
+                0.24 * ribs
+                + np.where(dorsal, 0.18, 0.0)
+                + np.where(fur_band, -0.22, 0.0)
+                + 0.32 * np.sign(tuft) * (np.abs(tuft) > 0.32)
+            )
+        else:
+            delta = 0.24 * ribs + np.where(dorsal, 0.18, 0.0) + np.where(fur_band, -0.22, 0.0)
         bu = 0.20 * np.sin(u_q * math.pi * 2.5)
         bv = 0.24 * np.cos(v_q * math.pi * 3.5)
     elif preset == "cloth_draped":
@@ -1282,6 +1388,7 @@ def _rasterize_ellipsoid(
     shbuf: Optional[np.ndarray] = None,
     nbuf: Optional[np.ndarray] = None,
     detail_cfg: Optional[Dict[str, Any]] = None,
+    seamless: bool = False,
 ) -> None:
     """Vectorized analytic 3D oriented ellipsoid rasterizer with UV-locked detail, rim, and normals."""
     cx_c = (w_canvas - 1) * 0.5
@@ -1355,8 +1462,10 @@ def _rasterize_ellipsoid(
             preset=preset,
             shape_kind="ellipsoid",
             bands=int(dcfg.get("bands", 4)),
-            joint_accent=bool(dcfg.get("joint_accent", True)),
+            joint_accent=bool(dcfg.get("joint_accent", not seamless)),
             grit=float(dcfg.get("grit", 0.25)),
+            seamless=seamless,
+            cel_bands=dcfg.get("cel_bands"),
         )
         nx = nx + bu * u_ax[0] + bv * v_ax[0]
         ny = ny + bu * u_ax[1] + bv * v_ax[1]
@@ -1369,7 +1478,7 @@ def _rasterize_ellipsoid(
 
     lx_dir, ly_dir, lz_dir = light_dir
     ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
-    rim_out = np.where(np.abs(nz) < 0.24, 0.0, 1.0)
+    rim_out = 1.0 if seamless else np.where(np.abs(nz) < 0.24, 0.0, 1.0)
     rim_boost = (
         np.where((ndotl >= 0.68) & (nz >= 0.24) & (nz <= 0.62), 0.18, 0.0)
         if bool(dcfg.get("rim_highlight", False))
@@ -1516,6 +1625,195 @@ def _rasterize_capsule(
         n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
 
 
+def _rasterize_limb_chain_seamless(
+    zbuf: np.ndarray,
+    cbuf: np.ndarray,
+    pbuf: np.ndarray,
+    sbuf: np.ndarray,
+    *,
+    p_a: Tuple[float, float, float],
+    p_b: Tuple[float, float, float],
+    p_c: Tuple[float, float, float],
+    r_a: float,
+    r_b: float,
+    r_c: float,
+    w_canvas: int,
+    h_canvas: int,
+    part_idx: int,
+    seg_idx: int,
+    ramp: Sequence[int],
+    light_dir: Tuple[float, float, float],
+    shade_bias: float = 0.0,
+    shbuf: Optional[np.ndarray] = None,
+    nbuf: Optional[np.ndarray] = None,
+    detail_cfg: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Vectorized C1 2D-SDF smooth-min 2-bone limb rasterizer (no internal dark caps or elbow cliffs)."""
+    cx_c = (w_canvas - 1) * 0.5
+    by_c = h_canvas - 1.0
+    ax, ay, az = p_a
+    bx, by, bz = p_b
+    cx, cy, cz = p_c
+    k = max(1.0, 0.45 * r_b)
+    pad = max(r_a, r_b, r_c) + k + 1.5
+
+    px_min = max(0, int(math.floor(cx_c + min(ax, bx, cx) - pad)))
+    px_max = min(w_canvas - 1, int(math.ceil(cx_c + max(ax, bx, cx) + pad)))
+    py_min = max(0, int(math.floor(by_c - max(ay, by, cy) - pad)))
+    py_max = min(h_canvas - 1, int(math.ceil(by_c - min(ay, by, cy) + pad)))
+    if px_min > px_max or py_min > py_max:
+        return
+
+    py_g, px_g = np.mgrid[py_min : py_max + 1, px_min : px_max + 1]
+    wx = px_g.astype(np.float64) - cx_c
+    wy = by_c - py_g.astype(np.float64)
+
+    def _seg_sdf(
+        sx0: float, sy0: float, sz0: float,
+        sx1: float, sy1: float, sz1: float,
+        sr0: float, sr1: float,
+    ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        abx, aby = sx1 - sx0, sy1 - sy0
+        ab_len2 = abx * abx + aby * aby
+        if ab_len2 <= 1e-12:
+            s = np.zeros_like(wx)
+            px_n, py_n = 0.0, 1.0
+        else:
+            s = np.clip(((wx - sx0) * abx + (wy - sy0) * aby) / ab_len2, 0.0, 1.0)
+            ab_len = math.sqrt(ab_len2)
+            px_n, py_n = -aby / ab_len, abx / ab_len
+        pc_x = sx0 + s * abx
+        pc_y = sy0 + s * aby
+        pc_z = sz0 + s * (sz1 - sz0)
+        rs = sr0 + s * (sr1 - sr0)
+        dx = wx - pc_x
+        dy = wy - pc_y
+        dist = np.sqrt(dx * dx + dy * dy)
+        sdf = dist - rs
+        safe_d = np.where(dist > 1e-9, dist, 1.0)
+        gx = np.where(dist > 1e-9, dx / safe_d, 0.0)
+        gy = np.where(dist > 1e-9, dy / safe_d, 0.0)
+        d_perp = dx * px_n + dy * py_n
+        return s, rs, pc_z, sdf, gx, gy, d_perp
+
+    s1, r1, pc_z1, sdf1, gx1, gy1, d_perp1 = _seg_sdf(ax, ay, az, bx, by, bz, r_a, r_b)
+    s2, r2, pc_z2, sdf2, gx2, gy2, d_perp2 = _seg_sdf(bx, by, bz, cx, cy, cz, r_b, r_c)
+
+    h = np.clip(0.5 + 0.5 * (sdf2 - sdf1) / k, 0.0, 1.0)
+    sdf_u = sdf2 * (1.0 - h) + sdf1 * h - k * h * (1.0 - h)
+    hit = sdf_u <= 0.0
+    if not hit.any():
+        return
+
+    r_u = np.maximum(1e-6, h * r1 + (1.0 - h) * r2)
+    pc_z_u = h * pc_z1 + (1.0 - h) * pc_z2
+    gx = h * gx1 + (1.0 - h) * gx2
+    gy = h * gy1 + (1.0 - h) * gy2
+    gmag = np.sqrt(gx * gx + gy * gy)
+    # Keep exact unit gradient where segments align, without amplifying opposing-gradient cancellation at tight creases
+    g_scale = np.where(gmag > 1.0, 1.0 / np.maximum(gmag, 1e-9), 1.0)
+    gx = gx * g_scale
+    gy = gy * g_scale
+    u_chain = h * (0.5 * s1) + (1.0 - h) * (0.5 + 0.5 * s2)
+
+    d_eff = np.maximum(0.0, r_u + sdf_u)
+    dz = np.sqrt(np.maximum(0.0, r_u * r_u - d_eff * d_eff))
+    z_hit = pc_z_u + dz
+    z_sub = zbuf[py_min : py_max + 1, px_min : px_max + 1]
+    take = hit & (z_hit > z_sub)
+    if not take.any():
+        return
+
+    nx = (d_eff / r_u) * gx
+    ny = (d_eff / r_u) * gy
+    nz = np.maximum(0.25, dz / r_u)
+    nmag = np.sqrt(nx * nx + ny * ny + nz * nz)
+    safe_n = np.where(nmag > 1e-12, nmag, 1.0)
+    nx, ny, nz = nx / safe_n, ny / safe_n, nz / safe_n
+
+    # Relax interior pinched elbow/knee saddle normals where opposing bone gradients partially cancel (gmag < 0.9)
+    hpad = np.pad(hit, 1, constant_values=False)
+    hit4 = hit & hpad[:-2, 1:-1] & hpad[2:, 1:-1] & hpad[1:-1, :-2] & hpad[1:-1, 2:]
+    crease_m = hit4 & (h > 0.05) & (h < 0.95) & (gmag < 0.9)
+    if crease_m.any():
+        sh_box, sw_box = hit.shape
+        hm = hit.astype(np.float64)
+        p_nx = np.pad(nx * hm, 1, mode="constant", constant_values=0.0)
+        p_ny = np.pad(ny * hm, 1, mode="constant", constant_values=0.0)
+        p_nz = np.pad(nz * hm, 1, mode="constant", constant_values=0.0)
+        p_wt = np.pad(hm, 1, mode="constant", constant_values=0.0)
+        acc_x = np.zeros_like(nx)
+        acc_y = np.zeros_like(ny)
+        acc_z = np.zeros_like(nz)
+        acc_w = np.zeros_like(nx)
+        for dy_n in (-1, 0, 1):
+            for dx_n in (-1, 0, 1):
+                wt_k = 2.0 if (dy_n == 0 and dx_n == 0) else 1.0
+                sl_y = slice(1 + dy_n, 1 + dy_n + sh_box)
+                sl_x = slice(1 + dx_n, 1 + dx_n + sw_box)
+                acc_x += wt_k * p_nx[sl_y, sl_x]
+                acc_y += wt_k * p_ny[sl_y, sl_x]
+                acc_z += wt_k * p_nz[sl_y, sl_x]
+                acc_w += wt_k * p_wt[sl_y, sl_x]
+        sw_safe = np.where(acc_w > 1e-9, acc_w, 1.0)
+        sx_n = acc_x / sw_safe
+        sy_n = acc_y / sw_safe
+        sz_n = np.maximum(0.25, acc_z / sw_safe)
+        smag = np.sqrt(sx_n * sx_n + sy_n * sy_n + sz_n * sz_n)
+        ssafe = np.where(smag > 1e-12, smag, 1.0)
+        nx = np.where(crease_m, sx_n / ssafe, nx)
+        ny = np.where(crease_m, sy_n / ssafe, ny)
+        nz = np.where(crease_m, sz_n / ssafe, nz)
+
+    dcfg = detail_cfg or {"preset": "none", "rim_highlight": False, "uv_lock": False}
+    preset = str(dcfg.get("preset", "none"))
+    if preset != "none":
+        if bool(dcfg.get("uv_lock", True)):
+            u_uv = u_chain
+            v_uv = np.arctan2(h * d_perp1 + (1.0 - h) * d_perp2, dz) / math.pi
+        else:
+            span = max(1.0, math.hypot(bx - ax, by - ay) + math.hypot(cx - bx, cy - by) + r_a)
+            u_uv = (wx - ax) / span
+            v_uv = (wy - ay) / max(1.0, r_a + r_b + r_c)
+        s_delta, _bu, _bv = _eval_uv_detail_vec(
+            u_uv.astype(np.float32),
+            v_uv.astype(np.float32),
+            preset=preset,
+            shape_kind="capsule",
+            bands=int(dcfg.get("bands", 4)),
+            joint_accent=bool(dcfg.get("joint_accent", False)),
+            grit=float(dcfg.get("grit", 0.25)),
+            seamless=True,
+            cel_bands=dcfg.get("cel_bands"),
+        )
+    else:
+        s_delta = np.zeros_like(nx, dtype=np.float32)
+
+    lx_dir, ly_dir, lz_dir = light_dir
+    ndotl = np.maximum(0.0, nx * lx_dir + ny * ly_dir + nz * lz_dir)
+    rim_boost = (
+        np.where((ndotl >= 0.68) & (nz >= 0.24) & (nz <= 0.62), 0.18, 0.0)
+        if bool(dcfg.get("rim_highlight", False))
+        else 0.0
+    )
+    shade = 0.20 + 0.80 * ndotl + shade_bias + s_delta + rim_boost
+    if shade_bias > 0.0 and len(ramp) >= 4:
+        shade = np.maximum(0.26, shade)
+    q_col = _quantize_ramp_vec(ramp, shade)
+
+    z_sub[take] = z_hit[take]
+    cbuf[py_min : py_max + 1, px_min : px_max + 1][take] = q_col[take]
+    pbuf[py_min : py_max + 1, px_min : px_max + 1][take] = part_idx
+    sbuf[py_min : py_max + 1, px_min : px_max + 1][take] = seg_idx
+    if shbuf is not None:
+        shbuf[py_min : py_max + 1, px_min : px_max + 1][take] = shade[take].astype(np.float32)
+    if nbuf is not None:
+        n_sub = nbuf[py_min : py_max + 1, px_min : px_max + 1]
+        n_sub[take, 0] = nx[take].astype(np.float32)
+        n_sub[take, 1] = ny[take].astype(np.float32)
+        n_sub[take, 2] = np.maximum(0.0, nz[take]).astype(np.float32)
+
+
 def _apply_depth_ao_pass(
     lids: Tuple[str, ...],
     zbufs: Dict[str, np.ndarray],
@@ -1527,19 +1825,23 @@ def _apply_depth_ao_pass(
     ao_strength: float,
     scale: float,
     light_dir: Tuple[float, float, float],
+    seamless: bool = False,
 ) -> None:
     """Vectorized depth-buffer inter-part AO & overhang cast shadow darkening."""
     if ao_strength <= 1e-6:
         return
     h, w = cbufs[lids[0]].shape
-    # Composite top-visible z and part across limbs_front -> torso_core -> limbs_back
+    # Composite top-visible z, part, and layer index across limbs_front -> torso_core -> limbs_back
     z_comp = np.full((h, w), -1e9, dtype=np.float64)
     p_comp = np.full((h, w), PART_NONE, dtype=np.int16)
-    for lid in reversed(lids):
+    l_comp = np.full((h, w), -1, dtype=np.int16)
+    for l_idx in range(len(lids) - 1, -1, -1):
+        lid = lids[l_idx]
         op = cbufs[lid] >= 0
         take = op & (p_comp == PART_NONE)
         z_comp[take] = zbufs[lid][take]
         p_comp[take] = pbufs[lid][take]
+        l_comp[take] = l_idx
 
     r1 = max(1, int(round(1.5 * scale)))
     r2 = max(2, int(round(3.0 * scale)))
@@ -1559,6 +1861,9 @@ def _apply_depth_ao_pass(
     z_thresh = 0.35 * scale
     zp = np.pad(z_comp, r2, mode="constant", constant_values=-1e9)
     pp = np.pad(p_comp, r2, mode="constant", constant_values=PART_NONE)
+    lp = np.pad(l_comp, r2, mode="constant", constant_values=-1)
+    fg_idx = lids.index("limbs_front") if "limbs_front" in lids else -1
+    tc_idx = lids.index("torso_core") if "torso_core" in lids else -1
 
     for lid in lids:
         op_l = cbufs[lid] >= 0
@@ -1570,7 +1875,14 @@ def _apply_depth_ao_pass(
         for dy, dx, wt in offsets:
             zn = zp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
             pn = pp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
-            occluded = op_l & (pn != PART_NONE) & (pn != p_cur) & ((zn - z_cur) > z_thresh)
+            ln = lp[r2 + dy : r2 + dy + h, r2 + dx : r2 + dx + w]
+            if seamless and lid == "limbs_front" and tc_idx >= 0:
+                valid_occ = (pn != PART_NONE) & (pn != p_cur) & (ln != tc_idx)
+            elif seamless and lid == "torso_core" and fg_idx >= 0:
+                valid_occ = (pn != PART_NONE) & (pn != p_cur) & (ln != fg_idx)
+            else:
+                valid_occ = (pn != PART_NONE) & (pn != p_cur)
+            occluded = op_l & valid_occ & ((zn - z_cur) > z_thresh)
             if occluded.any():
                 occ[occluded] += float(wt)
         occ = np.clip(occ / 2.2, 0.0, 1.0)
@@ -1585,6 +1897,110 @@ def _apply_depth_ao_pass(
                 continue
             pm = affected & (p_cur == pid)
             cbufs[lid][pm] = _quantize_ramp_vec(ramp, new_sh[pm])
+
+
+def _blend_torso_fg_limb_seam(
+    cbufs: Dict[str, np.ndarray],
+    pbufs: Dict[str, np.ndarray],
+    shbufs: Dict[str, np.ndarray],
+    nbufs: Dict[str, np.ndarray],
+    *,
+    chain_joints: Dict[str, Tuple[Tuple[float, float, float], Tuple[float, float, float], Tuple[float, float, float]]],
+    limb_layers: Dict[str, str],
+    part_to_idx: Dict[str, int],
+    part_ramps: Dict[int, List[int]],
+    w_c: int,
+    h_c: int,
+    r_up: float,
+) -> None:
+    """Softly blend normals and shade across foreground limb sockets overlapping torso (run before attachments)."""
+    torso_idx = part_to_idx.get("torso", PART_NONE)
+    if torso_idx < 0:
+        return
+    c_fg = cbufs["limbs_front"]
+    p_fg = pbufs["limbs_front"]
+    sh_fg = shbufs["limbs_front"]
+    n_fg = nbufs["limbs_front"]
+    c_tc = cbufs["torso_core"]
+    p_tc = pbufs["torso_core"]
+    sh_tc = shbufs["torso_core"]
+    n_tc = nbufs["torso_core"]
+    cx_c = (w_c - 1) * 0.5
+    by_c = h_c - 1.0
+    socket_r = max(2.5, 1.8 * r_up)
+    pad_r = socket_r + 1.5
+
+    for cname, (orig_w, _elb_w, _tip_w) in chain_joints.items():
+        if limb_layers.get(cname) != "limbs_front":
+            continue
+        pidx = part_to_idx.get(cname, PART_NONE)
+        if pidx < 0:
+            continue
+        sx0 = cx_c + orig_w[0]
+        sy0 = by_c - orig_w[1]
+        x0 = max(0, int(math.floor(sx0 - pad_r)))
+        x1 = min(w_c - 1, int(math.ceil(sx0 + pad_r)))
+        y0 = max(0, int(math.floor(sy0 - pad_r)))
+        y1 = min(h_c - 1, int(math.ceil(sy0 + pad_r)))
+        if x0 > x1 or y0 > y1:
+            continue
+        ys_box = slice(y0, y1 + 1)
+        xs_box = slice(x0, x1 + 1)
+        c_fg_s = c_fg[ys_box, xs_box]
+        p_fg_s = p_fg[ys_box, xs_box]
+        sh_fg_s = sh_fg[ys_box, xs_box]
+        n_fg_s = n_fg[ys_box, xs_box]
+        c_tc_s = c_tc[ys_box, xs_box]
+        p_tc_s = p_tc[ys_box, xs_box]
+        sh_tc_s = sh_tc[ys_box, xs_box]
+        n_tc_s = n_tc[ys_box, xs_box]
+
+        py_g, px_g = np.mgrid[y0 : y1 + 1, x0 : x1 + 1]
+        dist = np.sqrt((px_g - sx0) ** 2 + (py_g - sy0) ** 2)
+        in_sock = dist <= socket_r
+        torso_op = (c_tc_s >= 0) & (p_tc_s == torso_idx)
+        fg_sock = (c_fg_s >= 0) & (p_fg_s == pidx) & in_sock
+        fg_ov = fg_sock & torso_op
+        if not fg_ov.any():
+            continue
+        w_blend = np.clip(1.0 - dist / socket_r, 0.0, 1.0).astype(np.float32) * 0.55
+        w3 = w_blend[..., None]
+        nb = (1.0 - w3) * n_fg_s + w3 * n_tc_s
+        nb[..., 2] = np.maximum(0.25, nb[..., 2])
+        mag = np.sqrt(np.sum(nb * nb, axis=-1, keepdims=True))
+        safe = np.where(mag > 1e-6, mag, 1.0)
+        n_fg_s[fg_ov] = (nb / safe)[fg_ov]
+
+        ramp = part_ramps.get(pidx)
+        if ramp is not None:
+            ws = (w_blend * 0.45).astype(np.float32)
+            new_sh = (1.0 - ws) * sh_fg_s + ws * sh_tc_s
+            if len(ramp) >= 4:
+                new_sh = np.maximum(0.26, new_sh)
+            sh_fg_s[fg_ov] = new_sh[fg_ov]
+            c_fg_s[fg_ov] = _quantize_ramp_vec(ramp, new_sh[fg_ov])
+
+        # Gently pull the 1px visible torso ring bordering the foreground socket toward the limb normal
+        bh, bw = fg_sock.shape
+        pad_fg = np.pad(fg_sock, 1, constant_values=False)
+        adj_tc = torso_op & in_sock & (c_fg_s < 0) & (
+            pad_fg[:-2, 1:-1] | pad_fg[2:, 1:-1] | pad_fg[1:-1, :-2] | pad_fg[1:-1, 2:]
+        )
+        if adj_tc.any():
+            pad_n = np.pad(n_fg_s, ((1, 1), (1, 1), (0, 0)), mode="constant", constant_values=0.0)
+            n_acc = np.zeros_like(n_tc_s)
+            cnt = np.zeros((bh, bw, 1), dtype=np.float32)
+            for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                m_d = pad_fg[1 + dy : 1 + dy + bh, 1 + dx : 1 + dx + bw]
+                n_acc += pad_n[1 + dy : 1 + dy + bh, 1 + dx : 1 + dx + bw] * m_d[..., None]
+                cnt += m_d[..., None].astype(np.float32)
+            safe_c = np.where(cnt > 0.0, cnt, 1.0)
+            n_avg = n_acc / safe_c
+            n_t_new = 0.65 * n_tc_s + 0.35 * n_avg
+            n_t_new[..., 2] = np.maximum(0.25, n_t_new[..., 2])
+            tmag = np.sqrt(np.sum(n_t_new * n_t_new, axis=-1, keepdims=True))
+            tsafe = np.where(tmag > 1e-6, tmag, 1.0)
+            n_tc_s[adj_tc] = (n_t_new / tsafe)[adj_tc]
 
 
 def _fill_tiny_part_holes(cbuf: np.ndarray, pbuf: np.ndarray, sbuf: np.ndarray) -> None:
@@ -1775,13 +2191,16 @@ def _rasterize_attachments(
         else:
             att_ramp = list(default_ramp)
 
-        if max(w_c, h_c) >= 48:
+        s3_att = rig.get("style_3d") or {}
+        is_cel_only_att = bool(s3_att.get("cel_only", False)) or (s3_att.get("surface_detail") is False)
+        is_seamless_att = _resolve_joint_shading(rig) == "seamless"
+        if max(w_c, h_c) >= 48 and not is_cel_only_att:
             att_dcfg: Dict[str, Any] = {
                 "preset": "cloth_draped" if shape == "cape" else "armored",
                 "rim_highlight": True,
                 "uv_lock": True,
                 "bands": 4,
-                "joint_accent": True,
+                "joint_accent": not is_seamless_att,
                 "grit": 0.18,
             }
         else:
@@ -2018,6 +2437,7 @@ def _render_pose_m2(
 
     part_ramps: Dict[int, List[int]] = {part_to_idx["torso"]: list(ramps["torso"])}
     base_dcfg = _resolve_surface_detail_cfg(rig)
+    is_seamless = base_dcfg["joint_shading"] == "seamless"
 
     # Torso + optional head onto torso_core
     torso_world_c = _to_world(*t_local_c)
@@ -2035,6 +2455,7 @@ def _render_pose_m2(
         shbuf=shbufs["torso_core"],
         nbuf=nbufs["torso_core"],
         detail_cfg=_resolve_surface_detail_cfg(rig, "torso"),
+        seamless=is_seamless,
     )
     if has_head:
         part_ramps[part_to_idx["head"]] = list(ramps["head"])
@@ -2051,6 +2472,7 @@ def _render_pose_m2(
             shbuf=shbufs["torso_core"],
             nbuf=nbufs["torso_core"],
             detail_cfg=_resolve_surface_detail_cfg(rig, "head"),
+            seamless=is_seamless,
         )
 
     # Limb radii per archetype
@@ -2119,36 +2541,54 @@ def _render_pose_m2(
         bias = 0.05 if is_fg else -0.15
         part_ramps[part_to_idx[cname]] = list(limb_ramp)
         limb_dcfg = _resolve_surface_detail_cfg(rig, cname)
-        _rasterize_capsule(
-            zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
-            p_a=(ox_w, oy_w, oz_w),
-            p_b=(ex_w, ey_w, ez_w),
-            r_a=r_up, r_b=r_mid,
-            w_canvas=w_c, h_canvas=h_c,
-            part_idx=part_to_idx[cname],
-            seg_idx=seg_to_idx[sid],
-            ramp=limb_ramp,
-            light_dir=light_dir,
-            shade_bias=bias,
-            shbuf=shbufs[lid],
-            nbuf=nbufs[lid],
-            detail_cfg=limb_dcfg,
-        )
-        _rasterize_capsule(
-            zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
-            p_a=(ex_w, ey_w, ez_w),
-            p_b=(sx_t, sy_t, tz_w),
-            r_a=r_mid, r_b=r_tip,
-            w_canvas=w_c, h_canvas=h_c,
-            part_idx=part_to_idx[cname],
-            seg_idx=seg_to_idx[sid],
-            ramp=limb_ramp,
-            light_dir=light_dir,
-            shade_bias=bias,
-            shbuf=shbufs[lid],
-            nbuf=nbufs[lid],
-            detail_cfg=limb_dcfg,
-        )
+        if is_seamless:
+            _rasterize_limb_chain_seamless(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=(ox_w, oy_w, oz_w),
+                p_b=(ex_w, ey_w, ez_w),
+                p_c=(sx_t, sy_t, tz_w),
+                r_a=r_up, r_b=r_mid, r_c=r_tip,
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=part_to_idx[cname],
+                seg_idx=seg_to_idx[sid],
+                ramp=limb_ramp,
+                light_dir=light_dir,
+                shade_bias=bias,
+                shbuf=shbufs[lid],
+                nbuf=nbufs[lid],
+                detail_cfg=limb_dcfg,
+            )
+        else:
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=(ox_w, oy_w, oz_w),
+                p_b=(ex_w, ey_w, ez_w),
+                r_a=r_up, r_b=r_mid,
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=part_to_idx[cname],
+                seg_idx=seg_to_idx[sid],
+                ramp=limb_ramp,
+                light_dir=light_dir,
+                shade_bias=bias,
+                shbuf=shbufs[lid],
+                nbuf=nbufs[lid],
+                detail_cfg=limb_dcfg,
+            )
+            _rasterize_capsule(
+                zbufs[lid], cbufs[lid], pbufs[lid], sbufs[lid],
+                p_a=(ex_w, ey_w, ez_w),
+                p_b=(sx_t, sy_t, tz_w),
+                r_a=r_mid, r_b=r_tip,
+                w_canvas=w_c, h_canvas=h_c,
+                part_idx=part_to_idx[cname],
+                seg_idx=seg_to_idx[sid],
+                ramp=limb_ramp,
+                light_dir=light_dir,
+                shade_bias=bias,
+                shbuf=shbufs[lid],
+                nbuf=nbufs[lid],
+                detail_cfg=limb_dcfg,
+            )
 
     _apply_depth_ao_pass(
         lids,
@@ -2160,7 +2600,23 @@ def _render_pose_m2(
         ao_strength=float(base_dcfg["ao_strength"]),
         scale=scale,
         light_dir=light_dir,
+        seamless=is_seamless,
     )
+
+    if is_seamless:
+        _blend_torso_fg_limb_seam(
+            cbufs,
+            pbufs,
+            shbufs,
+            nbufs,
+            chain_joints=chain_joints,
+            limb_layers=limb_layers,
+            part_to_idx=part_to_idx,
+            part_ramps=part_ramps,
+            w_c=w_c,
+            h_c=h_c,
+            r_up=r_up,
+        )
 
     att_anchors = _rasterize_attachments(
         rig,
@@ -2973,6 +3429,8 @@ def _draft_skin_master_animation(
             "palette_chars": all_used_chars[: min(2, len(all_used_chars))],
             "assigned_parts": vfx_parts,
         }
+    s3_skin = rig.get("style_3d") or {}
+    is_cel_only_skin = bool(s3_skin.get("cel_only", False)) or (s3_skin.get("surface_detail") is False)
     vp_obj = new_visual_plan(
         subject=f"{arch} {action} (skin-master)",
         canvas=[w_c, h_c],
@@ -2981,7 +3439,7 @@ def _draft_skin_master_animation(
         outline_mode="selective",
         plane_mode="layered" if out_lspec is not None else "flat",
         anatomy_mode="rigged",
-        form_mode="volumetric_2d",
+        form_mode="flat_cel" if is_cel_only_skin else "volumetric_2d",
         motion_mode="animated",
         materials=materials_vp,
         anatomy_ref="anatomy.json",
@@ -3191,6 +3649,7 @@ def draft_rig25d_animation(
                 normal_maps=normal_maps,
                 normal_y_convention=norm_conv,
                 outline=s3_outline,
+                joint_shading=_resolve_joint_shading(rig),
                 blender_path=blender_path,
             )
 
@@ -3200,7 +3659,8 @@ def draft_rig25d_animation(
     w_c, h_c = int(rig["canvas_size"][0]), int(rig["canvas_size"][1])
     pal_hex = list(rig["palette"])
     pal_rgb = [parse_hex(hx) for hx in pal_hex]
-    ramps = _build_material_ramps(pal_hex)
+    s3_eff = rig.get("style_3d") or {}
+    ramps = _build_material_ramps(pal_hex, cel_bands=s3_eff.get("cel_bands"))
 
     limb_names = list(rig["ik_chains"].keys())
     has_head = True
@@ -3632,6 +4092,7 @@ def draft_rig25d_animation(
             "limb": {"surface_class": "leather", "palette_chars": limb_chars, "assigned_parts": limb_names},
             "vfx": {"surface_class": "vfx", "palette_chars": vfx_chars, "assigned_parts": ["vfx"]},
         }
+    is_cel_only = bool(s3_eff.get("cel_only", False)) or (s3_eff.get("surface_detail") is False)
     vp_obj = new_visual_plan(
         subject=f"{arch} {action}",
         canvas=[w_c, h_c],
@@ -3640,7 +4101,7 @@ def draft_rig25d_animation(
         outline_mode="selective",
         plane_mode="layered",
         anatomy_mode="rigged",
-        form_mode="volumetric_2d",
+        form_mode="flat_cel" if is_cel_only else "volumetric_2d",
         motion_mode="animated",
         materials=materials_vp,
         anatomy_ref="anatomy.json",

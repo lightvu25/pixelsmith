@@ -56,6 +56,8 @@ def test_wheel_packaging_contents_and_exclusions(built_wheel: Path):
 
 
 def test_skill_zip_structure_references_and_exclusions(tmp_path: Path):
+    import zipfile
+
     mod = _load_release_mod()
     version = mod.read_project_version(ROOT)
     z1 = mod.build_skill_zip(ROOT, tmp_path / "run1", version)
@@ -70,6 +72,14 @@ def test_skill_zip_structure_references_and_exclusions(tmp_path: Path):
     assert "references/anatomy-and-layers.md" in info["referenced_files"]
     assert "references/visual-discipline.md" in info["referenced_files"]
     assert "references/visual-index.md" in info["referenced_files"]
+    assert info["slash_commands"] == list(mod.SLASH_COMMAND_SKILLS)
+    for cmd in mod.SLASH_COMMAND_SKILLS:
+        assert f"{cmd}/SKILL.md" in info["files"]
+    with zipfile.ZipFile(z1, "r") as zf:
+        install_txt = zf.read("pixelsmith/INSTALL.txt").decode("utf-8")
+    assert "ps-prepare" in install_txt
+    assert "Expand-Archive" in install_txt
+    assert "unzip" in install_txt
 
 
 def test_skill_zip_supports_visual_references_and_keeps_assets_forbidden(tmp_path: Path):
@@ -234,3 +244,312 @@ def test_build_wheel_ignores_stray_local_build_directory(tmp_path: Path, monkeyp
     isolated_mod = subprocess.run([sys.executable, "-S", "-c", "import build.__main__"], cwd=tmp_path)
     assert isolated_ns.returncode == 0
     assert isolated_mod.returncode != 0
+
+
+def _copy_all_skills(dst_repo: Path) -> Path:
+    import shutil
+
+    dst_skills = dst_repo / "skills"
+    shutil.copytree(ROOT / "skills", dst_skills)
+    return dst_skills
+
+
+def _write_custom_zip(dst: Path, entries: list[tuple[str, bytes, int | None]]) -> Path:
+    import zipfile
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for arcname, payload, ext_attr in entries:
+            zi = zipfile.ZipInfo(filename="placeholder", date_time=(2026, 1, 1, 0, 0, 0))
+            zi.filename = arcname
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = (0o100644 << 16) if ext_attr is None else ext_attr
+            zf.writestr(zi, payload)
+    return dst
+
+
+def _read_zip_entries(src: Path) -> list[tuple[str, bytes, int | None]]:
+    import zipfile
+
+    with zipfile.ZipFile(src, "r") as zf:
+        return [(info.filename, zf.read(info.filename), info.external_attr) for info in zf.infolist()]
+
+
+def test_signal2_detached_extract_and_crlf_determinism_all_skills(tmp_path: Path):
+    """All 8 skills build identically under LF/CRLF, cross-verify, and resolve detached from repo."""
+    import zipfile
+
+    mod = _load_release_mod()
+    version = mod.read_project_version(ROOT)
+
+    repo_lf = tmp_path / "repo_lf"
+    repo_crlf = tmp_path / "repo_crlf"
+    _copy_all_skills(repo_lf)
+    _copy_all_skills(repo_crlf)
+
+    for md in (repo_lf / "skills").rglob("*.md"):
+        md.write_bytes(md.read_bytes().replace(b"\r\n", b"\n"))
+    for md in (repo_crlf / "skills").rglob("*.md"):
+        md.write_bytes(md.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+
+    zip_lf = mod.build_skill_zip(repo_lf, tmp_path / "out_lf", version)
+    zip_crlf = mod.build_skill_zip(repo_crlf, tmp_path / "out_crlf", version)
+
+    assert zip_lf.read_bytes() == zip_crlf.read_bytes()
+    info_a = mod.verify_skill_zip(zip_lf, repo_crlf)
+    info_b = mod.verify_skill_zip(zip_crlf, repo_lf)
+    assert info_a["slash_commands"] == list(mod.SLASH_COMMAND_SKILLS)
+    assert info_b["slash_commands"] == list(mod.SLASH_COMMAND_SKILLS)
+
+    # Detached clean extract outside repo
+    extract_root = tmp_path / "detached_skills_root"
+    extract_root.mkdir()
+    with zipfile.ZipFile(zip_lf, "r") as zf:
+        zf.extractall(extract_root)
+
+    pixelsmith_root = (extract_root / "pixelsmith").resolve()
+    all_dirs = ["pixelsmith", *mod.SLASH_COMMAND_SKILLS]
+    discovered = sorted(p.name for p in extract_root.iterdir() if p.is_dir())
+    assert discovered == sorted(all_dirs)
+
+    for name in all_dirs:
+        skill_md = extract_root / name / "SKILL.md"
+        assert skill_md.is_file()
+        text = skill_md.read_text(encoding="utf-8")
+        fm = mod._parse_skill_frontmatter(text)
+        assert fm["name"] == name
+        assert fm["description"].strip()
+        if name != "pixelsmith":
+            assert len(text.splitlines()) <= mod.MAX_SLASH_SKILL_LINES
+            for link in mod._extract_cross_skill_links(text):
+                if link.startswith("../pixelsmith/"):
+                    target = (extract_root / name / link.split("#", 1)[0]).resolve()
+                    assert target.is_relative_to(pixelsmith_root)
+                    assert target.is_file()
+
+
+def test_skill_frontmatter_parser_scalars_and_errors():
+    mod = _load_release_mod()
+    fm_block = mod._parse_skill_frontmatter(
+        "---\nname: ps-demo\ndescription: >-\n  First line\n  second line\n---\nbody\n"
+    )
+    assert fm_block == {"name": "ps-demo", "description": "First line second line"}
+
+    fm_lit = mod._parse_skill_frontmatter(
+        '---\nname: "ps-demo"\ndescription: |\n  Line A\n  Line B\n---\n'
+    )
+    assert fm_lit == {"name": "ps-demo", "description": "Line A\nLine B"}
+
+    fm_single = mod._parse_skill_frontmatter(
+        "---\nname: 'ps-demo'\ndescription: 'It''s fine'\n---\n"
+    )
+    assert fm_single == {"name": "ps-demo", "description": "It's fine"}
+
+    for bad in (
+        "no frontmatter\n",
+        "---\nname: ps-demo\ndescription: missing close\n",
+        "---\nname: ps-demo\nname: dup\ndescription: ok\n---\n",
+        "---\nname: ps-demo\ndescription: 'bad 'quote''\n---\n",
+        '---\nname: ps-demo\ndescription: "bad "quote""\n---\n',
+        "---\nname: ps-demo\ndescription:   \n---\n",
+    ):
+        with pytest.raises(ValueError):
+            mod._parse_skill_frontmatter(bad)
+
+
+def test_slash_skill_negative_packaging_and_security(tmp_path: Path):
+    import shutil
+
+    mod = _load_release_mod()
+    version = mod.read_project_version(ROOT)
+
+    # 1. Forbidden leaf path (no trailing slash) and NUL byte rejection
+    with pytest.raises(ValueError, match="forbidden dev path 'assets'"):
+        mod._assert_no_forbidden_segments(["pixelsmith/assets"], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")
+    with pytest.raises(ValueError, match="unsafe archive path"):
+        mod._assert_no_forbidden_segments(["pixelsmith/SKILL.md\x00.txt"], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")
+
+    # 2. Partial 6/7 ps-* dirs fails build_skill_zip AND verify_skill_zip
+    repo_partial = tmp_path / "repo_partial"
+    _copy_all_skills(repo_partial)
+    shutil.rmtree(repo_partial / "skills" / "ps-export")
+    with pytest.raises(ValueError, match="missing slash-command skill"):
+        mod.build_skill_zip(repo_partial, tmp_path / "out_partial", version)
+
+    base_repo = tmp_path / "base_repo"
+    _copy_all_skills(base_repo)
+    base_zip = mod.build_skill_zip(base_repo, tmp_path / "out_base", version)
+    base_entries = _read_zip_entries(base_zip)
+
+    partial_zip = _write_custom_zip(
+        tmp_path / "partial.zip",
+        [e for e in base_entries if not e[0].startswith("ps-export/")],
+    )
+    with pytest.raises(ValueError, match="missing slash-command skills"):
+        mod.verify_skill_zip(partial_zip, base_repo)
+    with pytest.raises(ValueError, match="missing slash-command skills"):
+        mod.verify_skill_zip(base_zip, repo_partial)
+
+    # 3. Unknown skills/ps-unknown/SKILL.md fails build_skill_zip
+    repo_unknown = tmp_path / "repo_unknown"
+    _copy_all_skills(repo_unknown)
+    unk = repo_unknown / "skills" / "ps-unknown" / "SKILL.md"
+    unk.parent.mkdir(parents=True)
+    unk.write_text("---\nname: ps-unknown\ndescription: x\n---\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown slash-command skill"):
+        mod.build_skill_zip(repo_unknown, tmp_path / "out_unk", version)
+
+    # 4. Stray root dir extra_skill/SKILL.md or loose root file stray.txt fails verify_skill_zip
+    stray_dir_zip = _write_custom_zip(
+        tmp_path / "stray_dir.zip",
+        [*base_entries, ("extra_skill/SKILL.md", b"x", None)],
+    )
+    with pytest.raises(ValueError, match="unexpected top-level directory"):
+        mod.verify_skill_zip(stray_dir_zip, base_repo)
+
+    loose_root_zip = _write_custom_zip(
+        tmp_path / "loose_root.zip",
+        [*base_entries, ("stray.txt", b"x", None)],
+    )
+    with pytest.raises(ValueError, match="loose root file"):
+        mod.verify_skill_zip(loose_root_zip, base_repo)
+
+    # 5. Stray extra file inside skills/ps-prepare/extra.txt fails build_skill_zip and verify_skill_zip
+    repo_extra = tmp_path / "repo_extra"
+    _copy_all_skills(repo_extra)
+    (repo_extra / "skills" / "ps-prepare" / "extra.txt").write_text("nope", encoding="utf-8")
+    with pytest.raises(ValueError, match="unexpected extra entry"):
+        mod.build_skill_zip(repo_extra, tmp_path / "out_extra", version)
+    with pytest.raises(ValueError, match="unexpected extra entry"):
+        mod.verify_skill_zip(base_zip, repo_extra)
+
+    extra_in_zip = _write_custom_zip(
+        tmp_path / "extra_in_zip.zip",
+        [*base_entries, ("ps-prepare/extra.txt", b"nope", None)],
+    )
+    with pytest.raises(ValueError, match="expected strictly"):
+        mod.verify_skill_zip(extra_in_zip, base_repo)
+
+    # 6. Bad frontmatter (name mismatch, empty description) fails verify_skill_zip
+    repo_bad_name = tmp_path / "repo_bad_name"
+    _copy_all_skills(repo_bad_name)
+    (repo_bad_name / "skills" / "ps-prepare" / "SKILL.md").write_text(
+        "---\nname: ps-wrong\ndescription: valid desc\n---\n# wrong\n",
+        encoding="utf-8",
+    )
+    z_bad_name = mod.build_skill_zip(repo_bad_name, tmp_path / "out_bad_name", version)
+    with pytest.raises(ValueError, match="frontmatter name"):
+        mod.verify_skill_zip(z_bad_name, repo_bad_name)
+
+    repo_empty_desc = tmp_path / "repo_empty_desc"
+    _copy_all_skills(repo_empty_desc)
+    (repo_empty_desc / "skills" / "ps-prepare" / "SKILL.md").write_text(
+        "---\nname: ps-prepare\ndescription: ''\n---\n# empty\n",
+        encoding="utf-8",
+    )
+    z_empty_desc = mod.build_skill_zip(repo_empty_desc, tmp_path / "out_empty_desc", version)
+    with pytest.raises(ValueError, match="missing or empty required field 'description'"):
+        mod.verify_skill_zip(z_empty_desc, repo_empty_desc)
+
+    # 7. ps-prepare/SKILL.md > 65 lines fails verify_skill_zip
+    repo_long = tmp_path / "repo_long"
+    _copy_all_skills(repo_long)
+    long_lines = ["---", "name: ps-prepare", "description: too long", "---"] + ["line"] * 62
+    assert len(long_lines) == 66
+    (repo_long / "skills" / "ps-prepare" / "SKILL.md").write_text(
+        "\n".join(long_lines) + "\n", encoding="utf-8"
+    )
+    z_long = mod.build_skill_zip(repo_long, tmp_path / "out_long", version)
+    with pytest.raises(ValueError, match="exceeds 65 lines"):
+        mod.verify_skill_zip(z_long, repo_long)
+
+    # 8. Broken ../pixelsmith/references/missing.md fails verify_skill_zip
+    repo_broken_link = tmp_path / "repo_broken_link"
+    _copy_all_skills(repo_broken_link)
+    (repo_broken_link / "skills" / "ps-prepare" / "SKILL.md").write_text(
+        "---\nname: ps-prepare\ndescription: broken\n---\n[missing](../pixelsmith/references/missing.md)\n",
+        encoding="utf-8",
+    )
+    z_broken = mod.build_skill_zip(repo_broken_link, tmp_path / "out_broken", version)
+    with pytest.raises(ValueError, match="missing target"):
+        mod.verify_skill_zip(z_broken, repo_broken_link)
+
+    # 9. ../../escape.md traversal fails verify_skill_zip
+    repo_escape = tmp_path / "repo_escape"
+    _copy_all_skills(repo_escape)
+    (repo_escape / "skills" / "ps-prepare" / "SKILL.md").write_text(
+        "---\nname: ps-prepare\ndescription: escape\n---\n[esc](../../escape.md)\n",
+        encoding="utf-8",
+    )
+    z_escape = mod.build_skill_zip(repo_escape, tmp_path / "out_escape", version)
+    with pytest.raises(ValueError, match="escaping link"):
+        mod.verify_skill_zip(z_escape, repo_escape)
+
+    # 10. 0o120777 symlink ZIP entry fails verify_skill_zip
+    symlink_zip = _write_custom_zip(
+        tmp_path / "symlink.zip",
+        [*base_entries, ("ps-prepare/link", b"../pixelsmith/SKILL.md", 0o120777 << 16)],
+    )
+    with pytest.raises(ValueError, match="symlink entry"):
+        mod.verify_skill_zip(symlink_zip, base_repo)
+
+    # 11. C:/evil/SKILL.md and backslash ps-prepare\SKILL.md fail verify_skill_zip
+    drive_zip = _write_custom_zip(
+        tmp_path / "drive.zip",
+        [*base_entries, ("C:/evil/SKILL.md", b"x", None)],
+    )
+    with pytest.raises(ValueError, match="unsafe archive path"):
+        mod.verify_skill_zip(drive_zip, base_repo)
+
+    backslash_zip = _write_custom_zip(
+        tmp_path / "backslash.zip",
+        [*base_entries, (r"ps-prepare\SKILL.md", b"x", None)],
+    )
+    with pytest.raises(ValueError, match="unsafe archive path"):
+        mod.verify_skill_zip(backslash_zip, base_repo)
+
+    # 12. Duplicate ZIP member name fails verify_skill_zip
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        dup_zip = _write_custom_zip(
+            tmp_path / "dup.zip",
+            [*base_entries, ("ps-prepare/SKILL.md", b"dup", None)],
+        )
+    with pytest.raises(ValueError, match="duplicate member names"):
+        mod.verify_skill_zip(dup_zip, base_repo)
+
+    # 13. Tampered ps-prepare/SKILL.md bytes fail verify_skill_zip
+    tampered_entries = [
+        (name, (data + b"\ntampered\n") if name == "ps-prepare/SKILL.md" else data, attr)
+        for name, data, attr in base_entries
+    ]
+    tampered_zip = _write_custom_zip(tmp_path / "tampered.zip", tampered_entries)
+    with pytest.raises(ValueError, match="content mismatch for ps-prepare/SKILL.md"):
+        mod.verify_skill_zip(tampered_zip, base_repo)
+
+
+def test_collect_tree_entries_rejects_symlinks(tmp_path: Path, monkeypatch):
+    mod = _load_release_mod()
+    src = tmp_path / "skills" / "pixelsmith"
+    src.mkdir(parents=True)
+    target = src / "SKILL.md"
+    target.write_text("# skill\n", encoding="utf-8")
+
+    real_is_symlink = Path.is_symlink
+
+    def _fake_is_symlink(self: Path) -> bool:
+        if self == target:
+            return True
+        return real_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+    with pytest.raises(ValueError, match="refusing to package symlink"):
+        mod._collect_tree_entries(src, "pixelsmith")
+    with pytest.raises(ValueError, match="refusing to package symlink"):
+        mod.verify_skill_zip(tmp_path / "unused.zip", tmp_path)
+
+
+def test_assert_no_forbidden_segments_rejects_dot_and_double_slash():
+    mod = _load_release_mod()
+    for bad in ("pixelsmith/./SKILL.md", "pixelsmith//SKILL.md"):
+        with pytest.raises(ValueError, match="unsafe archive path"):
+            mod._assert_no_forbidden_segments([bad], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")

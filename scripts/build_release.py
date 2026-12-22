@@ -7,8 +7,10 @@ import ast
 import hashlib
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,16 @@ FORBIDDEN_WHEEL_SEGMENTS = FORBIDDEN_ARCHIVE_SEGMENTS | frozenset({"skills", "un
 FORBIDDEN_SKILL_SEGMENTS = FORBIDDEN_ARCHIVE_SEGMENTS | frozenset({"unity", "src"})
 SKIP_BASENAMES = frozenset({".DS_Store", "Thumbs.db"})
 TEXT_SKILL_SUFFIXES = frozenset({".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".hex", ".pgrid", ".patch"})
+SLASH_COMMAND_SKILLS = (
+    "ps-prepare",
+    "ps-draft",
+    "ps-build",
+    "ps-vfx",
+    "ps-comment",
+    "ps-review",
+    "ps-export",
+)
+MAX_SLASH_SKILL_LINES = 65
 CORE_RUNTIME_MODULES = (
     "pixelsmith",
     "pixelsmith.anatomy",
@@ -162,16 +174,208 @@ def _canonical_skill_bytes(path: Path) -> bytes:
 
 
 def _collect_tree_entries(src_root: Path, arc_prefix: str) -> list[tuple[str, bytes]]:
+    if src_root.is_symlink():
+        raise ValueError(f"refusing to package symlink: {src_root}")
     entries: list[tuple[str, bytes]] = []
-    for path in sorted(src_root.rglob("*")):
-        if not path.is_file():
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        dp = Path(dirpath)
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            dpath = dp / d
+            if dpath.is_symlink():
+                raise ValueError(f"refusing to package symlink: {dpath}")
+            if d == "__pycache__":
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            fpath = dp / fname
+            if fpath.is_symlink():
+                raise ValueError(f"refusing to package symlink: {fpath}")
+            if fname in SKIP_BASENAMES or not fpath.is_file():
+                continue
+            rel_parts = fpath.relative_to(src_root).parts
+            arcname = f"{arc_prefix}/{'/'.join(rel_parts)}"
+            entries.append((arcname, _canonical_skill_bytes(fpath)))
+    return sorted(entries, key=lambda item: item[0])
+
+
+def _parse_yaml_quoted(raw: str, quote: str) -> str:
+    if len(raw) < 2 or not raw.endswith(quote):
+        raise ValueError(f"unterminated quoted frontmatter scalar: {raw!r}")
+    inner = raw[1:-1]
+    out: list[str] = []
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote == "'":
+            if ch == "'":
+                if i + 1 < n and inner[i + 1] == "'":
+                    out.append("'")
+                    i += 2
+                    continue
+                raise ValueError(f"unescaped single quote in frontmatter scalar: {raw!r}")
+            out.append(ch)
+            i += 1
+        else:
+            if ch == "\\":
+                if i + 1 >= n:
+                    raise ValueError(f"dangling escape in frontmatter scalar: {raw!r}")
+                nxt = inner[i + 1]
+                out.append({"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}.get(nxt, nxt))
+                i += 2
+            elif ch == '"':
+                raise ValueError(f"unescaped double quote in frontmatter scalar: {raw!r}")
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def _parse_skill_frontmatter(text: str) -> dict[str, str]:
+    """Parse minimal YAML frontmatter for SKILL.md and require non-empty name/description."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("SKILL.md missing opening frontmatter delimiter '---'")
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        raise ValueError("SKILL.md missing closing frontmatter delimiter '---'")
+
+    data: dict[str, str] = {}
+    i = 1
+    while i < end_idx:
+        line = lines[i]
+        i += 1
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
-        rel_parts = path.relative_to(src_root).parts
-        if "__pycache__" in rel_parts or path.name in SKIP_BASENAMES:
+        if line[0].isspace():
+            raise ValueError(f"unexpected indented line in SKILL.md frontmatter: {line!r}")
+        m = re.match(r"^([A-Za-z0-9_-]+):(.*)$", line)
+        if not m:
+            raise ValueError(f"invalid SKILL.md frontmatter line: {line!r}")
+        key = m.group(1)
+        if key in data:
+            raise ValueError(f"duplicate frontmatter key: {key!r}")
+        raw_val = m.group(2).strip()
+        if raw_val in {">", ">-", "|", "|-"}:
+            block_lines: list[str] = []
+            while i < end_idx:
+                nxt = lines[i]
+                if not nxt.strip():
+                    block_lines.append("")
+                    i += 1
+                    continue
+                if nxt[0].isspace():
+                    block_lines.append(nxt)
+                    i += 1
+                    continue
+                break
+            non_empty = [bl for bl in block_lines if bl.strip()]
+            if non_empty:
+                indent = min(len(bl) - len(bl.lstrip(" \t")) for bl in non_empty)
+                stripped = [bl[indent:] if bl.strip() else "" for bl in block_lines]
+            else:
+                stripped = []
+            if raw_val.startswith(">"):
+                val = " ".join(s.strip() for s in stripped if s.strip())
+            else:
+                val = "\n".join(stripped).strip()
+            data[key] = val
+        elif raw_val.startswith("'") or raw_val.startswith('"'):
+            data[key] = _parse_yaml_quoted(raw_val, raw_val[0])
+        else:
+            data[key] = raw_val
+
+    for req_key in ("name", "description"):
+        if not data.get(req_key, "").strip():
+            raise ValueError(f"SKILL.md frontmatter missing or empty required field {req_key!r}")
+    return data
+
+
+def _extract_cross_skill_links(text: str) -> list[str]:
+    """Extract markdown link targets and suspicious backticked relative/local paths."""
+    links: list[str] = []
+    seen: set[str] = set()
+
+    def _add(target: str) -> None:
+        cleaned = target.strip().strip("<>")
+        if not cleaned or cleaned.startswith("#"):
+            return
+        lower = cleaned.lower()
+        if lower.startswith(("http://", "https://", "mailto:")):
+            return
+        if cleaned not in seen:
+            seen.add(cleaned)
+            links.append(cleaned)
+
+    for m in re.finditer(r"\[[^\]]*\]\(([^)\r\n]+)\)", text):
+        _add(m.group(1))
+
+    for m in re.finditer(r"`([^`\r\n]+)`", text):
+        span = m.group(1).strip()
+        if not span or re.fullmatch(r"/ps-[a-z]+", span):
             continue
-        arcname = f"{arc_prefix}/{'/'.join(rel_parts)}"
-        entries.append((arcname, _canonical_skill_bytes(path)))
-    return entries
+        lower = span.lower()
+        if lower.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        if (
+            "../" in span
+            or "..\\" in span
+            or lower.startswith("file:")
+            or re.match(r"^[A-Za-z]:[\\/]", span)
+        ):
+            _add(span)
+
+    return links
+
+
+def _inspect_slash_skill_dir(cmd_dir: Path, cmd: str) -> Path:
+    """Validate a single skills/ps-* directory has only SKILL.md (no symlinks or stray extras)."""
+    if cmd_dir.is_symlink():
+        raise ValueError(f"refusing to package symlink: {cmd_dir}")
+    if not cmd_dir.is_dir():
+        raise ValueError(f"missing slash-command skill directory: {cmd_dir}")
+    skill_md: Path | None = None
+    for child in sorted(cmd_dir.iterdir()):
+        if child.is_symlink():
+            raise ValueError(f"refusing to package symlink: {child}")
+        if child.name in SKIP_BASENAMES:
+            continue
+        if child.name == "SKILL.md" and child.is_file():
+            skill_md = child
+            continue
+        raise ValueError(f"unexpected extra entry in slash skill {cmd!r}: {child}")
+    if skill_md is None:
+        raise ValueError(f"missing slash-command skill entrypoint: {cmd_dir / 'SKILL.md'}")
+    return skill_md
+
+
+def _validate_cross_skill_link(cmd: str, link: str, names_set: set[str]) -> tuple[str, str, str]:
+    """Validate a cross-skill link target syntax and presence inside the ZIP."""
+    if "\\" in link:
+        raise ValueError(f"{cmd}/SKILL.md contains backslash link: {link!r}")
+    if link.lower().startswith("file:"):
+        raise ValueError(f"{cmd}/SKILL.md contains forbidden file: link: {link!r}")
+    if re.match(r"^[A-Za-z]:", link):
+        raise ValueError(f"{cmd}/SKILL.md contains drive-letter link: {link!r}")
+    if link.startswith("/"):
+        raise ValueError(f"{cmd}/SKILL.md contains absolute link: {link!r}")
+    target_rel = link.split("#", 1)[0].split("?", 1)[0]
+    if not target_rel:
+        raise ValueError(f"{cmd}/SKILL.md contains empty link target: {link!r}")
+    if ".." in target_rel.split("/") and not target_rel.startswith("../pixelsmith/"):
+        raise ValueError(f"{cmd}/SKILL.md contains escaping link: {link!r}")
+    norm = posixpath.normpath(f"{cmd}/{target_rel}")
+    if target_rel.startswith("../pixelsmith/") and not norm.startswith("pixelsmith/"):
+        raise ValueError(f"{cmd}/SKILL.md contains escaping link: {link!r}")
+    if norm not in names_set:
+        raise ValueError(f"{cmd}/SKILL.md references missing target {norm!r} (from {link!r})")
+    return (cmd, target_rel, norm)
 
 
 def build_wheel(
@@ -216,15 +420,43 @@ def build_wheel(
 
 
 def build_skill_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
-    """Package skills/pixelsmith/ plus concise standalone INSTALL.txt."""
-    skill_dir = repo_root / "skills" / "pixelsmith"
+    """Package skills/pixelsmith/, optional all-or-none sibling /ps-* skills, and INSTALL.txt."""
+    skills_dir = repo_root / "skills"
+    skill_dir = skills_dir / "pixelsmith"
     if not (skill_dir / "SKILL.md").is_file():
         raise FileNotFoundError(f"missing skill entrypoint: {skill_dir / 'SKILL.md'}")
 
     entries = _collect_tree_entries(skill_dir, "pixelsmith")
+
+    ps_entries = sorted(p for p in skills_dir.iterdir() if p.name.startswith("ps-"))
+    if ps_entries:
+        for entry in ps_entries:
+            if entry.name not in SLASH_COMMAND_SKILLS:
+                raise ValueError(f"unknown slash-command skill directory: {entry.name!r}")
+            if entry.is_symlink():
+                raise ValueError(f"refusing to package symlink: {entry}")
+        for cmd in SLASH_COMMAND_SKILLS:
+            skill_md = _inspect_slash_skill_dir(skills_dir / cmd, cmd)
+            entries.append((f"{cmd}/SKILL.md", _canonical_skill_bytes(skill_md)))
+
+    zip_name = skill_zip_filename(version)
+    if ps_entries:
+        sibling_list = ", ".join(SLASH_COMMAND_SKILLS)
+        install_step_2 = (
+            "2. Extract this ZIP ONCE into your agent's skills directory. Extracting installs\n"
+            "   pixelsmith/ and all 7 sibling /ps-* slash-command skill folders side by side:\n"
+            f"   {sibling_list}\n"
+            "   Keep all sibling folders together in the same <skills-root>/ directory so\n"
+            "   relative ../pixelsmith/ links resolve correctly.\n\n"
+        )
+    else:
+        install_step_2 = (
+            "2. Install this skill into your agent's skills directory so it resolves as\n"
+            "   <skills-root>/pixelsmith/SKILL.md and <skills-root>/pixelsmith/references/:\n\n"
+        )
     install_txt = (
-        f"Pixelsmith AI Agent Skill (v{version})\n"
-        "=====================================\n\n"
+        f"Pixelsmith AI Agent Skill Pack (v{version})\n"
+        "==========================================\n\n"
         "IMPORTANT: The pixelsmith Python CLI is NOT bundled in this ZIP.\n"
         "You must install the Python CLI separately before the agent can execute\n"
         "pixelsmith commands.\n\n"
@@ -232,13 +464,16 @@ def build_skill_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
         f"     pip install {wheel_filename(version)}\n"
         "   Verify:\n"
         "     pixelsmith --version\n\n"
-        "2. Install this skill into your agent's skills directory so it resolves as\n"
-        "   <skills-root>/pixelsmith/SKILL.md and <skills-root>/pixelsmith/references/:\n"
-        "     - Claude Code: unzip into ~/.claude/skills/\n"
-        "     - Gemini / Antigravity / project-local: unzip into .agent/skills/\n"
+        f"{install_step_2}"
+        "   POSIX / macOS:\n"
+        f"     unzip -o {zip_name} -d ~/.claude/skills\n"
+        f"     unzip -o {zip_name} -d .agent/skills\n\n"
+        "   Windows PowerShell:\n"
+        f"     Expand-Archive -Path {zip_name} -DestinationPath \"$HOME\\.claude\\skills\" -Force\n"
+        f"     Expand-Archive -Path {zip_name} -DestinationPath \".agent\\skills\" -Force\n"
     ).encode("utf-8")
     entries.append(("pixelsmith/INSTALL.txt", install_txt))
-    return _write_deterministic_zip(out_dir / skill_zip_filename(version), entries)
+    return _write_deterministic_zip(out_dir / zip_name, entries)
 
 
 def write_checksums(out_dir: Path, artifacts: list[Path]) -> Path:
@@ -254,11 +489,20 @@ def write_checksums(out_dir: Path, artifacts: list[Path]) -> Path:
 
 def _assert_no_forbidden_segments(names: list[str], forbidden: frozenset[str], label: str) -> None:
     for name in names:
-        pure = Path(name)
-        if name.startswith("/") or name.startswith("\\") or ".." in pure.parts:
+        if (
+            not name
+            or "\x00" in name
+            or name.startswith("/")
+            or name.startswith("\\")
+            or "\\" in name
+            or re.match(r"^[A-Za-z]:", name)
+        ):
             raise ValueError(f"{label} contains unsafe archive path: {name!r}")
-        for seg in pure.parts[:-1] if not name.endswith("/") else pure.parts:
-            if seg.lower() in forbidden:
+        parts = name.split("/")
+        if ".." in parts or "." in parts or any(seg == "" for seg in parts[:-1]):
+            raise ValueError(f"{label} contains unsafe archive path: {name!r}")
+        for seg in parts:
+            if seg and seg.lower() in forbidden:
                 raise ValueError(f"{label} contains forbidden dev path {seg!r}: {name!r}")
 
 
@@ -460,51 +704,124 @@ def verify_wheel_in_clean_venv(wheel_path: Path, version: str) -> dict:
 
 
 def verify_skill_zip(zip_path: Path, repo_root: Path) -> dict:
-    """Verify Skill ZIP contents, SKILL.md references, exclusions, and extraction layout."""
-    skill_src = repo_root / "skills" / "pixelsmith"
-    expected_rel = sorted(
-        p.relative_to(skill_src).as_posix()
-        for p in skill_src.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.name not in SKIP_BASENAMES
-    )
+    """Verify Skill ZIP contents, SKILL.md references, sibling /ps-* skills, exclusions, and extraction layout."""
+    skills_dir = repo_root / "skills"
+    skill_src = skills_dir / "pixelsmith"
+    expected_entries = _collect_tree_entries(skill_src, "pixelsmith")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
-        names = sorted(zf.namelist())
-        _assert_no_forbidden_segments(names, FORBIDDEN_SKILL_SEGMENTS, zip_path.name)
-        for name in names:
-            if not name.startswith("pixelsmith/"):
-                raise ValueError(f"{zip_path.name} entry must reside under pixelsmith/: {name!r}")
+        infos = zf.infolist()
+        orig_names = [info.orig_filename for info in infos]
+        raw_names = zf.namelist()
+        _assert_no_forbidden_segments(orig_names, FORBIDDEN_SKILL_SEGMENTS, zip_path.name)
+        if len(raw_names) != len(set(raw_names)) or len(orig_names) != len(set(orig_names)):
+            raise ValueError(f"{zip_path.name} contains duplicate member names")
+        for info in infos:
+            if info.is_dir():
+                raise ValueError(f"{zip_path.name} contains directory entry: {info.filename!r}")
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"{zip_path.name} contains symlink entry: {info.filename!r}")
 
-        for rel in expected_rel:
-            arcname = f"pixelsmith/{rel}"
-            if arcname not in names:
+        names = sorted(raw_names)
+        names_set = set(names)
+        _assert_no_forbidden_segments(names, FORBIDDEN_SKILL_SEGMENTS, zip_path.name)
+
+        allowed_roots = {"pixelsmith", *SLASH_COMMAND_SKILLS}
+        for name in names:
+            if "/" not in name:
+                raise ValueError(f"{zip_path.name} contains loose root file: {name!r}")
+            top = name.split("/", 1)[0]
+            if top not in allowed_roots:
+                raise ValueError(f"{zip_path.name} contains unexpected top-level directory {top!r}: {name!r}")
+
+        for arcname, expected_bytes in expected_entries:
+            if arcname not in names_set:
                 raise ValueError(f"{zip_path.name} missing {arcname}")
-            if zf.read(arcname) != _canonical_skill_bytes(skill_src / rel):
+            if zf.read(arcname) != expected_bytes:
                 raise ValueError(f"{zip_path.name} content mismatch for {arcname}")
 
-        if "pixelsmith/INSTALL.txt" not in names:
+        if "pixelsmith/INSTALL.txt" not in names_set:
             raise ValueError(f"{zip_path.name} missing pixelsmith/INSTALL.txt")
 
         skill_md = zf.read("pixelsmith/SKILL.md").decode("utf-8")
         install_txt = zf.read("pixelsmith/INSTALL.txt").decode("utf-8")
         refs = sorted(set(re.findall(r"references/[\w.\-]+", skill_md)))
         for ref in refs:
-            if f"pixelsmith/{ref}" not in names:
+            if f"pixelsmith/{ref}" not in names_set:
                 raise ValueError(f"{zip_path.name} missing SKILL.md reference: {ref}")
 
         if "not bundled" not in install_txt.lower() or "pixelsmith --version" not in install_txt:
             raise ValueError("pixelsmith/INSTALL.txt missing separate CLI install instructions")
 
+        src_ps = sorted(p for p in skills_dir.iterdir() if p.name.startswith("ps-"))
+        zip_ps_roots = sorted({n.split("/", 1)[0] for n in names if n.split("/", 1)[0].startswith("ps-")})
+
+        verified_slash: list[str] = []
+        cross_links: list[tuple[str, str, str]] = []
+        if src_ps or zip_ps_roots:
+            for entry in src_ps:
+                if entry.name not in SLASH_COMMAND_SKILLS:
+                    raise ValueError(f"unknown slash-command skill directory: {entry.name!r}")
+                if entry.is_symlink():
+                    raise ValueError(f"refusing to verify symlink: {entry}")
+            src_ps_names = {p.name for p in src_ps}
+            missing_src = set(SLASH_COMMAND_SKILLS) - src_ps_names
+            if missing_src:
+                raise ValueError(f"source skills/ missing slash-command skills: {sorted(missing_src)}")
+            missing_zip = set(SLASH_COMMAND_SKILLS) - set(zip_ps_roots)
+            if missing_zip:
+                raise ValueError(f"{zip_path.name} missing slash-command skills: {sorted(missing_zip)}")
+
+            for cmd in SLASH_COMMAND_SKILLS:
+                src_md = _inspect_slash_skill_dir(skills_dir / cmd, cmd)
+                cmd_entries = [n for n in names if n.startswith(f"{cmd}/")]
+                expected_entry = f"{cmd}/SKILL.md"
+                if cmd_entries != [expected_entry]:
+                    raise ValueError(
+                        f"{zip_path.name} expected strictly [{expected_entry!r}] under {cmd}/, got {cmd_entries!r}"
+                    )
+                zip_bytes = zf.read(expected_entry)
+                if zip_bytes != _canonical_skill_bytes(src_md):
+                    raise ValueError(f"{zip_path.name} content mismatch for {expected_entry}")
+                text = zip_bytes.decode("utf-8")
+                line_count = len(text.splitlines())
+                if line_count > MAX_SLASH_SKILL_LINES:
+                    raise ValueError(
+                        f"{expected_entry} exceeds {MAX_SLASH_SKILL_LINES} lines ({line_count})"
+                    )
+                fm = _parse_skill_frontmatter(text)
+                if fm["name"] != cmd:
+                    raise ValueError(
+                        f"{expected_entry} frontmatter name {fm['name']!r} != {cmd!r}"
+                    )
+                for link in _extract_cross_skill_links(text):
+                    cross_links.append(_validate_cross_skill_link(cmd, link, names_set))
+                verified_slash.append(cmd)
+
         with tempfile.TemporaryDirectory(prefix="pixelsmith-skill-verify-") as tmp:
             zf.extractall(tmp)
-            extracted = Path(tmp) / "pixelsmith"
+            tmp_root = Path(tmp).resolve()
+            extracted = tmp_root / "pixelsmith"
             if not (extracted / "SKILL.md").is_file():
                 raise ValueError("extracted skill missing pixelsmith/SKILL.md")
             for ref in refs:
                 if not (extracted / ref).is_file():
                     raise ValueError(f"extracted skill missing {ref}")
+            for cmd in verified_slash:
+                if not (tmp_root / cmd / "SKILL.md").is_file():
+                    raise ValueError(f"extracted skill missing {cmd}/SKILL.md")
+            for cmd, target_rel, _norm in cross_links:
+                resolved = (tmp_root / cmd / target_rel).resolve()
+                if target_rel.startswith("../pixelsmith/") and not resolved.is_relative_to(extracted):
+                    raise ValueError(
+                        f"extracted link escapes pixelsmith/: {cmd}/SKILL.md -> {target_rel!r}"
+                    )
+                if not resolved.is_file():
+                    raise ValueError(
+                        f"extracted link target missing: {cmd}/SKILL.md -> {target_rel!r}"
+                    )
 
-    return {"files": names, "referenced_files": refs}
+    return {"files": names, "referenced_files": refs, "slash_commands": verified_slash}
 
 
 def verify_checksums(out_dir: Path, expected_artifacts: list[str] | None = None) -> dict[str, str]:

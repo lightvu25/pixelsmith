@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import bmesh
 import bpy
 from bpy_extras.object_utils import world_to_camera_view
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Matrix, Quaternion, Vector
 
 UNIT = 1.0 / 16.0  # 16 rig pixels == 1.0 Blender unit
 
@@ -231,16 +231,21 @@ def _make_diffuse_material(
     light_dir_b: Tuple[float, float, float],
     *,
     surface_detail: bool = True,
-    cel_bands: int = 4,
+    cel_bands: Optional[int] = None,
     detail_scale: float = 1.0,
     shade_bias: float = 0.0,
     detail_preset: str = "armored",
+    joint_shading: str = "seamless",
+    use_uv_coords: bool = False,
 ) -> Any:
-    """Build pure Emission stepped-ramp shader with Object-coordinate procedural surface detail.
+    """Build pure Emission stepped-ramp shader with non-swimming procedural surface detail.
 
     Rendered under `view_transform = "Raw"` so ramp RGB stops land directly on palette sRGB values
-    with zero AgX/Filmic tone-curve distortion. Object coordinates lock detail rigidly onto each
-    part mesh for zero screen-space shimmer across frames.
+    with zero AgX/Filmic tone-curve distortion. Under `"seamless"`, removes `TexBrick` and joint
+    cuffs in favor of directional `dot(Normal, light_dir)` + clamped anisotropic 3D `ShaderNodeTexNoise`
+    locked to cylindrical limb `UV` (`use_uv_coords=True`) or rigid `Object` coords (`torso`/`head`)
+    plus a subtle lit-side-only `LayerWeight` (`Fresnel`) rim, honoring explicit `cel_bands`
+    strictly even when `surface_detail=True`. Under `"articulated"`, preserves the legacy shader.
     """
     mat = bpy.data.materials.new(name=f"__pixelsmith_diff_{mat_name}__")
     nt = _ensure_material_nodes(mat)
@@ -259,105 +264,182 @@ def _make_diffuse_material(
     dot.inputs[1].default_value = (lx, ly, lz)
     nt.links.new(geom.outputs["Normal"], dot.inputs[0])
 
+    is_articulated = joint_shading == "articulated"
     mr = nt.nodes.new("ShaderNodeMapRange")
     mr.clamp = True
     mr.inputs["From Min"].default_value = -1.0
     mr.inputs["From Max"].default_value = 1.0
-    mr.inputs["To Min"].default_value = max(0.02, min(0.45, 0.12 + shade_bias))
-    mr.inputs["To Max"].default_value = max(0.58, min(0.98, 0.90 + shade_bias))
+    mr.inputs["To Min"].default_value = max(0.02, min(0.45, (0.12 if is_articulated else 0.06) + shade_bias))
+    mr.inputs["To Max"].default_value = max(0.58, min(0.98, (0.90 if is_articulated else 0.95) + shade_bias))
     nt.links.new(dot.outputs["Value"], mr.inputs["Value"])
 
-    shade_socket = mr.outputs["Result"]
+    base_shade_socket = mr.outputs["Result"]
+    shade_socket = base_shade_socket
 
     if surface_detail and detail_preset != "none":
         tc = nt.nodes.new("ShaderNodeTexCoord")
+        if is_articulated:
+            # Legacy articulated mode: orthogonal Brick armor plates + horizontal Wave + Fresnel rim
+            mapping = nt.nodes.new("ShaderNodeMapping")
+            mapping.vector_type = "POINT"
+            mapping.inputs["Rotation"].default_value = (math.radians(90.0), 0.0, 0.0)
+            nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
 
-        # Orthogonal alignment: Brick 2D (X, Y) maps strictly to camera-facing (X, Z) — ZERO diagonal stripes!
-        mapping = nt.nodes.new("ShaderNodeMapping")
-        mapping.vector_type = "POINT"
-        mapping.inputs["Rotation"].default_value = (math.radians(90.0), 0.0, 0.0)
-        nt.links.new(tc.outputs["Object"], mapping.inputs["Vector"])
+            brick = nt.nodes.new("ShaderNodeTexBrick")
+            brick.offset = 0.5
+            brick.squash = 1.0
+            brick.inputs["Color1"].default_value = (0.62, 0.62, 0.62, 1.0)
+            brick.inputs["Color2"].default_value = (0.42, 0.42, 0.42, 1.0)
+            brick.inputs["Mortar"].default_value = (0.14, 0.14, 0.14, 1.0)
+            brick.inputs["Scale"].default_value = 1.15 * detail_scale
+            brick.inputs["Mortar Size"].default_value = 0.052
+            brick.inputs["Mortar Smooth"].default_value = 0.0
+            brick.inputs["Bias"].default_value = 0.0
+            brick.inputs["Brick Width"].default_value = 1.05
+            brick.inputs["Row Height"].default_value = 0.72
+            nt.links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
 
-        # Layer 1: Broad architectural armor plate panels (2-3 sleek cuirass/helm plates, zero masonry clutter)
-        brick = nt.nodes.new("ShaderNodeTexBrick")
-        brick.offset = 0.5
-        brick.squash = 1.0
-        brick.inputs["Color1"].default_value = (0.62, 0.62, 0.62, 1.0)
-        brick.inputs["Color2"].default_value = (0.42, 0.42, 0.42, 1.0)
-        brick.inputs["Mortar"].default_value = (0.14, 0.14, 0.14, 1.0)
-        brick.inputs["Scale"].default_value = 1.15 * detail_scale
-        brick.inputs["Mortar Size"].default_value = 0.052
-        brick.inputs["Mortar Smooth"].default_value = 0.0
-        brick.inputs["Bias"].default_value = 0.0
-        brick.inputs["Brick Width"].default_value = 1.05
-        brick.inputs["Row Height"].default_value = 0.72
-        nt.links.new(mapping.outputs["Vector"], brick.inputs["Vector"])
+            brick_bw = nt.nodes.new("ShaderNodeRGBToBW")
+            nt.links.new(brick.outputs["Color"], brick_bw.inputs["Color"])
+            brick_ctr = nt.nodes.new("ShaderNodeMath")
+            brick_ctr.operation = "SUBTRACT"
+            brick_ctr.inputs[1].default_value = 0.5
+            nt.links.new(brick_bw.outputs["Val"], brick_ctr.inputs[0])
+            brick_wt = nt.nodes.new("ShaderNodeMath")
+            brick_wt.operation = "MULTIPLY"
+            is_limb_mat = mat_name.startswith(("hand_", "foot_", "fore_", "hind_", "pseudopod_"))
+            base_brick_wt = 0.26 if detail_preset != "slime_translucent" else 0.14
+            brick_wt.inputs[1].default_value = base_brick_wt * (0.75 if is_limb_mat else 1.0)
+            nt.links.new(brick_ctr.outputs["Value"], brick_wt.inputs[0])
 
-        brick_bw = nt.nodes.new("ShaderNodeRGBToBW")
-        nt.links.new(brick.outputs["Color"], brick_bw.inputs["Color"])
-        brick_ctr = nt.nodes.new("ShaderNodeMath")
-        brick_ctr.operation = "SUBTRACT"
-        brick_ctr.inputs[1].default_value = 0.5
-        nt.links.new(brick_bw.outputs["Val"], brick_ctr.inputs[0])
-        brick_wt = nt.nodes.new("ShaderNodeMath")
-        brick_wt.operation = "MULTIPLY"
-        is_limb_mat = mat_name.startswith(("hand_", "foot_", "fore_", "hind_", "pseudopod_"))
-        base_brick_wt = 0.26 if detail_preset != "slime_translucent" else 0.14
-        brick_wt.inputs[1].default_value = base_brick_wt * (0.75 if is_limb_mat else 1.0)
-        nt.links.new(brick_ctr.outputs["Value"], brick_wt.inputs[0])
+            wave = nt.nodes.new("ShaderNodeTexWave")
+            wave.wave_type = "BANDS"
+            wave.bands_direction = "Z"
+            wave.wave_profile = "SIN"
+            wave.inputs["Scale"].default_value = 0.85 * detail_scale
+            wave.inputs["Distortion"].default_value = 0.0
+            wave.inputs["Detail"].default_value = 0.0
+            nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
 
-        # Layer 2: Broad horizontal chest/belt/greave tonal separation along Object Z
-        wave = nt.nodes.new("ShaderNodeTexWave")
-        wave.wave_type = "BANDS"
-        wave.bands_direction = "Z"
-        wave.wave_profile = "SIN"
-        wave.inputs["Scale"].default_value = 0.85 * detail_scale
-        wave.inputs["Distortion"].default_value = 0.0
-        wave.inputs["Detail"].default_value = 0.0
-        nt.links.new(tc.outputs["Object"], wave.inputs["Vector"])
+            wave_ctr = nt.nodes.new("ShaderNodeMath")
+            wave_ctr.operation = "SUBTRACT"
+            wave_ctr.inputs[1].default_value = 0.5
+            nt.links.new(_socket(wave.outputs, "Factor", "Fac"), wave_ctr.inputs[0])
+            wave_wt = nt.nodes.new("ShaderNodeMath")
+            wave_wt.operation = "MULTIPLY"
+            base_wave_wt = 0.20 if detail_preset != "slime_translucent" else 0.14
+            wave_wt.inputs[1].default_value = base_wave_wt * (0.75 if is_limb_mat else 1.0)
+            nt.links.new(wave_ctr.outputs["Value"], wave_wt.inputs[0])
 
-        wave_ctr = nt.nodes.new("ShaderNodeMath")
-        wave_ctr.operation = "SUBTRACT"
-        wave_ctr.inputs[1].default_value = 0.5
-        nt.links.new(_socket(wave.outputs, "Factor", "Fac"), wave_ctr.inputs[0])
-        wave_wt = nt.nodes.new("ShaderNodeMath")
-        wave_wt.operation = "MULTIPLY"
-        base_wave_wt = 0.20 if detail_preset != "slime_translucent" else 0.14
-        wave_wt.inputs[1].default_value = base_wave_wt * (0.75 if is_limb_mat else 1.0)
-        nt.links.new(wave_ctr.outputs["Value"], wave_wt.inputs[0])
+            lw = nt.nodes.new("ShaderNodeLayerWeight")
+            lw.inputs["Blend"].default_value = 0.28
+            rim_wt = nt.nodes.new("ShaderNodeMath")
+            rim_wt.operation = "MULTIPLY"
+            rim_wt.inputs[1].default_value = 0.12
+            nt.links.new(lw.outputs["Fresnel"], rim_wt.inputs[0])
 
-        # Layer 3: Crisp silhouette rim highlight accent
-        lw = nt.nodes.new("ShaderNodeLayerWeight")
-        lw.inputs["Blend"].default_value = 0.28
-        rim_wt = nt.nodes.new("ShaderNodeMath")
-        rim_wt.operation = "MULTIPLY"
-        rim_wt.inputs[1].default_value = 0.12
-        nt.links.new(lw.outputs["Fresnel"], rim_wt.inputs[0])
+            add1 = nt.nodes.new("ShaderNodeMath")
+            add1.operation = "ADD"
+            nt.links.new(shade_socket, add1.inputs[0])
+            nt.links.new(brick_wt.outputs["Value"], add1.inputs[1])
 
-        # Combine directional form lighting + architectural plate bevels + trim bands + rim
-        add1 = nt.nodes.new("ShaderNodeMath")
-        add1.operation = "ADD"
-        nt.links.new(shade_socket, add1.inputs[0])
-        nt.links.new(brick_wt.outputs["Value"], add1.inputs[1])
+            add2 = nt.nodes.new("ShaderNodeMath")
+            add2.operation = "ADD"
+            nt.links.new(add1.outputs["Value"], add2.inputs[0])
+            nt.links.new(wave_wt.outputs["Value"], add2.inputs[1])
 
-        add2 = nt.nodes.new("ShaderNodeMath")
-        add2.operation = "ADD"
-        nt.links.new(add1.outputs["Value"], add2.inputs[0])
-        nt.links.new(wave_wt.outputs["Value"], add2.inputs[1])
+            add3 = nt.nodes.new("ShaderNodeMath")
+            add3.operation = "ADD"
+            add3.use_clamp = True
+            nt.links.new(add2.outputs["Value"], add3.inputs[0])
+            nt.links.new(rim_wt.outputs["Value"], add3.inputs[1])
 
-        add3 = nt.nodes.new("ShaderNodeMath")
-        add3.operation = "ADD"
-        add3.use_clamp = True
-        nt.links.new(add2.outputs["Value"], add3.inputs[0])
-        nt.links.new(rim_wt.outputs["Value"], add3.inputs[1])
+            shade_socket = add3.outputs["Value"]
+        else:
+            # Seamless organic modulation (T2_wide): clamped anisotropic 3D noise so macro
+            # directional light (dot(N, L)) always dominates, plus subtle lit-side-only rim lift.
+            noise = nt.nodes.new("ShaderNodeTexNoise")
+            noise.noise_dimensions = "3D"
+            noise.inputs["Detail"].default_value = 1.5
+            noise.inputs["Roughness"].default_value = 0.47
+            if use_uv_coords:
+                sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+                nt.links.new(tc.outputs["UV"], sep.inputs["Vector"])
+                mul_2pi = nt.nodes.new("ShaderNodeMath")
+                mul_2pi.operation = "MULTIPLY"
+                mul_2pi.inputs[1].default_value = 2.0 * math.pi
+                nt.links.new(sep.outputs["X"], mul_2pi.inputs[0])
+                cos_u = nt.nodes.new("ShaderNodeMath")
+                cos_u.operation = "COSINE"
+                nt.links.new(mul_2pi.outputs["Value"], cos_u.inputs[0])
+                sin_u = nt.nodes.new("ShaderNodeMath")
+                sin_u.operation = "SINE"
+                nt.links.new(mul_2pi.outputs["Value"], sin_u.inputs[0])
+                mul_v = nt.nodes.new("ShaderNodeMath")
+                mul_v.operation = "MULTIPLY"
+                mul_v.inputs[1].default_value = 3.2
+                nt.links.new(sep.outputs["Y"], mul_v.inputs[0])
+                comb = nt.nodes.new("ShaderNodeCombineXYZ")
+                nt.links.new(cos_u.outputs["Value"], comb.inputs["X"])
+                nt.links.new(sin_u.outputs["Value"], comb.inputs["Y"])
+                nt.links.new(mul_v.outputs["Value"], comb.inputs["Z"])
+                noise.inputs["Scale"].default_value = 6.5 * detail_scale
+                nt.links.new(comb.outputs["Vector"], noise.inputs["Vector"])
+                base_amp = 0.23
+            else:
+                mp = nt.nodes.new("ShaderNodeMapping")
+                mp.vector_type = "POINT"
+                mp.inputs["Scale"].default_value = (0.68, 0.68, 2.4)
+                nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+                noise.inputs["Scale"].default_value = 7.5 * detail_scale
+                nt.links.new(mp.outputs["Vector"], noise.inputs["Vector"])
+                base_amp = 0.19
+            amp = base_amp * (0.55 if detail_preset == "slime_translucent" else 1.0)
 
-        shade_socket = add3.outputs["Value"]
+            mr_n = nt.nodes.new("ShaderNodeMapRange")
+            mr_n.clamp = True
+            mr_n.inputs["From Min"].default_value = 0.28
+            mr_n.inputs["From Max"].default_value = 0.72
+            mr_n.inputs["To Min"].default_value = -amp
+            mr_n.inputs["To Max"].default_value = amp
+            nt.links.new(_socket(noise.outputs, "Factor", "Fac"), mr_n.inputs["Value"])
+
+            add_n = nt.nodes.new("ShaderNodeMath")
+            add_n.operation = "ADD"
+            add_n.use_clamp = True
+            nt.links.new(base_shade_socket, add_n.inputs[0])
+            nt.links.new(mr_n.outputs["Result"], add_n.inputs[1])
+
+            lw = nt.nodes.new("ShaderNodeLayerWeight")
+            lw.inputs["Blend"].default_value = 0.25
+            rim_wt = nt.nodes.new("ShaderNodeMath")
+            rim_wt.operation = "MULTIPLY"
+            rim_wt.inputs[1].default_value = 0.06
+            nt.links.new(lw.outputs["Fresnel"], rim_wt.inputs[0])
+            rim_lit = nt.nodes.new("ShaderNodeMath")
+            rim_lit.operation = "MULTIPLY"
+            nt.links.new(rim_wt.outputs["Value"], rim_lit.inputs[0])
+            nt.links.new(base_shade_socket, rim_lit.inputs[1])
+
+            add_r = nt.nodes.new("ShaderNodeMath")
+            add_r.operation = "ADD"
+            add_r.use_clamp = True
+            nt.links.new(add_n.outputs["Value"], add_r.inputs[0])
+            nt.links.new(rim_lit.outputs["Value"], add_r.inputs[1])
+            shade_socket = add_r.outputs["Value"]
 
     # Stepped CONSTANT ColorRamp locked to palette ramp RGBs
     stops_rgb = [tuple(int(c) for c in col) for col in ramp_rgb]
     if not stops_rgb:
         stops_rgb = [(40, 40, 60), (110, 120, 140), (190, 200, 215), (244, 244, 244)]
-    if not surface_detail and cel_bands >= 1 and len(stops_rgb) > cel_bands:
+    clamp_ramp = (
+        cel_bands is not None
+        and cel_bands >= 1
+        and len(stops_rgb) > cel_bands
+        and (not is_articulated or not surface_detail)
+    )
+    if clamp_ramp:
+        assert cel_bands is not None
         if cel_bands == 1:
             stops_rgb = [stops_rgb[len(stops_rgb) // 2]]
         else:
@@ -569,48 +651,100 @@ def _create_mesh_object(scene: Any, name: str, bm: Any, *, smooth: bool = False)
     return obj
 
 
-def _build_torso_mesh(scene: Any, arch: str, rx: float, ry: float, rz: float) -> Any:
-    """Build faceted armored/sculpted torso mesh in local space around (0, 0, 0)."""
+_CONTINUOUS_LIMB_RING_VS: Tuple[float, ...] = (
+    0.04, 0.10, 0.25, 0.38, 0.45, 0.50, 0.55, 0.70, 0.86, 0.94, 0.98,
+)
+
+
+def _build_torso_mesh(
+    scene: Any,
+    arch: str,
+    rx: float,
+    ry: float,
+    rz: float,
+    *,
+    joint_shading: str = "seamless",
+) -> Any:
+    """Build torso mesh in local space around (0, 0, 0) (smooth organic under seamless, faceted under articulated)."""
     bm = bmesh.new()
+    is_seamless = joint_shading != "articulated"
     if arch == "slime_blob":
         _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=12, v_segs=8)
         _bm_add_ellipsoid(bm, (0.0, -0.15 * ry, -0.25 * rz), (rx * 1.05, ry * 0.9, rz * 0.55), u_segs=10, v_segs=6)
     elif arch == "quadruped":
-        # Barrel chest + ribcage + haunch + collar band + short tail stub
-        _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=12, v_segs=8)
-        _bm_add_box(bm, (0.28 * rx, 0.0, 0.12 * rz), (0.65 * rx, 1.85 * ry, 1.45 * rz))
-        _bm_add_box(bm, (-0.34 * rx, 0.0, 0.04 * rz), (0.58 * rx, 1.65 * ry, 1.30 * rz))
-        _bm_add_box(bm, (0.62 * rx, 0.0, 0.28 * rz), (0.35 * rx, 1.50 * ry, 1.10 * rz))
-        _bm_add_box(bm, (-0.88 * rx, 0.0, 0.30 * rz), (0.45 * rx, 0.55 * ry, 0.45 * rz), rot=(0.0, -0.45, 0.0))
+        if is_seamless:
+            # Smooth organic barrel chest, ribcage, haunch, neck bridge, and tapered tail
+            _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=14, v_segs=10)
+            _bm_add_ellipsoid(bm, (0.30 * rx, 0.0, 0.10 * rz), (0.58 * rx, 0.96 * ry, 0.86 * rz), u_segs=12, v_segs=8)
+            _bm_add_ellipsoid(bm, (-0.36 * rx, 0.0, 0.06 * rz), (0.54 * rx, 0.88 * ry, 0.80 * rz), u_segs=12, v_segs=8)
+            _bm_add_ellipsoid(bm, (0.66 * rx, 0.0, 0.28 * rz), (0.38 * rx, 0.68 * ry, 0.56 * rz), u_segs=10, v_segs=8)
+            _bm_add_ellipsoid(bm, (-0.82 * rx, 0.0, 0.24 * rz), (0.32 * rx, 0.30 * ry, 0.24 * rz), u_segs=8, v_segs=6)
+            _bm_add_ellipsoid(bm, (-1.04 * rx, 0.0, 0.42 * rz), (0.26 * rx, 0.22 * ry, 0.20 * rz), u_segs=8, v_segs=6)
+        else:
+            # Barrel chest + ribcage + haunch + collar band + short tail stub
+            _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=12, v_segs=8)
+            _bm_add_box(bm, (0.28 * rx, 0.0, 0.12 * rz), (0.65 * rx, 1.85 * ry, 1.45 * rz))
+            _bm_add_box(bm, (-0.34 * rx, 0.0, 0.04 * rz), (0.58 * rx, 1.65 * ry, 1.30 * rz))
+            _bm_add_box(bm, (0.62 * rx, 0.0, 0.28 * rz), (0.35 * rx, 1.50 * ry, 1.10 * rz))
+            _bm_add_box(bm, (-0.88 * rx, 0.0, 0.30 * rz), (0.45 * rx, 0.55 * ry, 0.45 * rz), rot=(0.0, -0.45, 0.0))
     else:
-        # Humanoid / heavy_boss: faceted cuirass, chest armor plates, shoulder yoke, waist belt, buckle, tassets
-        _bm_add_tapered_frustum(bm, -0.92 * rz, 0.92 * rz, r0=0.72 * rx, r1=1.02 * rx, segs=8)
-        # Scale Y to match depth thickness cleanly
-        for v in bm.verts:
-            if rx > 1e-6:
-                v.co.y *= (ry / rx)
-        # Sculpted chest cuirass front/back plates
-        _bm_add_box(bm, (0.0, -0.58 * ry, 0.28 * rz), (1.55 * rx, 0.75 * ry, 0.92 * rz))
-        _bm_add_box(bm, (0.0, 0.52 * ry, 0.22 * rz), (1.42 * rx, 0.65 * ry, 0.88 * rz))
-        # Upper collar / gorget rim
-        _bm_add_box(bm, (0.0, 0.0, 0.84 * rz), (1.35 * rx, 1.65 * ry, 0.30 * rz))
-        # Waist belt + center buckle block
-        _bm_add_box(bm, (0.0, 0.0, -0.40 * rz), (1.72 * rx, 1.95 * ry, 0.32 * rz))
-        _bm_add_box(bm, (0.0, -0.92 * ry, -0.40 * rz), (0.55 * rx, 0.38 * ry, 0.44 * rz))
-        # Hip tasset plates (left/right)
-        _bm_add_box(bm, (-0.58 * rx, -0.15 * ry, -0.78 * rz), (0.68 * rx, 1.55 * ry, 0.45 * rz))
-        _bm_add_box(bm, (0.58 * rx, -0.15 * ry, -0.78 * rz), (0.68 * rx, 1.55 * ry, 0.45 * rz))
-        # Raised chest center ridge / sternum trim
-        _bm_add_box(bm, (0.0, -0.95 * ry, 0.30 * rz), (0.34 * rx, 0.25 * ry, 0.80 * rz))
+        if is_seamless:
+            # Smooth sculpted torso core, lower waist/pelvis, chest cuirass, and collar gorget
+            _bm_add_ellipsoid(bm, (0.0, 0.0, 0.18 * rz), (0.98 * rx, 0.95 * ry, 0.72 * rz), u_segs=14, v_segs=10)
+            _bm_add_ellipsoid(bm, (0.0, 0.0, -0.45 * rz), (0.76 * rx, 0.86 * ry, 0.52 * rz), u_segs=12, v_segs=8)
+            _bm_add_ellipsoid(bm, (0.0, -0.32 * ry, 0.25 * rz), (0.78 * rx, 0.62 * ry, 0.48 * rz), u_segs=12, v_segs=8)
+            _bm_add_ellipsoid(bm, (0.0, 0.0, 0.82 * rz), (0.68 * rx, 0.76 * ry, 0.24 * rz), u_segs=10, v_segs=6)
+        else:
+            # Humanoid / heavy_boss: faceted cuirass, chest armor plates, shoulder yoke, waist belt, buckle, tassets
+            _bm_add_tapered_frustum(bm, -0.92 * rz, 0.92 * rz, r0=0.72 * rx, r1=1.02 * rx, segs=8)
+            # Scale Y to match depth thickness cleanly
+            for v in bm.verts:
+                if rx > 1e-6:
+                    v.co.y *= (ry / rx)
+            # Sculpted chest cuirass front/back plates
+            _bm_add_box(bm, (0.0, -0.58 * ry, 0.28 * rz), (1.55 * rx, 0.75 * ry, 0.92 * rz))
+            _bm_add_box(bm, (0.0, 0.52 * ry, 0.22 * rz), (1.42 * rx, 0.65 * ry, 0.88 * rz))
+            # Upper collar / gorget rim
+            _bm_add_box(bm, (0.0, 0.0, 0.84 * rz), (1.35 * rx, 1.65 * ry, 0.30 * rz))
+            # Waist belt + center buckle block
+            _bm_add_box(bm, (0.0, 0.0, -0.40 * rz), (1.72 * rx, 1.95 * ry, 0.32 * rz))
+            _bm_add_box(bm, (0.0, -0.92 * ry, -0.40 * rz), (0.55 * rx, 0.38 * ry, 0.44 * rz))
+            # Hip tasset plates (left/right)
+            _bm_add_box(bm, (-0.58 * rx, -0.15 * ry, -0.78 * rz), (0.68 * rx, 1.55 * ry, 0.45 * rz))
+            _bm_add_box(bm, (0.58 * rx, -0.15 * ry, -0.78 * rz), (0.68 * rx, 1.55 * ry, 0.45 * rz))
+            # Raised chest center ridge / sternum trim
+            _bm_add_box(bm, (0.0, -0.95 * ry, 0.30 * rz), (0.34 * rx, 0.25 * ry, 0.80 * rz))
 
-    return _create_mesh_object(scene, "part_torso", bm, smooth=(arch == "slime_blob"))
+    return _create_mesh_object(scene, "part_torso", bm, smooth=(is_seamless or arch == "slime_blob"))
 
 
-def _build_head_mesh(scene: Any, arch: str, rx: float, ry: float, rz: float) -> Any:
-    """Build faceted knight helm / creature head mesh in local space around (0, 0, 0)."""
+def _build_head_mesh(
+    scene: Any,
+    arch: str,
+    rx: float,
+    ry: float,
+    rz: float,
+    *,
+    joint_shading: str = "seamless",
+) -> Any:
+    """Build helm / creature head mesh in local space around (0, 0, 0)."""
     bm = bmesh.new()
-    _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=10, v_segs=7)
-    if arch != "slime_blob":
+    is_seamless = joint_shading != "articulated"
+    if arch == "slime_blob":
+        _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=10, v_segs=7)
+    elif is_seamless and arch == "quadruped":
+        _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=12, v_segs=8)
+        _bm_add_ellipsoid(bm, (0.68 * rx, 0.0, -0.08 * rz), (0.64 * rx, 0.62 * ry, 0.52 * rz), u_segs=10, v_segs=7)
+        _bm_add_ellipsoid(bm, (0.45 * rx, 0.0, -0.36 * rz), (0.52 * rx, 0.54 * ry, 0.36 * rz), u_segs=10, v_segs=6)
+        _bm_add_ellipsoid(bm, (-0.18 * rx, -0.56 * ry, 0.72 * rz), (0.26 * rx, 0.22 * ry, 0.44 * rz), u_segs=8, v_segs=6)
+        _bm_add_ellipsoid(bm, (-0.18 * rx, 0.56 * ry, 0.72 * rz), (0.26 * rx, 0.22 * ry, 0.44 * rz), u_segs=8, v_segs=6)
+    elif is_seamless:
+        _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=12, v_segs=8)
+        _bm_add_ellipsoid(bm, (0.38 * rx, 0.0, 0.12 * rz), (0.62 * rx, 0.74 * ry, 0.28 * rz), u_segs=10, v_segs=6)
+        _bm_add_ellipsoid(bm, (0.26 * rx, 0.0, -0.45 * rz), (0.64 * rx, 0.68 * ry, 0.32 * rz), u_segs=10, v_segs=6)
+        _bm_add_ellipsoid(bm, (-0.05 * rx, 0.0, 0.85 * rz), (0.72 * rx, 0.28 * ry, 0.28 * rz), u_segs=10, v_segs=6)
+    else:
+        _bm_add_ellipsoid(bm, (0.0, 0.0, 0.0), (rx, ry, rz), u_segs=10, v_segs=7)
         # Brow visor plate (facing +X forward in side view!)
         _bm_add_box(bm, (0.55 * rx, 0.0, 0.14 * rz), (0.95 * rx, 1.48 * ry, 0.42 * rz))
         # Jaw / chin guard
@@ -620,7 +754,164 @@ def _build_head_mesh(scene: Any, arch: str, rx: float, ry: float, rz: float) -> 
         # Side cheek plates
         _bm_add_box(bm, (0.0, -0.82 * ry, -0.12 * rz), (1.05 * rx, 0.38 * ry, 0.85 * rz))
         _bm_add_box(bm, (0.0, 0.82 * ry, -0.12 * rz), (1.05 * rx, 0.38 * ry, 0.85 * rz))
-    return _create_mesh_object(scene, "part_head", bm, smooth=(arch == "slime_blob"))
+    return _create_mesh_object(scene, "part_head", bm, smooth=(is_seamless or arch == "slime_blob"))
+
+
+def _build_continuous_limb_mesh(scene: Any, name: str, *, segs: int = 10) -> Any:
+    """Create a fixed-topology welded multi-ring limb tube with persistent seam-free loop UVs."""
+    n_rings = len(_CONTINUOUS_LIMB_RING_VS)
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    pole0 = bm.verts.new((0.0, 0.0, 0.0))
+    rings = []
+    for ri in range(n_rings):
+        ring = [
+            bm.verts.new((math.cos(2.0 * math.pi * j / segs), math.sin(2.0 * math.pi * j / segs), -float(ri)))
+            for j in range(segs)
+        ]
+        rings.append(ring)
+    pole1 = bm.verts.new((0.0, 0.0, -float(n_rings)))
+
+    for j in range(segs):
+        jn = (j + 1) % segs
+        u0, u1 = float(j) / segs, float(j + 1) / segs
+        face = bm.faces.new((pole0, rings[0][jn], rings[0][j]))
+        face.smooth = True
+        face.loops[0][uv_layer].uv = (0.5 * (u0 + u1), 0.0)
+        face.loops[1][uv_layer].uv = (u1, _CONTINUOUS_LIMB_RING_VS[0])
+        face.loops[2][uv_layer].uv = (u0, _CONTINUOUS_LIMB_RING_VS[0])
+
+    for ri in range(n_rings - 1):
+        v0, v1 = _CONTINUOUS_LIMB_RING_VS[ri], _CONTINUOUS_LIMB_RING_VS[ri + 1]
+        for j in range(segs):
+            jn = (j + 1) % segs
+            u0, u1 = float(j) / segs, float(j + 1) / segs
+            face = bm.faces.new((rings[ri][j], rings[ri][jn], rings[ri + 1][jn], rings[ri + 1][j]))
+            face.smooth = True
+            face.loops[0][uv_layer].uv = (u0, v0)
+            face.loops[1][uv_layer].uv = (u1, v0)
+            face.loops[2][uv_layer].uv = (u1, v1)
+            face.loops[3][uv_layer].uv = (u0, v1)
+
+    last_ring = rings[-1]
+    vl = _CONTINUOUS_LIMB_RING_VS[-1]
+    for j in range(segs):
+        jn = (j + 1) % segs
+        u0, u1 = float(j) / segs, float(j + 1) / segs
+        face = bm.faces.new((last_ring[j], last_ring[jn], pole1))
+        face.smooth = True
+        face.loops[0][uv_layer].uv = (u0, vl)
+        face.loops[1][uv_layer].uv = (u1, vl)
+        face.loops[2][uv_layer].uv = (0.5 * (u0 + u1), 1.0)
+
+    obj = _create_mesh_object(scene, name, bm, smooth=True)
+    obj["_segs"] = int(segs)
+    return obj
+
+
+def _update_continuous_limb_mesh_vertices(
+    mesh_obj: Any,
+    p_o: Vector,
+    p_e: Vector,
+    p_t: Vector,
+    r_up: float,
+    r_mid: float,
+    r_tip: float,
+    *,
+    is_foot: bool = False,
+    arch: str = "humanoid",
+) -> None:
+    """Update welded tube vertices via parallel-transport frames with miter clamped <= 1.35."""
+    segs = int(mesh_obj.get("_segs", 10))
+    v1 = p_e - p_o
+    l1 = v1.length
+    t1 = v1 / l1 if l1 > 1e-5 else Vector((0.0, 0.0, -1.0))
+    v2 = p_t - p_e
+    l2 = v2.length
+    t2 = v2 / l2 if l2 > 1e-5 else t1.copy()
+
+    y_axis = Vector((0.0, 1.0, 0.0))
+    ref = y_axis if abs(t1.dot(y_axis)) < 0.9 else Vector((1.0, 0.0, 0.0))
+    n1 = (ref - t1 * t1.dot(ref)).normalized()
+    # Keep (n1, b1, -t1) right-handed (det = +1) to match _build_continuous_limb_mesh's (X, Y, +Z) winding.
+    b1 = n1.cross(t1).normalized()
+
+    dot12 = max(-1.0, min(1.0, t1.dot(t2)))
+    bend_ang = math.acos(dot12)
+    if bend_ang <= 1e-4:
+        q_half = Quaternion()
+        q_full = Quaternion()
+        miter = 1.0
+    else:
+        axis = t1.cross(t2)
+        if axis.length > 1e-5:
+            axis.normalize()
+        else:
+            axis = b1.copy()
+        q_half = Quaternion(axis, 0.5 * bend_ang)
+        q_full = Quaternion(axis, bend_ang)
+        if bend_ang <= math.radians(135.0):
+            miter = min(1.35, 1.0 / max(0.2, math.cos(0.5 * bend_ang)))
+        else:
+            # Ease cleanly back toward 1.0 on hairpin foldbacks so 180 deg elbows never spike or invert.
+            miter = 1.0 + 0.35 * max(0.0, (math.pi - bend_ang) / math.radians(45.0))
+
+    n_mid = (q_half @ n1).normalized()
+    b_mid = (q_half @ b1).normalized()
+    n2 = (q_full @ n1).normalized()
+    b2 = (q_full @ b1).normalized()
+
+    # Place bend shoulder rings strictly clear of Ring 5's inner corner along -t1 / +t2
+    # so elbow rings never cross or invert even on 90..180 deg bends.
+    sin_h = math.sin(0.5 * bend_ang)
+    off1 = min(0.32 * l1, r_mid * sin_h * miter + 0.08 * r_mid)
+    off2 = min(0.32 * l2, r_mid * sin_h * miter + 0.08 * r_mid)
+    if sin_h > 1e-4:
+        max_safe_miter = max(0.05, min(off1, off2) * 0.92 / max(1e-5, r_mid * sin_h))
+        miter = min(miter, max_safe_miter)
+
+    t_mid = (q_half @ t1).normalized()
+    bend_in = (axis.cross(t_mid).normalized() if bend_ang > 1e-4 else Vector((0.0, 0.0, 0.0)))
+
+    s3 = min(0.72, max(0.45, 1.0 - off1 / max(1e-5, l1) - 0.06))
+    s2 = min(0.35, 0.5 * s3)
+    s7 = max(0.38, min(0.55, off2 / max(1e-5, l2) + 0.06))
+    s8 = max(0.78, min(0.92, s7 + 0.5 * (1.0 - s7)))
+    r2 = (1.0 - s2) * r_up + s2 * r_mid
+    r3 = (1.0 - s3) * r_up + s3 * r_mid
+    r7 = (1.0 - s7) * r_mid + s7 * r_tip
+    r8 = (1.0 - s8) * r_mid + s8 * r_tip
+
+    do_flare = bool(is_foot) and arch != "slime_blob"
+    ring_specs = (
+        (p_o - t1 * (0.40 * r_up), n1, b1, 0.70 * r_up, 0.70 * r_up, 0.0, False),
+        (p_o, n1, b1, r_up, r_up, 0.0, False),
+        (p_o + s2 * (p_e - p_o), n1, b1, r2, r2, 0.0, False),
+        (p_o + s3 * (p_e - p_o), n1, b1, r3, r3, 0.0, False),
+        (p_e - t1 * off1, n1, b1, r_mid * 1.02, r_mid * 1.02, 0.0, False),
+        (p_e, n_mid, b_mid, r_mid * 1.02, r_mid * 1.02, 0.0, True),
+        (p_e + t2 * off2, n2, b2, r_mid * 1.02, r_mid * 1.02, 0.0, False),
+        (p_e + s7 * (p_t - p_e), n2, b2, r7, r7, 0.0, False),
+        (p_e + s8 * (p_t - p_e), n2, b2, r8, r8, 0.0, False),
+        (p_t, n2, b2, r_tip * (1.12 if do_flare else 1.0), r_tip, 0.28 * r_tip if do_flare else 0.0, False),
+        (p_t + t2 * (0.38 * r_tip), n2, b2, 0.70 * r_tip, 0.70 * r_tip, 0.14 * r_tip if do_flare else 0.0, False),
+    )
+
+    verts = mesh_obj.data.vertices
+    verts[0].co = p_o - t1 * (0.72 * r_up)
+    idx = 1
+    cos_sin = [(math.cos(2.0 * math.pi * j / segs), math.sin(2.0 * math.pi * j / segs)) for j in range(segs)]
+    for ctr, rn, rb, rr_n, rr_b, fx, apply_miter in ring_specs:
+        off_x = Vector((fx, 0.0, 0.0)) if fx else Vector((0.0, 0.0, 0.0))
+        for ca, sa in cos_sin:
+            radial = rn * (ca * rr_n) + rb * (sa * rr_b)
+            if apply_miter and bend_ang > 1e-4:
+                # Stretch strictly along the bend-plane axis (never inflating depth Y).
+                radial = radial + bend_in * (radial.dot(bend_in) * (miter - 1.0))
+            verts[idx].co = ctr + off_x + radial
+            idx += 1
+    verts[idx].co = p_t + t2 * (0.70 * r_tip) + (Vector((0.08 * r_tip, 0.0, 0.0)) if do_flare else Vector((0.0, 0.0, 0.0)))
+    mesh_obj.data.update()
 
 
 def _build_limb_segment_mesh(
@@ -772,8 +1063,11 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
     camera_view = str(job.get("camera_view", "side"))
     arch = str(job["archetype"])
     style_3d = dict(job.get("style_3d") or {})
+    joint_shading = str(job.get("joint_shading") or "seamless")
+    is_seamless = joint_shading != "articulated"
     surface_detail = bool(style_3d.get("surface_detail", True)) and not bool(style_3d.get("cel_only", False))
-    cel_bands = int(style_3d.get("cel_bands", 4))
+    raw_cel_bands = style_3d.get("cel_bands")
+    cel_bands: Optional[int] = int(raw_cel_bands) if raw_cel_bands is not None else None
     elev_deg = float(style_3d.get("camera_elevation_deg", 0.0))
     raw_ldir = style_3d.get("light_dir") or [-0.6, 0.7, 0.4]
     # Convert rig light_dir (X right, Y up, Z toward camera) -> Blender (X right, Y back, Z up)
@@ -810,14 +1104,16 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
             detail_scale=detail_scale,
             shade_bias=bias,
             detail_preset=detail_preset,
+            joint_shading=joint_shading,
+            use_uv_coords=(is_seamless and pname not in ("torso", "head")),
         )
 
     # Build per-part meshes ONCE in local coordinates from frame 0 reference radii
     f0 = frames_data[0]
     t_rad = f0["torso_radii"]
     h_rad = f0["head_radii"]
-    torso_obj = _build_torso_mesh(scene, arch, t_rad[0] * UNIT, t_rad[2] * UNIT, t_rad[1] * UNIT)
-    head_obj = _build_head_mesh(scene, arch, h_rad[0] * UNIT, h_rad[2] * UNIT, h_rad[1] * UNIT)
+    torso_obj = _build_torso_mesh(scene, arch, t_rad[0] * UNIT, t_rad[2] * UNIT, t_rad[1] * UNIT, joint_shading=joint_shading)
+    head_obj = _build_head_mesh(scene, arch, h_rad[0] * UNIT, h_rad[2] * UNIT, h_rad[1] * UNIT, joint_shading=joint_shading)
 
     # List of (obj, part_name, diff_mat)
     mesh_records: List[Tuple[Any, str, Any]] = [
@@ -825,42 +1121,50 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
         (head_obj, "head", diffuse_mats["head"]),
     ]
 
+    seamless_limb_objs: Dict[str, Any] = {}
     limb_objs: Dict[str, Tuple[Any, float, Any, float]] = {}
     for cname, linfo in f0["limbs"].items():
-        p_o = _rig_pt_to_blender(linfo["origin"], floor_wy)
-        p_e = _rig_pt_to_blender(linfo["elbow"], floor_wy)
-        p_t = _rig_pt_to_blender(linfo["target"], floor_wy)
-        l1_base = max(0.05, (p_e - p_o).length)
-        l2_base = max(0.05, (p_t - p_e).length)
-        is_foot = cname.startswith(("foot", "hind", "fore"))
-        is_arm = cname.startswith("hand")
-        up_obj = _build_limb_segment_mesh(
-            scene,
-            f"part_{cname}_upper",
-            l1_base,
-            float(linfo["r_up"]) * UNIT,
-            float(linfo["r_mid"]) * UNIT,
-            is_lower=False,
-            is_foot=False,
-            is_arm_upper=is_arm,
-            arch=arch,
-        )
-        lo_obj = _build_limb_segment_mesh(
-            scene,
-            f"part_{cname}_lower",
-            l2_base,
-            float(linfo["r_mid"]) * UNIT,
-            float(linfo["r_tip"]) * UNIT,
-            is_lower=True,
-            is_foot=is_foot,
-            is_arm_upper=False,
-            arch=arch,
-        )
-        limb_objs[cname] = (up_obj, l1_base, lo_obj, l2_base)
-        mesh_records.append((up_obj, cname, diffuse_mats[cname]))
-        mesh_records.append((lo_obj, cname, diffuse_mats[cname]))
+        if is_seamless:
+            # Cardinal-aligned 12-gon puts vertices directly along +-n/+-b for symmetric camera-facing normals.
+            limb_obj = _build_continuous_limb_mesh(scene, f"part_{cname}", segs=12)
+            seamless_limb_objs[cname] = limb_obj
+            mesh_records.append((limb_obj, cname, diffuse_mats[cname]))
+        else:
+            p_o = _rig_pt_to_blender(linfo["origin"], floor_wy)
+            p_e = _rig_pt_to_blender(linfo["elbow"], floor_wy)
+            p_t = _rig_pt_to_blender(linfo["target"], floor_wy)
+            l1_base = max(0.05, (p_e - p_o).length)
+            l2_base = max(0.05, (p_t - p_e).length)
+            is_foot = cname.startswith(("foot", "hind", "fore"))
+            is_arm = cname.startswith("hand")
+            up_obj = _build_limb_segment_mesh(
+                scene,
+                f"part_{cname}_upper",
+                l1_base,
+                float(linfo["r_up"]) * UNIT,
+                float(linfo["r_mid"]) * UNIT,
+                is_lower=False,
+                is_foot=False,
+                is_arm_upper=is_arm,
+                arch=arch,
+            )
+            lo_obj = _build_limb_segment_mesh(
+                scene,
+                f"part_{cname}_lower",
+                l2_base,
+                float(linfo["r_mid"]) * UNIT,
+                float(linfo["r_tip"]) * UNIT,
+                is_lower=True,
+                is_foot=is_foot,
+                is_arm_upper=False,
+                arch=arch,
+            )
+            limb_objs[cname] = (up_obj, l1_base, lo_obj, l2_base)
+            mesh_records.append((up_obj, cname, diffuse_mats[cname]))
+            mesh_records.append((lo_obj, cname, diffuse_mats[cname]))
 
     att_objs: Dict[str, Any] = {}
+    att_obj_mats: Dict[str, Any] = {}
     for att in attachments:
         aid = str(att["id"])
         parent_part = str(att["target_part"])
@@ -876,7 +1180,26 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
                 detail_scale=detail_scale,
                 shade_bias=0.08,
                 detail_preset="cloth_draped" if att["shape"] == "cape" else "armored",
+                joint_shading=joint_shading,
+                use_uv_coords=False,
             )
+        elif is_seamless and parent_part in part_ramps and parent_part not in ("torso", "head"):
+            # Attachment meshes carry no UV layer, so build an Object-coord variant instead of reusing a limb UV mat.
+            if parent_part not in att_obj_mats:
+                bias = -0.05 if parent_part.endswith("_l") else 0.0
+                att_obj_mats[parent_part] = _make_diffuse_material(
+                    f"att_inherit_{parent_part}",
+                    part_ramps[parent_part],
+                    light_dir_b,
+                    surface_detail=surface_detail,
+                    cel_bands=cel_bands,
+                    detail_scale=detail_scale,
+                    shade_bias=bias,
+                    detail_preset=detail_preset,
+                    joint_shading=joint_shading,
+                    use_uv_coords=False,
+                )
+            att_mat = att_obj_mats[parent_part]
         else:
             att_mat = diffuse_mats.get(parent_part, diffuse_mats["torso"])
         mesh_records.append((att_obj, parent_part, att_mat))
@@ -912,14 +1235,35 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
         }
 
         # 2. Limbs
-        for cname, (up_obj, l1_base, lo_obj, l2_base) in limb_objs.items():
-            linfo = fd["limbs"][cname]
-            p_o = _rig_pt_to_blender(linfo["origin"], floor_wy)
-            p_e = _rig_pt_to_blender(linfo["elbow"], floor_wy)
-            p_t = _rig_pt_to_blender(linfo["target"], floor_wy)
-            up_obj.matrix_world = _matrix_from_segment(p_o, p_e, l1_base)
-            lo_obj.matrix_world = _matrix_from_segment(p_e, p_t, l2_base)
-            anchors_3d[cname] = p_t.copy()
+        if is_seamless:
+            for cname, limb_obj in seamless_limb_objs.items():
+                linfo = fd["limbs"][cname]
+                p_o = _rig_pt_to_blender(linfo["origin"], floor_wy)
+                p_e = _rig_pt_to_blender(linfo["elbow"], floor_wy)
+                p_t = _rig_pt_to_blender(linfo["target"], floor_wy)
+                # Reset matrix_world BEFORE computing/applying floor lift so Passes A/B/C never accumulate dz.
+                limb_obj.matrix_world = Matrix.Identity(4)
+                _update_continuous_limb_mesh_vertices(
+                    limb_obj,
+                    p_o,
+                    p_e,
+                    p_t,
+                    float(linfo["r_up"]) * UNIT,
+                    float(linfo["r_mid"]) * UNIT,
+                    float(linfo["r_tip"]) * UNIT,
+                    is_foot=cname.startswith(("foot", "hind", "fore")),
+                    arch=arch,
+                )
+                anchors_3d[cname] = p_t.copy()
+        else:
+            for cname, (up_obj, l1_base, lo_obj, l2_base) in limb_objs.items():
+                linfo = fd["limbs"][cname]
+                p_o = _rig_pt_to_blender(linfo["origin"], floor_wy)
+                p_e = _rig_pt_to_blender(linfo["elbow"], floor_wy)
+                p_t = _rig_pt_to_blender(linfo["target"], floor_wy)
+                up_obj.matrix_world = _matrix_from_segment(p_o, p_e, l1_base)
+                lo_obj.matrix_world = _matrix_from_segment(p_e, p_t, l2_base)
+                anchors_3d[cname] = p_t.copy()
 
         # Ensure foot_l / foot_r aliases present
         if "foot_l" not in anchors_3d:
@@ -1034,6 +1378,7 @@ def _run_draft_rig_mode(job: Dict[str, Any]) -> None:
                 "engine": str(scene.render.engine),
                 "part_id_legend": part_id_legend,
                 "action": str(job.get("action", "idle")),
+                "joint_shading": joint_shading,
             },
             indent=2,
         )
@@ -1117,6 +1462,44 @@ def _extract_ingest_anchors(
     return pts
 
 
+def _apply_ingest_seamless_smoothing(mesh_objs: Sequence[Any], angle_deg: float = 55.0) -> None:
+    """Clear custom normals, safely weld split vertices, and smooth edges below `angle_deg`.
+
+    Deduplicates shared `Mesh` datablocks by `id(obj.data)` and skips `remove_doubles` when
+    `me.shape_keys is not None` so morph targets are preserved intact.
+    """
+    angle_rad = math.radians(angle_deg)
+    seen_mesh_ids = set()
+    for obj in mesh_objs:
+        if obj.type != "MESH" or obj.data is None:
+            continue
+        me = obj.data
+        mid = id(me)
+        if mid in seen_mesh_ids:
+            continue
+        seen_mesh_ids.add(mid)
+
+        if "custom_normal" in me.attributes:
+            me.attributes.remove(me.attributes["custom_normal"])
+
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(me)
+            if me.shape_keys is None:
+                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)
+            for f in bm.faces:
+                f.smooth = True
+            for e in bm.edges:
+                if len(e.link_faces) == 2:
+                    e.smooth = e.calc_face_angle(0.0) < angle_rad
+                else:
+                    e.smooth = False
+            bm.to_mesh(me)
+        finally:
+            bm.free()
+        me.update()
+
+
 def _run_ingest_mode(job: Dict[str, Any]) -> None:
     model_path = str(job["model_path"])
     ext = Path(model_path).suffix.lower()
@@ -1136,6 +1519,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
     ground_y = int(job["ground_y"])
     n_frames = max(1, int(job["frames"]))
     camera_view = str(job.get("camera_view", "side"))
+    joint_shading = str(job.get("joint_shading") or "seamless")
     requested_action = job.get("action")
     palette_rgb = job.get("palette_rgb") or [[40, 44, 60], [90, 130, 120], [160, 200, 150], [240, 240, 230]]
 
@@ -1245,6 +1629,9 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         scene.collection.objects.link(fill_obj)
         fill_obj.rotation_euler = (math.radians(60.0), math.radians(25.0), math.radians(140.0))
 
+    if joint_shading == "seamless":
+        _apply_ingest_seamless_smoothing(mesh_objs, 55.0)
+
     # Build a crisp fallback diffuse material sorted monotonically dark -> light by perceptual luminance
     fallback_ramp = _build_luminance_ramp(palette_rgb, stops=4)
     fallback_diff_mat = _make_diffuse_material(
@@ -1254,6 +1641,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
         surface_detail=True,
         cel_bands=4,
         detail_scale=1.0,
+        joint_shading=joint_shading,
     )
     all_missing_mat = True
     for obj in mesh_objs:
@@ -1363,6 +1751,7 @@ def _run_ingest_mode(job: Dict[str, Any]) -> None:
                 "engine": str(scene.render.engine),
                 "part_id_legend": part_id_legend,
                 "action": resolved_action_name,
+                "joint_shading": joint_shading,
             },
             indent=2,
         )
