@@ -25,11 +25,12 @@ _SHELL_SEPS = frozenset({"&&", "||", ";", "|"})
 _FENCED_RE = re.compile(r"```[^\n]*\n(.*?)```", flags=re.S)
 _INLINE_RE = re.compile(r"`([^`\n]+)`")
 _MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+_SLASH_CMD_TOKEN_RE = re.compile(r"^/ps-[a-z]+$")
 _BACKTICK_PATH_RE = re.compile(
     r"(?:\.\.(?:/|\\)[^\s`'\"),;>]*)"
     r"|(?:(?<![A-Za-z0-9_])[A-Za-z]:[/\\][^\s`'\"),;>]*)"
-    r"|(?:file:[^\s`'\"),;>]*)"
-    r"|(?:(?<![A-Za-z0-9_.:/\\-])[/\\][^\s`'\"),;>/\\][^\s`'\"),;>]*)"
+    r"|(?:(?<![A-Za-z0-9_])(?i:file:)[^\s`'\"),;>]*)"
+    r"|(?:(?<![A-Za-z0-9_.:/\\-])[/\\]+[^\s`'\"),;>/\\][^\s`'\"),;>]*)"
 )
 _NEG_NUM_RE = re.compile(r"^-\d+(?:\.\d+)?$")
 
@@ -334,6 +335,8 @@ def validate_cross_skill_links(text: str, skill_dir: Path, pixelsmith_dir: Path)
     for span in _INLINE_RE.findall(text):
         for match in _BACKTICK_PATH_RE.findall(span):
             cleaned = match.rstrip(".,;:")
+            if _SLASH_CMD_TOKEN_RE.match(cleaned):
+                continue
             if cleaned and cleaned not in candidates:
                 candidates.append(cleaned)
 
@@ -560,7 +563,8 @@ def test_validator_cross_skill_links(tmp_path: Path):
     ok_text = (
         "Read [core](../pixelsmith/SKILL.md) and "
         "[brief](../pixelsmith/references/brief.md#top), or "
-        "`../pixelsmith/SKILL.md`. External [site](https://example.com) and [sec](#local)."
+        "`../pixelsmith/SKILL.md`. External [site](https://example.com) and [sec](#local). "
+        "Run `/ps-prepare` or `/ps-vfx`; ignore `makefile:all` and `profile:name`."
     )
     assert validate_cross_skill_links(ok_text, skill_dir, pm_dir) == []
 
@@ -612,6 +616,22 @@ def test_validator_cross_skill_links(tmp_path: Path):
     assert any(
         "file:// URL disallowed" in e
         for e in validate_cross_skill_links("See `file:///tmp/secret.txt`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "file:// URL disallowed" in e
+        for e in validate_cross_skill_links("See `FILE:///tmp/a`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links("See `//etc/passwd`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links(r"See `\\server\share\file.md`.", skill_dir, pm_dir)
+    )
+    assert any(
+        "absolute path" in e
+        for e in validate_cross_skill_links("See `/ps-prepare/../../x`.", skill_dir, pm_dir)
     )
     assert any(
         "escapes pixelsmith directory" in e
