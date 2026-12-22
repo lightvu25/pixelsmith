@@ -1,13 +1,19 @@
 """Validation helpers and unit tests for ps-* slash-command SKILL.md files."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 
 import pytest
 
 from conftest import ROOT
 from pixelsmith.cli import build_parser
+from pixelsmith.grid import Grid
 from test_prompts import bad_commands
 
 SLASH_COMMAND_SKILLS = (
@@ -718,3 +724,309 @@ def test_validator_slash_skill_doc_end_to_end(tmp_path: Path):
     )
     skill_md.write_text(fm_with_examples, encoding="utf-8")
     assert validate_slash_skill_doc(skill_md, "ps-sample", pm_dir) == []
+
+
+# ---------------------------------------------------------------------------
+# Real ps-* slash-command skill validation, guardrails, and Signal 1 replays
+# ---------------------------------------------------------------------------
+
+
+def _run_cli(args: list[str], *, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    """Run the real pixelsmith CLI in a subprocess with clean cwd and UTF-8 output."""
+    exe = shutil.which("pixelsmith")
+    cmd = [exe, *args] if exe else [
+        sys.executable,
+        "-c",
+        "import sys; from pixelsmith.cli import main; raise SystemExit(main(sys.argv[1:]) or 0)",
+        *args,
+    ]
+    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+
+
+def _sha256_tree(root: Path) -> dict[str, str]:
+    digests: dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            digests[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return digests
+
+
+def test_all_slash_command_skills_valid_and_clean():
+    skills_root = ROOT / "skills"
+    pm_dir = skills_root / "pixelsmith"
+    assert pm_dir.is_dir()
+
+    for name in SLASH_COMMAND_SKILLS:
+        skill_dir = skills_root / name
+        assert skill_dir.is_dir(), f"missing skill directory {skill_dir}"
+        assert not skill_dir.is_symlink(), f"skill directory must not be a symlink: {skill_dir}"
+
+        entries = list(skill_dir.iterdir())
+        assert [e.name for e in entries] == ["SKILL.md"], f"unexpected files in {skill_dir}: {entries}"
+        skill_md = entries[0]
+        assert skill_md.is_file() and not skill_md.is_symlink(), f"invalid SKILL.md: {skill_md}"
+
+        raw = skill_md.read_bytes()
+        assert b"\r\n" not in raw, f"{skill_md} must use LF line endings only"
+        assert b"\r" not in raw, f"{skill_md} must not contain bare CR bytes"
+
+        errs = validate_slash_skill_doc(skill_md, name, pm_dir, max_lines=65)
+        assert errs == [], f"{name}: {errs}"
+
+
+def test_slash_command_guardrails():
+    skills_root = ROOT / "skills"
+    docs = {
+        name: (skills_root / name / "SKILL.md").read_text(encoding="utf-8")
+        for name in SLASH_COMMAND_SKILLS
+    }
+
+    # Common honesty & policy guardrails across all 7 slash-command skills.
+    for name, text in docs.items():
+        low = text.lower()
+        assert "pending_human_review" in low, f"{name} must mention PENDING_HUMAN_REVIEW"
+        assert "handoff-only" in low, f"{name} must state Aseprite MCP is handoff-only"
+        assert "--workspace-root" in text, f"{name} must note --workspace-root for standalone dirs"
+        assert "fixed_floor" in text, f"{name} must reference ground_policy fixed_floor"
+        assert "seamless" in text, f"{name} must state joint_shading default seamless"
+
+    # /ps-prepare: 2 hard stops & forbids drawing/generating sprites.
+    prep = docs["ps-prepare"].lower()
+    assert "hard stop 1" in prep and "hard stop 2" in prep
+    assert "do not draw" in prep and "generate sprites" in prep
+
+    # /ps-draft: forbids lock-body before approval & gates choreo review-pack on anatomy.json.
+    draft = docs["ps-draft"]
+    assert "Do NOT call `anim lock-body`" in draft
+    assert "Pass-2 VFX" in draft
+    assert "anatomy.json" in draft and "choreo review-pack" in draft
+
+    # /ps-build: read-only body_lock check & own -.
+    build = docs["ps-build"]
+    assert 'spec.json["body_lock"]' in build and "read-only" in build.lower()
+    assert "own -" in build
+    assert "locked-body-layer-mutated" in build
+
+    # /ps-vfx: forbids --unlock, forbids re-running lock-body on locked spec, flat Mode 1 fallback.
+    vfx = docs["ps-vfx"]
+    assert "Never run `anim lock-body --unlock`" in vfx
+    assert "never re-run `anim lock-body` on an already-locked spec" in vfx
+    assert "Flat Mode 1 specs" in vfx
+    assert "repair snapshot" in vfx
+
+    # /ps-comment: repair snapshot, pixelsmith-repair-scope/1, no stale PASS reuse.
+    comment = docs["ps-comment"]
+    assert "repair snapshot" in comment
+    assert "pixelsmith-repair-scope/1" in comment
+    assert "No stale PASS reuse" in comment
+    assert "repair check" in comment
+
+    # /ps-review: read-only, forbids gate --build, forbids showcase --verify, excludes input edits.
+    review = docs["ps-review"]
+    assert "100% read-only" in review
+    assert "NEVER run `gate --build`" in review
+    assert "NEVER run `showcase --verify`" in review
+    for ext in (".pgrid", ".patch", "spec.json", "rig.json", "brief.json", "scene.json"):
+        assert ext in review, f"ps-review must prohibit editing {ext}"
+
+    # /ps-export: scene build ... -o, native 1x, handoff-only Aseprite.
+    export = docs["ps-export"]
+    assert "scene build scene.json -o out/scene --qa" in export
+    assert "package verify out/scene" in export
+    assert "native `1x`" in export
+    assert "never draw pixels through Aseprite MCP" in export
+
+
+def test_signal1_fresh_mode1_prepare_and_draft_replay(tmp_path: Path):
+    ws = tmp_path / "ws_mode1"
+    (ws / "sprites").mkdir(parents=True)
+    (ws / "out").mkdir(parents=True)
+
+    # Create a tiny valid 32x32 master sprite standing cleanly above ground_y=28.
+    master = ws / "sprites" / "hero.pgrid"
+    g = Grid.blank(32, 32, [(24, 24, 36), (90, 170, 220), (220, 230, 245)])
+    g.data[12:27, 12:20] = 1
+    g.data[12:18, 13:19] = 2
+    g.data[26, 12:20] = 0
+    master.write_text(g.to_text(), encoding="utf-8")
+
+    brief = ws / "brief.json"
+    r = _run_cli(["brief", "init", "--file", str(brief)], cwd=ws)
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    r = _run_cli(
+        [
+            "brief", "set",
+            "description=Hero sword slash",
+            "asset_role=character_sprite",
+            "general.size=32x32",
+            "general.palette=sweetie16",
+            "general.output=new_file",
+            "general.remove_background=false",
+            "guidance.camera_view=side",
+            "guidance.direction=east",
+            "guidance.outline=single_color",
+            "guidance.detail=medium",
+            "init_image=no",
+            "pipeline_mode=pure_2d",
+            "ground_policy=fixed_floor",
+            "ground_y=28",
+            "animation.type=attack",
+            "animation.style=snappy",
+            "animation.frames=12",
+            "animation.playback=once",
+            "--file", str(brief),
+        ],
+        cwd=ws,
+    )
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    r = _run_cli(["brief", "check", "--file", str(brief)], cwd=ws)
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    vp = ws / "visual_plan.json"
+    r = _run_cli(["plan", "init", "-o", str(vp), "--brief", str(brief)], cwd=ws)
+    assert r.returncode == 0, r.stderr + r.stdout
+    r = _run_cli(["plan", "init", "-o", str(vp), "--brief", str(brief), "--force"], cwd=ws)
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    anim_dir = ws / "anims" / "attack"
+    r = _run_cli(
+        [
+            "anim", "new", "attack",
+            "--template", "attack",
+            "--brief", str(brief),
+            "--master", str(master),
+            "--out", str(anim_dir),
+            "--pipeline-mode", "pure_2d",
+            "--ground-policy", "fixed_floor",
+            "--ground-y", "28",
+            "--with-contracts",
+        ],
+        cwd=ws,
+    )
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    spec_path = anim_dir / "spec.json"
+    r = _run_cli(["anim", "build", str(spec_path), "--keys-only", "--workspace-root", str(ws)], cwd=ws)
+    assert r.returncode == 0, r.stderr + r.stdout
+
+    strip = ws / "out" / "pass1_beat_strip.png"
+    r = _run_cli(
+        [
+            "anim", "beat-strip", str(spec_path),
+            "-o", str(strip),
+            "--scale", "3",
+            "--max-frames", "12",
+            "--workspace-root", str(ws),
+            "--json",
+        ],
+        cwd=ws,
+    )
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert strip.is_file()
+    payload = json.loads(r.stdout)
+    assert payload.get("penetration_frames", payload.get("ground_penetration_frames", 0)) == 0, payload
+
+
+def test_signal1_lock_body_negative_and_vfx_guard(tmp_path: Path):
+    ws = tmp_path / "ws_lock_neg"
+    shutil.copytree(ROOT / "examples" / "golden_hybrid_combat", ws)
+
+    # Mutate a single non-transparent pixel inside a locked body layer (torso_core) in f1.patch.
+    f1 = ws / "anims" / "attack" / "f1.patch"
+    text = f1.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    mutated = False
+    in_torso_block = False
+    for idx, line in enumerate(lines):
+        if line.strip() == "layer torso_core":
+            in_torso_block = True
+            continue
+        if in_torso_block and line.strip().startswith("at "):
+            # Mutate the first pixel row line right after `at ... --deform`.
+            row_idx = idx + 1
+            row = lines[row_idx]
+            for pos, ch in enumerate(row):
+                if ch != ".":
+                    repl = "1" if ch != "1" else "2"
+                    lines[row_idx] = row[:pos] + repl + row[pos + 1 :]
+                    mutated = True
+                    break
+            break
+    assert mutated, "failed to locate locked torso_core pixel in f1.patch"
+    f1.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    spec_path = ws / "anims" / "attack" / "spec.json"
+    r = _run_cli(
+        ["gate", str(spec_path), "--profile", "review", "--json", "--workspace-root", str(ws)],
+        cwd=ws,
+    )
+    assert r.returncode != 0, f"expected gate failure on mutated body layer; stdout={r.stdout}"
+    combined = r.stdout + "\n" + r.stderr
+    assert "locked-body-layer-mutated" in combined, combined
+
+
+def test_signal1_ps_review_readonly_zero_input_mutation(tmp_path: Path):
+    ws = tmp_path / "ws_review"
+    shutil.copytree(ROOT / "examples" / "golden_hybrid_combat", ws)
+    spec_path = ws / "anims" / "attack" / "spec.json"
+
+    r_build = _run_cli(
+        [
+            "anim", "build", str(spec_path),
+            "--normal-maps", "--aseprite", "--split-vfx", "--combat-events",
+            "--workspace-root", str(ws),
+        ],
+        cwd=ws,
+    )
+    assert r_build.returncode == 0, r_build.stderr + r_build.stdout
+
+    before = _sha256_tree(ws)
+
+    r_gate = _run_cli(
+        ["gate", str(spec_path), "--profile", "deliver", "--json", "--workspace-root", str(ws)],
+        cwd=ws,
+    )
+    assert r_gate.returncode == 0, r_gate.stderr + r_gate.stdout
+    report = json.loads(r_gate.stdout)
+    assert report["overall_passed"] is True, report
+    assert report["tier4_human_acceptance"] == "PENDING_HUMAN_REVIEW", report
+    assert report["deliverables"], report
+    first = report["deliverables"][0]
+    assert first["tier1_state"] == "PASS", first
+    assert first["tier2_state"] == "PASS", first
+    assert first["tier4_state"] == "PENDING_HUMAN_REVIEW", first
+
+    strip = ws / "out" / "review_beat_strip.png"
+    r_strip = _run_cli(
+        [
+            "anim", "beat-strip", str(spec_path),
+            "-o", str(strip),
+            "--scale", "3",
+            "--max-frames", "14",
+            "--workspace-root", str(ws),
+        ],
+        cwd=ws,
+    )
+    assert r_strip.returncode == 0, r_strip.stderr + r_strip.stdout
+
+    after = _sha256_tree(ws)
+    new_files = set(after) - set(before)
+    assert new_files == {"out/review_beat_strip.png"}, f"unexpected new files: {new_files}"
+    removed_files = set(before) - set(after)
+    assert not removed_files, f"unexpected removed files: {removed_files}"
+    changed = [rel for rel, digest in before.items() if after[rel] != digest]
+    assert not changed, f"read-only review mutated pre-existing files: {changed}"
+
+
+def test_signal1_scene_export_smoke(tmp_path: Path):
+    out_dir = tmp_path / "scene_out"
+    scene_json = ROOT / "examples" / "clockwork_console_demo" / "scene.json"
+
+    r_build = _run_cli(["scene", "build", str(scene_json), "-o", str(out_dir), "--qa"])
+    assert r_build.returncode == 0, r_build.stderr + r_build.stdout
+
+    r_ver = _run_cli(["package", "verify", str(out_dir)])
+    assert r_ver.returncode == 0, r_ver.stderr + r_ver.stdout
