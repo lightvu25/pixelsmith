@@ -363,9 +363,11 @@ def test_slash_skill_negative_packaging_and_security(tmp_path: Path):
     mod = _load_release_mod()
     version = mod.read_project_version(ROOT)
 
-    # 1. Forbidden leaf path (no trailing slash)
+    # 1. Forbidden leaf path (no trailing slash) and NUL byte rejection
     with pytest.raises(ValueError, match="forbidden dev path 'assets'"):
         mod._assert_no_forbidden_segments(["pixelsmith/assets"], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")
+    with pytest.raises(ValueError, match="unsafe archive path"):
+        mod._assert_no_forbidden_segments(["pixelsmith/SKILL.md\x00.txt"], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")
 
     # 2. Partial 6/7 ps-* dirs fails build_skill_zip AND verify_skill_zip
     repo_partial = tmp_path / "repo_partial"

@@ -491,6 +491,7 @@ def _assert_no_forbidden_segments(names: list[str], forbidden: frozenset[str], l
     for name in names:
         if (
             not name
+            or "\x00" in name
             or name.startswith("/")
             or name.startswith("\\")
             or "\\" in name
