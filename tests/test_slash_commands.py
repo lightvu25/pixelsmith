@@ -888,6 +888,8 @@ def test_signal1_fresh_mode1_prepare_and_draft_replay(tmp_path: Path):
     vp = ws / "visual_plan.json"
     r = _run_cli(["plan", "init", "-o", str(vp), "--brief", str(brief)], cwd=ws)
     assert r.returncode == 0, r.stderr + r.stdout
+    r_dup = _run_cli(["plan", "init", "-o", str(vp), "--brief", str(brief)], cwd=ws)
+    assert r_dup.returncode != 0, f"expected plan init without --force to fail on existing file: {r_dup.stdout}"
     r = _run_cli(["plan", "init", "-o", str(vp), "--brief", str(brief), "--force"], cwd=ws)
     assert r.returncode == 0, r.stderr + r.stdout
 
@@ -927,7 +929,7 @@ def test_signal1_fresh_mode1_prepare_and_draft_replay(tmp_path: Path):
     assert r.returncode == 0, r.stderr + r.stdout
     assert strip.is_file()
     payload = json.loads(r.stdout)
-    assert payload.get("penetration_frames", payload.get("ground_penetration_frames", 0)) == 0, payload
+    assert payload["penetration_frames"] == 0, payload
 
 
 def test_signal1_lock_body_negative_and_vfx_guard(tmp_path: Path):

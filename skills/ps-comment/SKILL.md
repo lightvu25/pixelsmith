@@ -20,6 +20,7 @@ Accept optional feedback text and/or a target path. When omitted, scan the works
    - **(a) Body / pose / `joint_shading`:** For locked M2 specs, unlock intentionally, edit Pass-1 (`max_y <= ground_y`; default `joint_shading` is `"seamless"`, `"articulated"` only for mechanical joints), then re-lock:
      ```bash
      pixelsmith anim lock-body anims/ACTION/spec.json --unlock
+     # edit Pass-1 body/poses here (keep max_y <= ground_y)
      pixelsmith anim lock-body anims/ACTION/spec.json
      ```
    - **(b) VFX / detail:** Keep `body_lock` intact; edit overlays using `own -` before layer switches.

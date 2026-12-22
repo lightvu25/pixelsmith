@@ -25,8 +25,8 @@ Accept an optional `spec.json` path or action name. When omitted, scan the works
    - Author Pass-2 on `vfx_back`, `detail_overlay` (`rim_flare`), and `vfx_front` (`@weapon_tip` `vfx_trail`, `white_pop`, `@ground_y` `vfx_shockwave`, `vfx_sparks`). Always emit `own -` before switching layers.
 3. **Build, inspect, gate & showcase (both modes):**
    ```bash
-   pixelsmith anim build anims/ACTION/spec.json
    pixelsmith anim retime anims/ACTION/spec.json --hold-extremes 1.6
+   pixelsmith anim build anims/ACTION/spec.json
    pixelsmith anim beat-strip anims/ACTION/spec.json -o anims/ACTION/out/build_beat_strip.png --scale 3 --max-frames 12
    pixelsmith gate anims/ACTION/spec.json --profile review --json
    pixelsmith showcase anims/ACTION/spec.json -o out/showcase --scale 3 --verify

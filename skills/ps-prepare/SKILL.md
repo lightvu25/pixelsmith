@@ -13,7 +13,7 @@ Accept an optional prompt, path, or notes. When omitted, scan the workspace for 
 ## Workflow
 1. **Compile intent & detect backend:**
    ```bash
-   pixelsmith spec compile PROMPT -o work_order.json --json
+   pixelsmith spec compile "PROMPT" -o work_order.json --json
    pixelsmith backend detect --json
    ```
    (`aseprite_policy` defaults to `local_only` unless the user mentions Aseprite; Aseprite MCP is handoff-only.) For direct brief setup, use `pixelsmith brief init` and `pixelsmith brief ask`.
