@@ -507,10 +507,11 @@ def test_slash_skill_negative_packaging_and_security(tmp_path: Path):
         mod.verify_skill_zip(backslash_zip, base_repo)
 
     # 12. Duplicate ZIP member name fails verify_skill_zip
-    dup_zip = _write_custom_zip(
-        tmp_path / "dup.zip",
-        [*base_entries, ("ps-prepare/SKILL.md", b"dup", None)],
-    )
+    with pytest.warns(UserWarning, match="Duplicate name"):
+        dup_zip = _write_custom_zip(
+            tmp_path / "dup.zip",
+            [*base_entries, ("ps-prepare/SKILL.md", b"dup", None)],
+        )
     with pytest.raises(ValueError, match="duplicate member names"):
         mod.verify_skill_zip(dup_zip, base_repo)
 
@@ -541,3 +542,12 @@ def test_collect_tree_entries_rejects_symlinks(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
     with pytest.raises(ValueError, match="refusing to package symlink"):
         mod._collect_tree_entries(src, "pixelsmith")
+    with pytest.raises(ValueError, match="refusing to package symlink"):
+        mod.verify_skill_zip(tmp_path / "unused.zip", tmp_path)
+
+
+def test_assert_no_forbidden_segments_rejects_dot_and_double_slash():
+    mod = _load_release_mod()
+    for bad in ("pixelsmith/./SKILL.md", "pixelsmith//SKILL.md"):
+        with pytest.raises(ValueError, match="unsafe archive path"):
+            mod._assert_no_forbidden_segments([bad], mod.FORBIDDEN_SKILL_SEGMENTS, "test.zip")

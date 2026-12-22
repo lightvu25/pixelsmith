@@ -440,7 +440,20 @@ def build_skill_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
             entries.append((f"{cmd}/SKILL.md", _canonical_skill_bytes(skill_md)))
 
     zip_name = skill_zip_filename(version)
-    sibling_list = ", ".join(SLASH_COMMAND_SKILLS)
+    if ps_entries:
+        sibling_list = ", ".join(SLASH_COMMAND_SKILLS)
+        install_step_2 = (
+            "2. Extract this ZIP ONCE into your agent's skills directory. Extracting installs\n"
+            "   pixelsmith/ and all 7 sibling /ps-* slash-command skill folders side by side:\n"
+            f"   {sibling_list}\n"
+            "   Keep all sibling folders together in the same <skills-root>/ directory so\n"
+            "   relative ../pixelsmith/ links resolve correctly.\n\n"
+        )
+    else:
+        install_step_2 = (
+            "2. Install this skill into your agent's skills directory so it resolves as\n"
+            "   <skills-root>/pixelsmith/SKILL.md and <skills-root>/pixelsmith/references/:\n\n"
+        )
     install_txt = (
         f"Pixelsmith AI Agent Skill Pack (v{version})\n"
         "==========================================\n\n"
@@ -451,11 +464,7 @@ def build_skill_zip(repo_root: Path, out_dir: Path, version: str) -> Path:
         f"     pip install {wheel_filename(version)}\n"
         "   Verify:\n"
         "     pixelsmith --version\n\n"
-        "2. Extract this ZIP ONCE into your agent's skills directory. Extracting installs\n"
-        "   pixelsmith/ and all 7 sibling /ps-* slash-command skill folders side by side:\n"
-        f"   {sibling_list}\n"
-        "   Keep all sibling folders together in the same <skills-root>/ directory so\n"
-        "   relative ../pixelsmith/ links resolve correctly.\n\n"
+        f"{install_step_2}"
         "   POSIX / macOS:\n"
         f"     unzip -o {zip_name} -d ~/.claude/skills\n"
         f"     unzip -o {zip_name} -d .agent/skills\n\n"
@@ -489,7 +498,7 @@ def _assert_no_forbidden_segments(names: list[str], forbidden: frozenset[str], l
         ):
             raise ValueError(f"{label} contains unsafe archive path: {name!r}")
         parts = name.split("/")
-        if ".." in parts:
+        if ".." in parts or "." in parts or any(seg == "" for seg in parts[:-1]):
             raise ValueError(f"{label} contains unsafe archive path: {name!r}")
         for seg in parts:
             if seg and seg.lower() in forbidden:
@@ -697,11 +706,7 @@ def verify_skill_zip(zip_path: Path, repo_root: Path) -> dict:
     """Verify Skill ZIP contents, SKILL.md references, sibling /ps-* skills, exclusions, and extraction layout."""
     skills_dir = repo_root / "skills"
     skill_src = skills_dir / "pixelsmith"
-    expected_rel = sorted(
-        p.relative_to(skill_src).as_posix()
-        for p in skill_src.rglob("*")
-        if p.is_file() and "__pycache__" not in p.parts and p.name not in SKIP_BASENAMES
-    )
+    expected_entries = _collect_tree_entries(skill_src, "pixelsmith")
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = zf.infolist()
@@ -728,11 +733,10 @@ def verify_skill_zip(zip_path: Path, repo_root: Path) -> dict:
             if top not in allowed_roots:
                 raise ValueError(f"{zip_path.name} contains unexpected top-level directory {top!r}: {name!r}")
 
-        for rel in expected_rel:
-            arcname = f"pixelsmith/{rel}"
+        for arcname, expected_bytes in expected_entries:
             if arcname not in names_set:
                 raise ValueError(f"{zip_path.name} missing {arcname}")
-            if zf.read(arcname) != _canonical_skill_bytes(skill_src / rel):
+            if zf.read(arcname) != expected_bytes:
                 raise ValueError(f"{zip_path.name} content mismatch for {arcname}")
 
         if "pixelsmith/INSTALL.txt" not in names_set:
