@@ -241,9 +241,10 @@ def _make_diffuse_material(
     """Build pure Emission stepped-ramp shader with non-swimming procedural surface detail.
 
     Rendered under `view_transform = "Raw"` so ramp RGB stops land directly on palette sRGB values
-    with zero AgX/Filmic tone-curve distortion. Under `"seamless"`, removes `TexBrick` and `Fresnel`
-    in favor of smooth `dot(Normal, light_dir)` + 3D Voronoi (`F1`) locked to cylindrical limb `UV`
-    (`use_uv_coords=True`) or rigid `Object` coords (`torso`/`head`), honoring explicit `cel_bands`
+    with zero AgX/Filmic tone-curve distortion. Under `"seamless"`, removes `TexBrick` and joint
+    cuffs in favor of directional `dot(Normal, light_dir)` + clamped anisotropic 3D `ShaderNodeTexNoise`
+    locked to cylindrical limb `UV` (`use_uv_coords=True`) or rigid `Object` coords (`torso`/`head`)
+    plus a subtle lit-side-only `LayerWeight` (`Fresnel`) rim, honoring explicit `cel_bands`
     strictly even when `surface_detail=True`. Under `"articulated"`, preserves the legacy shader.
     """
     mat = bpy.data.materials.new(name=f"__pixelsmith_diff_{mat_name}__")
@@ -401,7 +402,7 @@ def _make_diffuse_material(
             mr_n.inputs["From Max"].default_value = 0.72
             mr_n.inputs["To Min"].default_value = -amp
             mr_n.inputs["To Max"].default_value = amp
-            nt.links.new(noise.outputs["Fac"], mr_n.inputs["Value"])
+            nt.links.new(_socket(noise.outputs, "Factor", "Fac"), mr_n.inputs["Value"])
 
             add_n = nt.nodes.new("ShaderNodeMath")
             add_n.operation = "ADD"
