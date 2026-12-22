@@ -1,0 +1,3 @@
+# Keep agent SKILL.md entrypoints LF-only on Windows checkouts and git archives
+skills/pixelsmith/SKILL.md text eol=lf
+skills/ps-*/SKILL.md text eol=lf
