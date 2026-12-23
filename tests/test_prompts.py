@@ -116,6 +116,20 @@ def test_skill_and_readme_stay_lean_and_accurate():
         assert f"/{cmd}" in readme, f"README.md missing /{cmd}"
 
 
+def test_readme_image_links_exist():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    asset_refs = sorted(
+        set(re.findall(r'src=["\'](?:\./)?(assets/[^"\']+)["\']', readme))
+        | set(re.findall(r"\]\((?:\./)?(assets/[^)#]+)", readme))
+    )
+    assert asset_refs, "README.md must reference showcase assets"
+    for rel in asset_refs:
+        p = ROOT / rel
+        assert p.is_file() and p.stat().st_size > 0, f"missing or empty README asset: {rel}"
+    assert len(readme.splitlines()) <= 145, f"README.md too long ({len(readme.splitlines())} lines)"
+    assert "## What's New" not in readme, "move changelog details to CHANGELOG.md"
+
+
 def missing_skill_references(skill_text, skill_dir):
     """Return sorted `references/<file>` paths mentioned in SKILL.md that do not exist."""
     refs = sorted(set(re.findall(r"references/[\w.\-]+", skill_text)))
